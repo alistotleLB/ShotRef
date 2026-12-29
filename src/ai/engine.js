@@ -45,6 +45,7 @@ import { normalizeKit, kitSize } from '../kits.js';
 import { ROAD_MIN, ROAD_MAX } from '../project.js';
 import * as ARR from './arrange.js';
 import * as ROUTE from './route.js';
+import { linkPulls } from '../focus.js';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const fin = v => typeof v === 'number' && Number.isFinite(v);
@@ -249,7 +250,14 @@ export function createEngine(host) {
     const pt = host.aimPoint(src.item, t), v = [0, 1, 2].map(i => pose.tg[i] - pose.p[i]), l = Math.hypot(v[0], v[1], v[2]) || 1;
     const d = [0, 1, 2].reduce((a, i) => a + (pt[i] - pose.p[i]) * v[i] / l, 0);
     if (d < 0.1) bad(src.item.name + ' is behind the camera at ' + fmt(t) + ' s, so it cannot be in focus there.');
-    return r4(d);
+    const f = host.rig.focus; return r4((f && f.of(src.item.id, t, pose.p, pose.tg)) || d); /* (a person: their face, as Follow Focus) */
+  }
+  /* a move's focus by key (srcs: { t, src: an item's id or metres }): items stay sharp as they or the camera move (camera.focusOn), a change from one key to the
+     next is a focus pull; metres alone stay the keys' own distances */
+  function byKey(c, srcs) {
+    delete c.focusOn; delete c.pulls; delete c.fds; if (!srcs.some(k => typeof k.src === 'string')) return;
+    c.pulls = []; if (typeof srcs[0].src === 'string') c.focusOn = srcs[0].src;
+    srcs.forEach((k, i) => { if (i && k.src !== srcs[i - 1].src) c.pulls.push({ from: srcs[i - 1].src, to: k.src, t: srcs[i - 1].t, d: r4(k.t - srcs[i - 1].t) }); }); linkPulls(c);
   }
   /* a preset move (the Move tab's): from the camera as it is now, over the whole shot; a mounted camera stays mounted */
   function presetMove({ keys, feel, preset, strength, subj, follow, lagV }) {
@@ -263,6 +271,7 @@ export function createEngine(host) {
     if (subj !== undefined || follow != null) R.keep(() => { if (subj !== undefined) c.lookAtId = subj ? subj.id : null; if (!c.lookAtId) c.follow = false; else if (follow != null) c.follow = follow; });
     const plan = R.planMove(preset, amt, subj !== undefined); /* (look_at given, null too: no person picked for it) */
     if (!plan) bad('That preset makes no move.');
+    if (R.focus) R.focus.keep(); /* (a focus change made for the old move goes on) */
     c.keys = plan.keys; c.base = plan.base; c.move = plan.move; if (plan.look !== undefined) c.lookAtId = plan.look;
     /* a move that travels takes the lens off its mount spot: at the commit settleSpot makes it ride along from there (only pans, tilts and zooms stay on) */
     const leaves = m && c.mountSpot && plan.keys.some(k => Math.hypot(k.p[0] - plan.keys[0].p[0], k.p[1] - plan.keys[0].p[1], k.p[2] - plan.keys[0].p[2]) > 0.05);
@@ -1201,6 +1210,7 @@ export function createEngine(host) {
       const { b, size, who, words, solved } = stillPose({ position, aim, aim_item, lens, roll, shot_size, person, side, height, distance, place, eyes_at, with: withP, match }, subj);
       if (follow === true && !subj) bad('follow needs look_at (the subject it travels with).');
       const notes = offNotes(subj);
+      if (R.focus) R.focus.keep();
       c.keys = []; c.mount = null; c.mountSpot = null; c.lookAtId = subj ? subj.id : null; c.follow = !!(subj && follow);
       c.base = { ...b, p: R.toLocal(b.p, 0), tg: R.toLocal(b.tg, 0) }; /* where it is at 0 s (a following camera travels on from there) */
       if (lagV != null) c.lag = lagV;
@@ -1224,25 +1234,26 @@ export function createEngine(host) {
       if (follow === true && !subj) bad('follow needs look_at (the subject it travels with).');
       if (subj && keys.some(k => k.aim != null || k.aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out of the keys.');
       /* in time order first, so a key leaves out lens, aim, roll or focus and takes them from the key before it in time */
-      let fsrc = null;
+      let fsrc = null; const srcs = [];
       const list = keys.slice().sort((a, b) => a.t - b.t).map(k => {
         const pose = camPose(k.aim == null && k.aim_item == null && subj ? { ...k, aim_item: subj.id } : k, prev, k.t); prev = pose;
         if (k.focus_on != null && k.focus != null) bad('Give a key focus_on or focus, not both.');
         if (k.focus_on != null) fsrc = { item: find(k.focus_on, 'item to focus on') };
         else if (k.focus != null) fsrc = { m: fin(k.focus) && k.focus > 0 ? r4(clamp(k.focus, 0.1, REACH)) : bad('focus is the distance in metres.') };
         const t = Math.round(k.t * fps) / fps;
-        if (fsrc) pose.fd = focusAt(pose, fsrc, t); /* else the aim's distance: focus on what it aims at */
+        if (fsrc) { pose.fd = focusAt(pose, fsrc, t); srcs.push({ t, src: fsrc.item ? fsrc.item.id : fsrc.m }); } /* else the aim's distance: focus on what it aims at */
         return { t, ...pose };
       });
       for (let i = 1; i < list.length; i++) if (list[i].t - list[i - 1].t < 0.5 / fps) bad('Two keys share the time ' + fmt(list[i].t) + ' s.');
       const notes = offNotes(subj);
+      if (!fsrc && R.focus) R.focus.keep();
       c.mount = null; c.mountSpot = null; c.lookAtId = subj ? subj.id : null; c.follow = !!(subj && follow);
       for (const k of list) { k.p = R.toLocal(k.p, k.t); k.tg = R.toLocal(k.tg, k.t); } /* each where it is at its time */
       c.keys = list; c.base = { ...list[0] }; delete c.base.t;
       if (feel) c.feel = feel;
       if (lagV != null) c.lag = lagV;
       let rack = '';
-      if (fsrc) { const d = dofOf(); d.on = true; d.auto = false; rack = ' Focus by key: ' + list.map(k => fmt(k.t) + ' s ' + fmt(Math.round(k.fd * 100) / 100) + ' m').join(', ') + '; depth of field is on.' + styleNote(); }
+      if (fsrc) { const d = dofOf(); d.on = true; d.auto = false; byKey(c, srcs); rack = ' Focus by key: ' + list.map(k => fmt(k.t) + ' s ' + fmt(Math.round(k.fd * 100) / 100) + ' m').join(', ') + (c.focusOn || c.pulls ? '; items stay in focus as they move' : '') + '; depth of field is on.' + styleNote(); }
       dirty = true;
       say = 'Camera move, ' + camWords(list[0]) + ', ' + fmt(list[0].t) + ' to ' + fmt(list[list.length - 1].t) + ' s' + (subj ? ', on ' + subj.name : '') + (fsrc ? ', focus pull' : '');
       return 'Camera move with ' + list.length + ' keys from ' + fmt(list[0].t) + ' s to ' + fmt(list[list.length - 1].t) + ' s' + (subj ? ', keeping ' + subj.name + ' in frame' + (c.follow ? ' and following them' : '') : '') + '.' + rack + notes + lagNote();
@@ -1294,9 +1305,10 @@ export function createEngine(host) {
       return 'Camera feel: ' + out.join(', ') + ' (layers on the picture: the keys and the path stay as they are).' + (nat && c.mountSpot && host.rig.mounted() ? ' Natural motion is not used while the camera is on a mount spot.' : '');
     },
 
-    set_focus({ on, fstop, strength, focus_on }) {
+    set_focus({ on, fstop, strength, focus_on, pulls }) {
       const c = S().camera, R = host.rig;
-      if (on == null && fstop == null && strength == null && focus_on == null) bad('Give on, fstop, strength or focus_on.');
+      if (on == null && fstop == null && strength == null && focus_on == null && pulls == null) bad('Give on, fstop, strength, focus_on or pulls.');
+      const sits = o => { if (c.mountSpot && R.mounted() && R.mounted().id === o.id) bad('The camera is mounted on ' + o.name + ', so it cannot focus on them: use "aim" or another item.'); return o; };
       if (on != null && typeof on !== 'boolean') bad('on is true or false.');
       const fs = fstop != null ? (fin(fstop) ? r4(clamp(fstop, 1, 22)) : bad('fstop is a number from 1 to 22.')) : null;
       const st = strength != null ? (fin(strength) ? r4(clamp(strength, 1, 4.5)) : bad('strength is a number from 1 to 4.5.')) : null;
@@ -1306,18 +1318,26 @@ export function createEngine(host) {
         if (['', 'aim', 'auto'].includes(focus_on.trim().toLowerCase())) auto = true;
         else {
           item = find(focus_on, 'item to focus on'); auto = false;
-          if (c.mountSpot && R.mounted() && R.mounted().id === item.id) bad('The camera is mounted on ' + item.name + ', so it cannot focus on them: use "aim" or another item.');
+          sits(item);
         }
       }
+      let list = null;
+      if (pulls != null) {
+        if (!Array.isArray(pulls) || pulls.length > 12) bad('pulls is a list of at most 12 focus changes ([] removes them).');
+        const end = host.duration(), fps = host.fps();
+        list = pulls.map(p => { if (!isObj(p) || !fin(p.t) || p.t < 0 || p.t >= end) bad('Each focus change needs to (an item) and t between 0 and ' + fmt(end) + ' s.'); if (p.over != null && !(fin(p.over) && p.over > 0)) bad('over is how many seconds the change takes.');
+          return { from: null, to: sits(find(p.to, 'item to focus on')).id, t: Math.round(p.t * fps) / fps, d: r4(clamp(p.over == null ? 0.5 : p.over, 1 / fps, Math.max(1 / fps, end - p.t))) }; });
+      }
+      if (item) { const ts = c.keys.length ? c.keys.map(k => k.t) : [0]; if (ts.every(t => R.focus.behind(item.id, t))) bad(item.name + ' is behind the camera at ' + fmt(ts[0]) + ' s, so it cannot be in focus there.'); }
       const d = dofOf();
       if (fs != null) d.fstop = fs;
       if (st != null) d.strength = st;
       let at = '';
-      if (auto === true) { d.auto = true; at = 'focus on whatever the camera aims at'; }
-      if (item) { /* each key (or the still camera) focused at the item's distance along the view, where both are at that time */
-        d.auto = false;
-        if (c.keys.length) { for (const k of c.keys) k.fd = focusAt(R.keyAt(k, k.t), { item }, k.t); at = 'focus on ' + item.name + ' at each key (' + c.keys.map(k => fmt(Math.round(k.fd * 100) / 100) + ' m').join(', ') + ')'; }
-        else { c.base.fd = focusAt(R.keyAt(c.base, 0), { item }, 0); at = 'focus on ' + item.name + ' where they are at 0 s (' + fmt(Math.round(c.base.fd * 100) / 100) + ' m; for something that moves, look_at it and focus on "aim")'; }
+      if (auto === true) { R.focus.start('aim'); at = 'focus on whatever the camera aims at'; }
+      if (item) { R.focus.start(item.id); at = 'focus stays on ' + item.name + ' when they or the camera move (' + fmt(Math.round(R.focus.at(0) * 100) / 100) + ' m at 0 s)'; }
+      if (list) { /* the changes start from what is sharp first */
+        delete c.pulls; delete c.fds; if (list.length) { c.pulls = list; linkPulls(c); }
+        const ps = c.pulls || []; at += (at ? '; ' : '') + (ps.length ? ps.map(p => 'at ' + fmt(p.t) + ' s it goes to ' + S().objects.find(o => o.id === p.to).name + ' over ' + fmt(p.d) + ' s').join(', ') : 'no focus changes');
       }
       d.on = on != null ? on : true; /* asking for an aperture, a strength or a focus turns it on */
       dirty = true;
@@ -1439,7 +1459,7 @@ export function createEngine(host) {
       const st = S();
       host.ensureShots(); host.syncShot();
       const cur = host.activeShot(), cam = host.clone(st.camera);
-      if (!copy) { const b = host.evalCamRaw(); cam.base = { p: b.p.slice(), tg: b.tg.slice(), f: b.f, roll: b.roll, fd: b.fd }; cam.keys = []; }
+      if (!copy) { const b = host.evalCamRaw(); cam.base = { p: b.p.slice(), tg: b.tg.slice(), f: b.f, roll: b.roll, fd: b.fd }; cam.keys = []; if (host.rig.focus) host.rig.focus.stays(cam, host.time ? host.time() : 0); }
       const used = new Set(st.shots.map(s => s.name));
       let nm = typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : '';
       if (!nm) { let n = st.shots.length + 1; while (used.has('Shot ' + n)) n++; nm = 'Shot ' + n; }

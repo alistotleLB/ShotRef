@@ -10,6 +10,9 @@ The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the revi
 - **Export** (22, idea 2). Check the shot and play it with the editing tools tucked away. Export for AI puts the current video, prompt, first and last frames and any Real look photos named in the prompt in one zip. You can also save individual parts or export every shot as a separate video.
 - **Contact sheets** (23, 50). Make a sheet with just one shot or picture. Long titles and shot names wrap to two lines. Hover over a shortened shot name below the picture to read it in full.
 - **File names** (51). Clay, Depth and Normals exports include the style in their names.
+- **Follow Focus** (12): pick a person, an animal or a thing under Lens, or middle-click a person: they stay sharp when they or the camera move, in the picture, the exports and the prompt. A fixed distance is in Advanced.
+- **Pull focus** (13): under Lens, move the sharpness from one person to another: from, to, when and how long, with Preview, and a bar on the timeline to drag. Middle-click somebody else later in the shot does the same.
+- **Focus and camera moves** (8): a new camera move keeps the focus changes you made, and the message says so.
 
 ## 1.21.0 (2026-12-29)
 

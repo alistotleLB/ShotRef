@@ -17592,7 +17592,7 @@ check('AI camera_feel and set_focus: handheld and natural motion amounts, depth 
   ok(r.on.ok && r.d.on && !r.d.auto && r.d.fstop === 1.4 && Math.abs(r.fd - 12) < 0.3, 'focus on Bo: ' + JSON.stringify([r.on, r.d, r.fd]));
   ok(!r.behind.ok && /behind the camera/.test(r.behind.text) && r.aim.ok && r.auto === true && r.off.ok && r.offOn === false, 'behind, aim and off: ' + JSON.stringify([r.behind.text, r.auto, r.offOn]));
   ok(r.rack.ok && JSON.stringify(r.rd) === '[[6,6,12],true,false]' && /Focus by key/.test(r.rack.text), 'a rack focus by key: ' + JSON.stringify([r.rack, r.rd]));
-  ok(r.style.ok && /shaded and clay/.test(r.style.text) && /focus distance by key 0 s 6 m .* 4 s 1[12][.\d]* m .*not shown in the depth style/.test(r.text), 'the style is named: ' + JSON.stringify([r.style.text, r.text]));
+  ok(r.style.ok && /shaded and clay/.test(r.style.text) && /pull focus: starts on "\w+", to "\w+" at 2 s over 2 s .*not shown in the depth style/.test(r.text) /* (UX2: a focus by key on items is Pull focus now, so the text names them) */, 'the style is named: ' + JSON.stringify([r.style.text, r.text]));
   noErrors(p);
 });
 
@@ -17665,7 +17665,7 @@ check('AI scene text: the camera rig, feel, focus, render style, groups and the 
   ok(r.d[0] === 'Camera rig: not mounted, no subject, handheld off, natural motion off, operator lag off.' && r.d[1] === 'Focus: depth of field off.' && r.d[2] === 'Look: render style shaded, motion between keys smooth, shadows on.' && r.d[3] === null && r.d[4] === null, 'a new scene: ' + JSON.stringify(r.d));
   ok(r.m === 'Camera rig: mounted at the eyes of "Ann" (point of view), no subject, handheld 0.5, natural motion 1 (not used while mounted on a spot), operator lag off.', 'mounted: ' + r.m);
   ok(r.f === 'Camera rig: not mounted, keeps aiming at "Bo" and follows them, handheld 0.5, natural motion 1, operator lag 0.5.', 'lock-on: ' + r.f);
-  ok(/^Focus: depth of field on, f\/2, blur strength 3, focus distance [\d.]+ m\.$/.test(r.fo), 'focus: ' + r.fo);
+  ok(/^Focus: depth of field on, f\/2, blur strength 3, Follow Focus stays on "Bo"\.$/.test(r.fo) /* (UX2: focus on an item follows it) */, 'focus: ' + r.fo);
   ok(r.g[0] === 'Groups: "Crew" ("Ann", "Bo").' && r.g[1] === 'Location photo behind the scene: see-through 40%, ground hidden, not in exports.', 'groups and photo: ' + JSON.stringify(r.g));
   ok(/^Scene changes since you last saw it/.test(r.diff) && /handheld 1/.test(r.diff) && !/Focus:|Look:|Items/.test(r.diff), 'only the rig line changed: ' + r.diff);
   noErrors(p);
@@ -23379,7 +23379,7 @@ check('simple and advanced: a camera setting left from Advanced shows in Simple 
   const cam = () => p.evaluate(() => { const c = window.__shotref.state.camera; return { roll: c.keys.map(k => k.roll), natural: c.natural, lag: c.lag, fstop: c.dof.fstop, auto: c.dof.auto, h: window.__shotref.history.length }; });
   let c = await cam(); ok(await hasRow(p, 'Dutch roll'), 'a roll later in the shot does not show at 0:00'); /* the playhead is on a level key */
   await putBack(p, 'Dutch roll'); let n = await cam(); ok(n.roll.join() === '0,0' && n.h === c.h + 1 && !(await hasRow(p, 'Dutch roll')), 'Level: ' + JSON.stringify(n));
-  await putBack(p, 'Natural motion'); await putBack(p, 'Aperture'); await putBack(p, 'Focus'); n = await cam();
+  await putBack(p, 'Natural motion'); await putBack(p, 'Aperture'); await putBack(p, 'Distance'); /* (UX2: the row under Follow Focus is called Distance, as in Advanced) */ n = await cam();
   ok(n.natural === 0 && n.fstop === 2.8 && n.auto === true && n.h === c.h + 4, 'resets: ' + JSON.stringify(n));
   ok(await hasRow(p, 'Strength'), 'a strength between the four looks is hidden'); await p.click('#props [data-role=blur-look] button:has-text("Soft")'); await settle(p, 200); ok(!(await hasRow(p, 'Strength')), 'Strength stays after picking a look');
   await p.click('#props label:has-text("Anamorphic look")'); await settle(p, 200); ok(!/Anamorphic/.test(await p.textContent('#props')), 'Anamorphic stays after the tick is off');
@@ -27934,3 +27934,115 @@ check('UX2 export parts: a second click waits for the sheet or picture save', as
   noErrors(p);
 });
 /* end of UX2 export */
+/* ---- UX2, the focus: Follow Focus, Pull focus, and a focus that outlives a new camera move (findings 8, 12, 13 of the review of 1.21) ---- */
+/* two people 3 m apart in depth, a still camera on the Lens tab, blur on (dof), nothing else on the stage. acts: Ann walks towards the camera from 1 s to 4 s */
+const focusScene = async (p, o = {}) => { await settle(p, 300); await p.evaluate(o => {
+  const S = window.__shotref, c = S.state.camera; S.state.objects.length = 0; S.changed(true, true);
+  const mk = (id, name, x, z, type = 'person') => { const q = S.addObject(type, null, false, [x, 0, z]); const w = S.state.objects.find(y => y.id === (q && q.id || q)) || S.state.objects[S.state.objects.length - 1]; w.id = id; w.name = name; w.base.p = [x, 0, z]; w.keys = []; return w; };
+  const ann = mk('ann', 'Ann'.concat(o.names ? ' آنا 🎬' : ''), -0.8, 0); mk('bo', 'Bo', 0.8, -3); if (o.walk) { const at = z => ({ p: [-0.8, 0, z], r: [0, 0, 0], s: [1, 1, 1] }); ann.keys = [{ t: 1, ...at(0) }, { t: 4, ...at(2) }]; }
+  Object.assign(c, { base: { p: [0, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd: 9 }, keys: [], lookAtId: null, follow: false, mount: null, mountSpot: null, shake: 0, natural: 0, lag: 0, feel: 'gentle', dof: { on: true, fstop: 2, auto: true, strength: 3 } }); delete c.focusOn; delete c.pulls; delete c.fds;
+  S.state.settings.duration = 5; S.syncScene(); S.setT(0); S.changed(true, true); S.setView('camera'); S.select('camera'); }, o); await settle(p, 200); await p.click('#props .tabs button:has-text("Lens")'); await settle(p, 200); };
+const focusSel = (p, label) => p.locator('#props .row', { has: p.locator('label', { hasText: new RegExp('^' + label + '$') }) }).locator('select');
+const near2 = (a, b, e = 0.02) => Math.abs(a - b) <= e;
+
+check('UX2 focus: a new camera move keeps the focus change of the old one, the same distance at every moment, and says so with Undo', async ({ open }) => {
+  const p = await open(); await focusScene(p);
+  for (const feel of ['gentle', 'strong', 'constant']) {
+    const r = await p.evaluate(async feel => {
+      const S = window.__shotref, c = S.state.camera, k = (t, fd, x = 0) => ({ t, p: [x, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd }), ts = [0, 0.5, 1, 1.5, 2, 2.5, 3, 4, 4.9]; delete c.fds;
+      Object.assign(c, { feel, keys: [k(0, 3.2), k(1, 3.2), k(2, 6.4, 0.4)] }); c.dof.auto = false; S.setT(0); S.changed(true, true);
+      const was = ts.map(t => S.evalCam(t).fd), before = JSON.stringify(c); S.applyMove('dollyIn'); const now = ts.map(t => S.evalCam(t).fd), toast = document.querySelector('#toast').textContent, end = S.evalCam(4.9).p[2];
+      S.applyMove('static'); const still = ts.map(t => S.evalCam(t).fd); S.undo(); S.undo(); return { was, now, still, toast, end, undone: JSON.stringify(S.state.camera) === before };
+    }, feel);
+    ok(r.was[0] < 3.3 && r.was[8] > 6.3 && r.end < 5, 'the shot: ' + JSON.stringify(r)); ok(r.was.every((v, i) => near2(v, r.now[i]) && near2(v, r.still[i])), feel + ': the distance changed: ' + JSON.stringify(r));
+    ok(/^Dolly in replaced .+\. Your focus change at 2 s is kept\./.test(r.toast) && /Undo/.test(r.toast), 'the message: ' + r.toast); ok(r.undone, 'Undo brings back the old move');
+  }
+  noErrors(p);
+});
+check('UX2 focus: Follow Focus keeps a person sharp when they or the camera move, in the live picture, the exports and the prompt', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true, names: true });
+  await focusSel(p, 'Follow Focus').selectOption('#ann'); await settle(p, 200);
+  const r = await p.evaluate(() => { const S = window.__shotref, ts = [0, 2.5, 4.5], z = t => S.evalCam(t).p[2] - S.evalObj(S.state.objects[0], t).p[2], out = { on: S.state.camera.focusOn };
+    const look = () => ts.map(t => { S.setT(t); return [S.focus.at(t), S.focus.drawn(t), S.dofLens.now().S, z(t)]; }); out.still = look(); S.setT(0); S.applyMove('dollyIn'); out.move = look(); out.keys = S.state.camera.keys.length; out.line = S.focus.blurLine(); out.words = S.promptText(); out.sharp = S.dofLens.frame(1, 160, 'video') && S.dofLens.last() > 1; S.setT(0); return out; });
+  ok(r.sharp, 'the exact lens drew it'); ok(r.on === 'ann' && r.keys === 2, 'followed, and no key for it: ' + JSON.stringify(r)); for (const l of [r.still, r.move]) for (const [a, d, s, z] of l) ok(near2(a, d) && (s === undefined || near2(a, s)) && a < z + 0.15 && a > z - 0.45, 'not on the face: ' + JSON.stringify([a, d, s, z]));
+  ok(r.still[2][0] < r.still[0][0] - 1.5 && r.move[2][0] < r.still[2][0] - 0.5, 'it goes along with both: ' + JSON.stringify(r)); ok(/The focus stays on /.test(r.line) && r.words.includes(r.line), 'prompt: ' + r.line + ' / ' + r.words);
+  ok(/Stays on Ann .* when they or the camera move/.test(await p.textContent('#props')), 'the panel says it');
+  /* a saved file has it; an item that is not in the file is let go */
+  const t = await p.evaluate(() => { const S = window.__shotref, j = JSON.parse(S.projectText()), q = JSON.parse(JSON.stringify(j)), c = q.state.camera; c.focusOn = 'gone'; c.pulls = [{ from: 'gone', to: 'bo', t: 3, d: -1 }, { to: 'nobody', t: 1 }, 7, { to: 'bo', t: 'x' }, { to: 'ann', t: 1 }]; c.fds = 'no'; return [JSON.stringify(j), JSON.stringify(q)]; });
+  await openFile(p, 'a.shotref', t[0]); ok(await p.evaluate(() => window.__shotref.state.camera.focusOn) === 'ann', 'saved and opened');
+  await openFile(p, 'b.shotref', t[1]); const c = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return [c.focusOn, c.pulls, c.fds, S.focus.at(2)]; });
+  ok(c[0] == null && c[2] == null && c[1].map(q => [q.from, q.to, q.t, q.d].join(' ')).join() === ' ann 1 0.5,ann bo 3 0.5' && c[3] > 0, 'repaired: ' + JSON.stringify(c)); noErrors(p);
+});
+check('UX2 focus: the picker, a middle-click and "Pull focus here" follow the person; later in the shot they pull the focus over; a prop sets its distance', async ({ open }) => {
+  const p = await open(); await focusScene(p); const at = id => p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id).base.p; return S.project(o[0], 1.2, o[2]); }, id), cam = () => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
+  await p.click('#props button:has-text("Pick focus point")'); let q = await at('ann'); await p.mouse.click(q[0], q[1]); await settle(p, 300); let c = await cam(); ok(c.focusOn === 'ann' && !c.keys.length && !c.pulls, 'picked: ' + JSON.stringify([c, q]));
+  await p.evaluate(() => window.__shotref.setT(2)); await settle(p, 200); q = await at('bo'); await p.mouse.click(q[0], q[1], { button: 'middle' }); await settle(p, 300); c = await cam();
+  ok(c.focusOn === 'ann' && c.pulls && c.pulls.length === 1 && c.pulls[0].to === 'bo' && near2(c.pulls[0].t, 2) && !c.keys.length, 'pulled over: ' + JSON.stringify(c)); ok(/goes from Ann to Bo at 2 s/.test(await p.textContent('#toast')), await p.textContent('#toast'));
+  await p.mouse.click(q[0], q[1], { button: 'middle' }); await settle(p, 300); ok((await cam()).pulls.length === 1, 'the same person again changes nothing');
+  await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); q = await at('ann'); await rightClick(p, q[0], q[1]); await clickItem(p, 'Pull focus here'); await settle(p, 300); c = await cam(); ok(c.pulls.map(x => [x.from, x.to].join('>')).join() === 'ann>bo,bo>ann', 'and back: ' + JSON.stringify(c.pulls));
+  await p.keyboard.press('Control+z'); await settle(p, 200); ok((await cam()).pulls.length === 1, 'one undo step'); await p.keyboard.press('Control+y'); await settle(p, 200); ok((await cam()).pulls.length === 2, 'and redo');
+  /* a prop: the distance of the spot clicked; with a followed person, a pull to that distance */
+  await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; delete c.pulls; delete c.focusOn; c.dof.auto = true; S.state.objects = S.state.objects.filter(o => o.type !== 'person'); S.addObject('box', null, false, [0, 0, 1]); const o = S.state.objects[S.state.objects.length - 1]; o.base.p = [0, 0, 1]; S.syncScene(); S.setT(0); S.setView('camera'); S.changed(true, true); }); await settle(p, 300); const b = await p.evaluate(() => window.__shotref.project(0, 0.7, 1));
+  await p.mouse.click(b[0], b[1], { button: 'middle' }); await settle(p, 300); c = await cam(); ok(!c.focusOn && !c.pulls && c.dof.auto === false && c.base.fd > 3.5 && c.base.fd < 5.5, 'a prop: ' + JSON.stringify(c)); noErrors(p);
+});
+check('UX2 focus: Pull focus under Lens and on the timeline: add, who, when, a bar to drag, Preview, Remove', async ({ open }) => {
+  const p = await open(); await focusScene(p); const c = () => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
+  await focusSel(p, 'Follow Focus').selectOption('#bo'); await settle(p, 150); await p.click('[data-role=pull-add]'); await settle(p, 200);
+  let q = await c(); ok(q.pulls.length === 1 && q.pulls[0].from === 'bo' && q.pulls[0].to === 'ann' && q.pulls[0].t === 2 && q.pulls[0].d === 0.5, 'added: ' + JSON.stringify(q.pulls));
+  await focusSel(p, 'From').selectOption('#ann'); await settle(p, 150); q = await c(); ok(q.pulls[0].from === 'ann' && q.pulls[0].to === 'bo' && q.focusOn === 'ann', 'the two swap: ' + JSON.stringify(q)); ok(await focusSel(p, 'Follow Focus').inputValue() === '#ann', 'Follow Focus says who is sharp first');
+  await p.fill('#props input[aria-label="Starts at"]', '1.5'); await p.keyboard.press('Enter'); await settle(p, 150); await p.fill('#props input[aria-label="Over"]', '99'); await p.keyboard.press('Enter'); await settle(p, 150); q = await c(); ok(q.pulls[0].t === 1.5 && q.pulls[0].t + q.pulls[0].d < 5.01 && q.pulls[0].d > 3, 'it stays inside the shot: ' + JSON.stringify(q.pulls)); await p.fill('#props input[aria-label="Over"]', '1'); await p.keyboard.press('Enter'); await settle(p, 150);
+  const m = await p.evaluate(() => { const S = window.__shotref, a = t => S.focus.at(t); return [a(0), a(1.5), a(2), a(2.5), a(4), S.focus.at(0, 'ann'), S.focus.at(0, 'bo'), S.focus.blurLine()]; });
+  ok(near2(m[0], m[5]) && near2(m[1], m[5]) && near2(m[2], (m[5] + m[6]) / 2, 0.05) && near2(m[3], m[6]) && near2(m[4], m[6]) && m[6] > m[5] + 2, 'from the one to the other: ' + JSON.stringify(m)); ok(/at 1\.5 s it shifts to/.test(m[7]), m[7]);
+  if (await p.evaluate(() => document.querySelector('#tl').classList.contains('closed'))) await p.click('#bTracks'); await settle(p, 300);
+  const b = await p.locator('#tlRows .fbar').boundingBox(), lane = await p.locator('#tlRows [data-role=focus-track] .lane').boundingBox(); const x = b.x + b.width / 2, y = b.y + b.height / 2, sec1 = lane.width / (5 - 1 / 24), n = await p.evaluate(() => window.__shotref.history.length);
+  await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + sec1 / 2, y, { steps: 4 }); await p.mouse.move(x + sec1, y, { steps: 4 }); await p.mouse.up(); await settle(p, 200); q = await c(); ok(near2(q.pulls[0].t, 2.5, 0.08) && near2(q.pulls[0].d, 1, 0.05) && await p.evaluate(() => window.__shotref.history.length) === n + 1, 'dragged, one step: ' + JSON.stringify(q.pulls));
+  await p.evaluate(() => window.__shotref.setT(0.5)); await p.click('[data-role=pull-preview]'); await settle(p, 300); const go = await p.evaluate(() => [window.__shotref.playing, window.__shotref.T]); ok(go[0] && go[1] > 1.6, 'it plays from just before: ' + go);
+  await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 8000 }); ok(near2(await p.evaluate(() => window.__shotref.T), 0.5), 'and the playhead goes back');
+  await p.click('[data-role=pull-remove]'); await settle(p, 200); q = await c(); ok(!q.pulls && q.focusOn === 'ann' && await p.locator('#tlRows .fbar').count() === 0, 'removed: Ann stays sharp: ' + JSON.stringify(q)); noErrors(p);
+});
+check('UX2 focus: two pulls in a row or overlapping never jump; a stretched shot stretches them, time at the end does not; a copied shot has its own; a new shot keeps who is sharp', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true });
+  const r = await p.evaluate(() => { const S = window.__shotref, out = {}; S.focus.start('ann'); S.focus.pull(1, 'bo', 1.5); S.focus.pull(1.8, 'ann', 1); const at = []; for (let t = 0; t < 4.9; t += 0.02) at.push(S.focus.at(t)); out.step = Math.max(...at.slice(1).map((v, i) => Math.abs(v - at[i]))); out.end = [S.focus.at(4), S.focus.at(4, 'ann')]; return out; });
+  const P = () => p.evaluate(() => window.__shotref.state.camera.pulls.map(p => [p.t, p.d].map(v => Math.round(v * 10) / 10))); await setDur(p, 10, 'keep'); r.keep = await P(); await setDur(p, 5, 'keep'); await setDur(p, 10, 'fit'); r.fit = await P();
+  Object.assign(r, await p.evaluate(() => { const S = window.__shotref, c = () => S.state.camera, out = {}; S.newShot(true); c().pulls[0].t = 0.5; S.changed(true, true); const sh = S.state.shots; out.own = [sh.length, sh[0].camera.pulls[0].t > 1.5, sh[0].camera.focusOn]; S.setT(S.state.settings.duration - 1); S.newShot(false); out.fresh = [c().focusOn, c().pulls]; return out; }));
+  ok(r.step < 0.15 && near2(r.end[0], r.end[1]), 'no jump: ' + JSON.stringify(r)); ok(JSON.stringify(r.keep) === '[[1,1.5],[1.8,1]]', 'kept: ' + JSON.stringify(r.keep)); ok(near2(r.fit[0][0], 2, 0.11) && near2(r.fit[0][1], 3, 0.11) && near2(r.fit[1][0], 3.6, 0.11), 'stretched: ' + JSON.stringify(r.fit));
+  ok(r.own.join() === '2,true,ann' && r.fresh[0] === 'ann' && !r.fresh[1], 'shots: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 focus: a followed person who is deleted leaves the distance they had, in every shot, and Undo brings them back', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true });
+  const at = () => p.evaluate(() => [0, 1.5, 2.5, 3.5, 4.5].map(t => window.__shotref.focus.at(t))), cam = () => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera))), del = async id => { await p.evaluate(id => window.__shotref.select(id, 'single'), id); await p.evaluate(() => document.activeElement && document.activeElement.blur()); await p.keyboard.press('Delete'); await settle(p, 250); ok(await p.evaluate(id => !window.__shotref.state.objects.some(o => o.id === id), id), 'deleted'); }, undo = () => p.evaluate(() => window.__shotref.undo()), r = {};
+  await p.evaluate(() => { const S = window.__shotref; S.focus.start('ann'); S.newShot(true); }); r.was = await at(); await del('ann'); r.now = await at(); let c = await cam(); r.cam = [c.focusOn, c.dof.auto];
+  r.other = await p.evaluate(() => { const S = window.__shotref, o = S.state.shots.find(s => s.id !== S.state.shotId).camera; return [o.focusOn, !!o.fds && o.fds.length > 2]; }); await undo(); r.back = [(await cam()).focusOn, ...await at()];
+  await p.evaluate(() => window.__shotref.focus.pull(3, 'bo', 1)); r.p0 = await at(); await del('bo'); r.p1 = await at(); r.pulls = (await cam()).pulls; await undo(); await del('ann'); r.p2 = await p.evaluate(() => { const S = window.__shotref; return [S.focus.at(3), S.focus.at(4.5), S.focus.at(4.5, 'bo')]; }); await del('bo'); r.none = await at();
+  ok(r.was.every((v, i) => near2(v, r.now[i], 0.03)) && !r.cam[0] && r.cam[1] === false && !r.other[0] && r.other[1], 'the distance stays: ' + JSON.stringify(r)); ok(r.back[0] === 'ann' && near2(r.back[3], r.was[2]), 'undone');
+  ok(r.p0.every((v, i) => near2(v, r.p1[i], 0.03)) && typeof r.pulls[0].to === 'number', 'a pull to somebody deleted: ' + JSON.stringify([r.p0, r.p1, r.pulls])); ok(near2(r.p2[1], r.p2[2]) && r.none.every(v => v > 0), 'from somebody deleted: ' + JSON.stringify([r.p2, r.none])); noErrors(p);
+});
+check('UX2 focus: somebody behind the camera and a camera that rides on a car or on the person give a distance, never an error or a jump', async ({ open }) => {
+  const p = await open(); await focusScene(p);
+  const r = await p.evaluate(async () => { const S = window.__shotref, c = () => S.state.camera, a = S.state.objects.find(o => o.id === 'ann'), out = {}, tr = z => ({ p: [-0.8, 0, z], r: [0, 0, 0], s: [1, 1, 1] }); a.keys = [{ t: 0, ...tr(0) }, { t: 4, ...tr(12) }]; S.focus.start('ann');
+    const l = []; for (let t = 0; t < 4.9; t += 0.04) l.push(S.focus.at(t)); out.min = Math.min(...l); out.step = Math.max(...l.slice(1).map((v, i) => Math.abs(v - l[i]))); a.keys = []; S.changed(true, true);
+    const car = S.addObject('car', null, false, [0, 0, 9]), o = S.state.objects.find(x => x.type === 'car'); o.keys = [{ t: 0, p: [0, 0, 9], r: [0, 180, 0], s: [1, 1, 1] }, { t: 4, p: [0, 0, 5], r: [0, 180, 0], s: [1, 1, 1] }]; S.changed(true, true); S.mountCamera(o.id); S.focus.start('ann'); out.ride = [S.focus.at(0), S.focus.drawn(0), S.focus.at(4), S.focus.drawn(4)];
+    S.mountCamera('ann'); out.eyes = [S.focus.at(0), S.focus.drawn(2), S.focus.items().includes('ann')]; return out; });
+  ok(r.min >= 0.05 && r.step < 0.6, 'walking past: ' + JSON.stringify(r)); ok(near2(r.ride[0] - r.ride[2], 4, 0.3) && near2(r.ride[0], r.ride[1], 0.1) && near2(r.ride[2], r.ride[3], 0.1), 'on a car: ' + JSON.stringify(r.ride)); ok(r.eyes[0] > 0 && r.eyes[1] > 0 && !r.eyes[2], 'their own eyes: ' + JSON.stringify(r.eyes)); noErrors(p);
+});
+check('UX2 focus: a fixed distance is in Advanced; a file that uses one shows it in Simple, with Auto as the way back', async ({ open }) => {
+  const p = await open(); await focusScene(p); const opts = () => focusSel(p, 'Follow Focus').locator('option').allTextContents(); ok(!(await opts()).includes('A fixed distance') && await p.locator('[data-role=focus-now]').count() === 0, 'Simple: ' + await opts());
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.dof.auto = false; S.state.camera.base.fd = 4; S.changed(true, true); }); await settle(p, 200); ok((await opts()).includes('A fixed distance') && /4\.00 m/.test(await p.textContent('[data-role=focus-now]')), 'in use it shows');
+  await p.click('[data-role=focus-now] [data-role=put-back]'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.camera.dof.auto) === true && !(await opts()).includes('A fixed distance'), 'and goes');
+  await goAdvanced(p); await settle(p, 200); ok((await opts()).includes('A fixed distance'), 'Advanced offers it'); await focusSel(p, 'Follow Focus').selectOption('fixed'); await settle(p, 200); ok(await p.locator('[data-role=focus-now] input[type=range]').count() === 1, 'with its slider'); noErrors(p);
+});
+check('UX2 focus: a camera move from the box keeps the focus change and says so; a new take has its own', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); const q = S.state.objects.filter(o => o.type === 'person'); S.applyMove('dollyIn'); S.state.camera.dof.on = true; S.focus.start(q[0].id); S.focus.pull(2, q[1].id, 0.5); S.setView('camera'); }); await settle(p, 400);
+  const at = () => p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return JSON.stringify([c.focusOn, c.pulls]); }), was = await at(), move = () => p.evaluate(() => JSON.stringify(window.__shotref.state.camera.keys)), k = await move();
+  await askSearch(p, 'dolly out'); await settle(p, 300); await askDoIt(p); ok(await move() !== k && await at() === was, 'the box: ' + await at()); ok(/Your focus change at 2 s is kept/.test(await p.textContent('#toast')), 'it says so: ' + await p.textContent('#toast'));
+  const t = await p.evaluate(() => { const S = window.__shotref; S.newTake(true); const c = S.state.camera, own = c.pulls && c.pulls.length; if (own) { c.pulls[0].t = 1; S.changed(true, true); } return [own, S.state.takes.length, S.state.takes.some(t => typeof t.snap === 'string' && t.snap.includes('"t":2,"d":0.5'))]; }); ok(t[0] === 1 && t[2], 'the take: ' + t); noErrors(p);
+});
+check('UX2 focus: the assistant follows, pulls and reads it back', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true });
+  const r = await p.evaluate(() => { const S = window.__shotref, A = S.ai, c = () => S.state.camera, out = {}, L = () => A.sceneText().split('\n').find(l => l.startsWith('Focus:'));
+    out.f = A.run('set_focus', { focus_on: 'Ann', fstop: 2 }); out.on = c().focusOn; out.l1 = L(); out.pull = A.run('set_focus', { pulls: [{ to: 'Bo', t: 2, over: 1 }] }); out.ps = c().pulls; out.l2 = L(); out.mv = A.run('set_camera_move', { preset: 'dollyIn' }).ok; out.still = c().pulls.length; out.bad = [A.run('set_focus', { pulls: [{ to: 'Nobody', t: 2 }] }).ok, A.run('set_focus', { pulls: [{ to: 'Bo', t: 99 }] }).ok, c().pulls.length]; out.clear = A.run('set_focus', { pulls: [] }).ok && !c().pulls; A.run('set_focus', { focus_on: 'aim' }); out.aim = [c().focusOn, c().dof.auto];
+    A.run('set_camera_move', { keys: [{ t: 0, position: [0, 1.6, 6], aim: [0, 1, -3], focus_on: 'Ann' }, { t: 2, position: [0, 1.6, 6] }, { t: 3, position: [0, 1.6, 5.9], focus_on: 'Bo' }] }); out.rack = [c().focusOn, c().pulls]; A.finish(); return out; });
+  ok(r.f.ok && r.on === 'ann' && /Follow Focus stays on "Ann"/.test(r.l1), 'follows: ' + JSON.stringify(r)); ok(r.pull.ok && r.ps.length === 1 && r.ps[0].from === 'ann' && /pull focus: starts on "Ann", to "Bo" at 2 s over 1 s/.test(r.l2), 'pulls: ' + JSON.stringify([r.ps, r.l2])); ok(r.mv && r.still === 1, 'a preset keeps it');
+  ok(r.bad.join() === 'false,false,1' && r.clear && !r.aim[0] && r.aim[1], 'refused, cleared, aim: ' + JSON.stringify(r)); ok(r.rack[0] === 'ann' && r.rack[1].length === 1 && r.rack[1][0].to === 'bo' && r.rack[1][0].t === 2 && r.rack[1][0].d === 1, 'a rack focus by key: ' + JSON.stringify(r.rack)); noErrors(p);
+});
+/* ---- end of UX2, the focus ---- */
