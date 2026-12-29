@@ -61,7 +61,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * bootLink                      the document whose file a slow start is still finding, so Save waits for it: boot, doSaveProject
  * aiInterrupt                   ends an assistant answer under way (replaceProject, undo and redo into another project or take, enterPractice, deleting the answer's shot): set after aiAgent
  * aiCommitLater                 an assistant answer's edits waiting for practice or an export to end: aiEngine commit, aiCommitNow
- * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, t, doc, take }): aiPinned (set at ask, cleared when it ends), aiEngine.run (take),
+ * aiAns, aiSwapped              the answer under way and the shot it works on ({ agent, shot, still, t, doc, take }): aiPinned (set at ask, cleared when it ends), aiEngine.run (take),
  *                                aiOnShot (follows add_shot), ensureShots ('_' becomes Shot 1), loadShot (t: its playhead when the person leaves it);
  *                                aiSwapped: the person's shot set aside while aiOnShot has the answer's in place. aiLastPin: the last answer's (aiPinned)
  * tourHandle, startFirst           the running tour's handle (null when none), and the first-run start screen is open (closing it starts the guide): runStops, startTour, openStarters, closeModal
@@ -1040,7 +1040,7 @@ function settleSpot(quiet = false) {
 /* ---- history ---- */
 let hist = [], hi = -1;
 let aiInterrupt = () => {}; /* set once the assistant exists: another project or the practice stage is taking over, so an answer under way ends now */
-let aiAns = null, aiSwapped = null; /* the answer under way { agent, shot, t, doc, take } (aiPinned), and the person's shot set aside while aiOnShot works on the answer's */
+let aiAns = null, aiSwapped = null; /* the answer under way { agent, shot, still, t, doc, take } (aiPinned), and the person's shot set aside while aiOnShot works on the answer's */
 const aiFirstTakes = new Set(); /* the ids given to a project's one take when it got a list: the same take as before it had one (aiPlaceOf) */
 let aiLastPin = null; /* the last answer's shot { agent, shot, t, doc, take }: a retry or Keep going of it stays there (aiPinned) */
 let tourStill = false; /* a quick tour started in Still mode is running: the switch to Video is temporary, every writer keeps Still (stateForSave) */
@@ -5778,7 +5778,7 @@ function onlyPicture(on) {
   if (on === pictureOnly) return;
   if (on && (exporting || rec || placing || pathMode || dragActive || tourActive() || openModals().length)) return;
   pictureOnly = on;
-  if (on) { pictureFocus = document.activeElement; tipHide(); hideMenu(); flyKeys.clear(); }
+  if (on) { pictureFocus = document.activeElement; tipHide(); hideMenu(); endFlying(); }
   document.body.classList.toggle('pictureOnly', on);
   if (on) { canvas.focus({ preventScroll: true }); $('#toast').classList.remove('show'); } /* (a new message, such as "Saved", does show) */
   else { if (pictureFocus?.isConnected) pictureFocus.focus({ preventScroll: true }); pictureFocus = null; }
@@ -6035,6 +6035,8 @@ function drawGuides() {
 /* ============================== main loop ============================== */
 let lastNow = performance.now();
 const flyKeys = new Set();
+/* steering with the keys ends here, as its one undo step: the last key is up, the window loses the keyboard, an export starts, the panels or the mode change */
+function endFlying() { if (!flyKeys.size) return; flyKeys.clear(); if (!rec) { pilotActive = false; changed(true); } }
 const flySpeedNow = shift => pref('flySpeed') * (shift ? 3 : 1); /* metres per second; Shift is three times faster */
 function fly(dt) {
   if (!steersCam() || !flyKeys.size) return;
@@ -7750,9 +7752,9 @@ function propsSun(p) {
 const CAM_TABS = [['shot', 'Shot'], ['move', 'Move'], ['lens', 'Lens']];
 const BLURS = [[1, 'Real lens'], [2, 'Soft'], [3, 'Cinematic'], [4.5, 'Dreamy']]; /* depth of field: blur strengths with a name */
 const GUIDES = [['thirds', 'Rule of thirds'], ['center', 'Centre cross'], ['safe', 'Safe areas'], ['none', 'None']];
-/* a tilted horizon anywhere in the shot, and the way back to level: every key, one undo step */
+/* a tilted horizon anywhere in the shot (in Still: in the picture, once it has a camera of its own), and the way back to level: every key, one undo step */
 const camPoses = () => state.camera.keys.length ? state.camera.keys : [state.camera.base];
-const camRolled = () => camPoses().some(k => Math.abs(k.roll || 0) > 0.05);
+const camRolled = () => (picPose() ? [picPose()] : camPoses()).some(k => Math.abs(k.roll || 0) > 0.05);
 /* every lens of the move through by(mm), and what a kept way of its own adds (src/campath.js) in the same proportion. from: the lenses and ways it had before */
 const lensesOf = c => ({ fs: c.keys.map(k => k.f), base: c.base.f, ways: c.keys.map(k => k.way) });
 function scaleLens(c, k, from = lensesOf(c)) {
@@ -7772,6 +7774,11 @@ function finishLens() {
 }
 const hasMove = () => !isStill() && state.camera.keys.length > 1;
 const lensOnlyHere = () => { const k = platform.getDoc() + '|' + state.shotId; if (k !== lensOf) { lensOf = k; lensHere = false; } return lensHere; }; /* (another shot or project starts with the whole move) */
+/* the shortest and the longest lens of the move, with what a kept way adds between two stops */
+function lensSpan(c) {
+  const l = c.keys.map(k => k.f); if (c.keys.some(k => k.way)) { const a = c.keys[0].t, b = c.keys[c.keys.length - 1].t; for (let i = 0; i <= 120; i++) l.push(evalCamRaw(a + (b - a) * i / 120).f); }
+  return [Math.min(...l), Math.max(...l)];
+}
 function setLens(f, commit) {
   const mm = v => Math.round(v) + ' mm';
   if (!hasMove() || lensOnlyHere()) {
@@ -7781,12 +7788,13 @@ function setLens(f, commit) {
     return;
   }
   const c = state.camera; let H = lensHeld;
-  if (!H || H.keys !== c.keys || H.n !== c.keys.length || H.t !== T || H.step !== histId[hi]) { const p = pickedMove(c), l = lastMove && lastMove.keys === JSON.stringify(c.keys); H = lensHeld = { keys: c.keys, n: c.keys.length, t: T, step: histId[hi], f0: evalCamRaw(T).f, ...lensesOf(c), p, l }; } /* (a slider is dragged from where it was, never from its own last value) */
-  const by = v => r4(clamp(v * f / H.f0, LENS_MIN, LENS_MAX)); scaleLens(c, f / H.f0, H);
+  if (!H || H.keys !== c.keys || H.n !== c.keys.length || H.t !== T || H.step !== histId[hi]) { const p = pickedMove(c), l = lastMove && lastMove.keys === JSON.stringify(c.keys); H = lensHeld = { keys: c.keys, n: c.keys.length, t: T, step: histId[hi], f0: evalCamRaw(T).f, ...lensesOf(c), z: lensSpan(c), p, l }; } /* (a slider is dragged from where it was, never from its own last value) */
+  scaleLens(c, f / H.f0, H);
   if (H.p) c.move.sig = moveSig(c.keys); if (H.l) lastMove.keys = JSON.stringify(c.keys); /* it is still that move */
   quietChange(commit, false); if (!commit) return; lensHeld = null;
-  const zoom = Math.max(...H.fs) - Math.min(...H.fs) > 0.5, held = H.fs.some(v => Math.abs(v * f / H.f0 - by(v)) > 0.05), step = histId[hi], ls = c.keys.map(k => k.f);
-  toast(!zoom ? mm(f) + ' for the whole move.' : held ? mm(f) + ' here. The zoom now goes from ' + mm(ls[0]) + ' to ' + mm(ls[ls.length - 1]) + ', as far as the lens can.' : mm(f) + ' here. The zoom is kept.', 7000, 'info',
+  const zoom = H.z[1] - H.z[0] > 0.5, held = H.z.some(v => Math.abs(v * f / H.f0 - clamp(v * f / H.f0, LENS_MIN, LENS_MAX)) > 0.05), step = histId[hi], ls = c.keys.map(k => k.f), now = mm(evalCamRaw(T).f), [lo, hi2] = lensSpan(c);
+  toast(!zoom ? mm(f) + ' for the whole move.' : !held ? mm(f) + ' here. The zoom is kept.' : hi2 - lo < 0.5 ? now + ' for the whole move, as far as the lens can.'
+    : now + ' here. The zoom now ' + (c.keys.some(k => k.way) ? 'stays between ' + mm(lo) + ' and ' + mm(hi2) : 'goes from ' + mm(ls[0]) + ' to ' + mm(ls[ls.length - 1])) + ', as far as the lens can.', 7000, 'info',
     { label: 'Only from here', title: 'Keep the lens of the rest of the move', fn: () => { if (histId[hi] !== step || H.step === step) return; const t = H.t; undo(); setTime(t); lensHere = true; propsDirty = true; setLens(f, true); } });
 }
 /* under the lens buttons, only while the shot has a move */
@@ -11847,7 +11855,7 @@ const shotName = () => state.shots && state.shots.length > 1 ? activeShot().name
 /* makes `s` the live camera and length. No history step: the callers make that. */
 function loadShot(s) {
   if (aiPreview && !aiAngleDraw) aiPreviewSet(null); /* a proposed angle belongs to the shot it was made for */
-  if (aiAns && aiAns.agent.busy && !aiSwapped && s.id !== state.shotId && state.shotId === aiShotOf()) aiAns.t = T; /* the person leaves the answer's shot: its playhead stays for the answer (aiOnShot) */
+  if (s.id !== state.shotId) aiKeepTime();
   state.shotId = s.id; state.camera = clone(s.camera); noteWays(state.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); clearKeySel();
   setTime(clamp(snapT(Math.min(T, lastT())), 0, lastT())); followReset(); spotSeen = spotSig(); /* a switch is not a move: settleSpot leaves it be */
   editRev++; uiDirty = true; propsDirty = true; pathRev = -1; requestRender();
@@ -12025,7 +12033,8 @@ const seenTimes = items => {
 let lookCache = { rev: -1, cam: null, r: null };
 function shotLooks() {
   if (lookCache.rev !== editRev || lookCache.cam !== state.camera) {
-    lookCache = { rev: editRev, cam: state.camera, r: looksAt(seenTimes(state.objects.filter(hasLook))) };
+    try { lookCache = { rev: editRev, cam: state.camera, r: videoCam(() => looksAt(seenTimes(state.objects.filter(hasLook)))) }; } /* (the video's camera: in Still the picture may have its own) */
+    finally { if (picPose()) { applyAll(T); prepRenderCam(T); } }
   }
   return lookCache.r;
 }
@@ -12696,7 +12705,7 @@ async function zipStore(files, stop = () => false) {
 function exportFree() {
   const why = exporting ? 'Wait for the export to finish.' : rec ? 'Finish the recording first.' : pilotActive && !flyKeys.size || dragActive || gizmo.dragging || vpDown ? 'Let go of the mouse first.' : null;
   if (why) { toast(why, null, 'bad'); return false; }
-  if (flyKeys.size) { flyKeys.clear(); pilotActive = false; changed(true); } /* flying with the keys ends here, as when the window loses the keyboard */
+  endFlying();
   return true;
 }
 /* the photos and models an export shows: { wait: how many are still loading, bad: Map(asset id -> its name in words), load: promises }.
@@ -13304,6 +13313,7 @@ function setStill(on) {
   if (rec) { toast('Finish the recording first.', null, 'bad'); return false; }
   finishLens();
   if (on !== isStill()) {
+    endFlying(); aiKeepTime();
     setPlaying(false); if (pathMode) cancelPath(); stopLooking(); clearKeySel();
     if (on) state.still = true; else delete state.still;
     if (on && !movesInTime() && T !== 0) setTime(0); /* a set that never changes over time is one moment, 0 s, whatever the playhead was left at in Video */
@@ -16420,6 +16430,26 @@ const aiShotGone = () => { const id = aiShotOf(); return !!id && id !== '_' && !
 /* the take it works in is not the one on screen (whatever put another there: a duplicate's shots have the same ids, so they don't tell). Not while Compare or a picture has its scene up for a moment */
 const aiTakeGone = () => !!aiAns && !swapping && !aiSameTake(state.takeId, aiAns.take);
 const aiAnswering = () => !!(aiAns && aiAns.agent.busy) || !!aiAgent.busy;
+/* the person leaves the answer's shot or its mode (Still or Video): the playhead it had there stays for the answer (aiOnShot, aiInMode) */
+function aiKeepTime() { if (aiAns && aiAns.agent.busy && !aiSwapped && state.shotId === (aiShotOf() === '_' ? state.shotId : aiShotOf()) && isStill() === aiAns.still) aiAns.t = T; }
+/* the person flying or dragging their camera while an answer works on another one: their camera comes back as they left it */
+function aiParkPilot() {
+  if (!pilotActive) return () => {}; const p = shotCam.position.clone(), q = shotCam.quaternion.clone(), up = shotCam.up.clone(), tg = camControls.target.clone(); pilotActive = false;
+  return () => { pilotActive = true; shotCam.position.copy(p); shotCam.quaternion.copy(q); shotCam.up.copy(up); camControls.target.copy(tg); };
+}
+/* fn in the mode the answer was asked in, at its own playhead there, while the person has the other mode on screen: what was asked about the picture
+   never reaches the video's camera, nor the other way round. Only the state moves, and it comes back at once */
+let aiModeOut = false; /* true inside, while the other mode is the one on screen */
+function aiInMode(fn) {
+  if (isStill() === aiAns.still) return fn();
+  const a = aiAns, t = T, id = state.shotId, take = state.takeId, set = on => { if (on) state.still = true; else delete state.still; }, back = aiParkPilot();
+  set(a.still); aiModeOut = true; T = clamp(snapT(typeof a.t === 'number' ? a.t : T), 0, lastT());
+  try { return fn(); }
+  finally {
+    a.t = T; set(!a.still); aiModeOut = false; if (state.shotId === id && state.takeId === take) T = clamp(t, 0, lastT()); /* (another shot or take by the answer's own doing: where that opened) */
+    back(); depthCache.v = -1; headCacheRev = -1; applyAll(T); prepRenderCam(T); requestRender();
+  }
+}
 function aiOnShot(fn) {
   if (aiSwapped || !aiAns) return fn();
   if (aiShotGone() || aiTakeGone()) { /* never on the person's shot instead: the answer ends, and this call (a tool, a look, the scene text, the check) runs nothing */
@@ -16428,20 +16458,19 @@ function aiOnShot(fn) {
   }
   const id = aiShotOf(), cur = activeShot(), s = cur && id !== cur.id ? state.shots.find(x => x.id === id) : null;
   if (!s) { /* the person is on the answer's shot (or there is only one): as it is, and add_shot takes the answer (and the view) along */
-    try { return fn(); } finally { if (aiAns && !aiShotGone()) aiAns.shot = aiCurShot(); }
+    try { return aiInMode(fn); } finally { if (aiAns && !aiShotGone()) aiAns.shot = aiCurShot(); }
   }
   const mine = { id: state.shotId, camera: state.camera, duration: state.settings.duration, plate: state.plate, T };
-  /* the person flying or dragging their camera: the answer's shot is read from its own camera, and their camera comes back as they left it */
-  const pilot = pilotActive ? { p: shotCam.position.clone(), q: shotCam.quaternion.clone(), up: shotCam.up.clone(), tg: camControls.target.clone() } : null;
+  const back = aiParkPilot(); /* the answer's shot is read from its own camera */
   syncShot();
-  state.shotId = s.id; state.camera = clone(s.camera); noteWays(state.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); pilotActive = false; if (state.camera.keys.length) keepTimes(state.camera);
+  state.shotId = s.id; state.camera = clone(s.camera); noteWays(state.camera); state.settings.duration = s.duration; state.plate = shotPlate(s, state.plate); if (state.camera.keys.length) keepTimes(state.camera);
   const at = typeof aiAns.t === 'number' ? aiAns.t : T; /* the answer's own playhead on its shot (loadShot kept it when the person left) */
   T = clamp(snapT(Math.min(at, lastT())), 0, lastT()); /* the playhead set directly, never setTime: the person's comes back below */
   aiSwapped = mine;
-  try { return fn(); }
+  try { return aiInMode(fn); }
   finally {
     aiSwapped = null;
-    if (pilot) { pilotActive = true; shotCam.position.copy(pilot.p); shotCam.quaternion.copy(pilot.q); shotCam.up.copy(pilot.up); camControls.target.copy(pilot.tg); }
+    back();
     /* the answer's shot as the call left it (add_shot made a new one current; a failed call's restore put the lists back) */
     const a = (state.shots || []).find(x => x.id === state.shotId);
     if (a) { const c = state.camera; if (c.keys.length && CP.isPaced(c.keys) && lineSeen.has(c) && lineSeen.get(c) !== lineSigOf(c)) settleCam(c, lastT()); warpWays(c); a.camera = state.camera; a.duration = state.settings.duration; a.plate = state.plate; if (aiAns) aiAns.shot = a.id; }
@@ -16461,7 +16490,7 @@ function aiPinned(agent) {
     ask(text, opts) {
       if (agent.busy || (aiAns && aiAns.agent.busy)) return agent.ask(text, opts); /* refused as busy (or another answer has the shot) */
       const L = aiLastPin, doc = platform.getDoc(), w = opts && opts.continue && L && L.agent === self ? aiPlaceOf(L) : null;
-      const me = { agent: self, doc, take: state.takeId || null, ...(w && (w.at === 'here' || w.at === 'away') ? { shot: w.id, t: L.t } : { shot: aiCurShot() }) };
+      const me = { agent: self, doc, take: state.takeId || null, ...(w && (w.at === 'here' || w.at === 'away') ? { shot: w.id, t: L.t, still: L.still } : { shot: aiCurShot(), still: isStill() }) };
       settleNow(); /* the person's last edit finishes settling before the answer reads the scene, not while the model thinks */
       aiAns = me;
       return agent.ask(text, opts).finally(() => { if (aiAns === me) { aiAns = null; aiLastPin = { ...me, root: me.shot === me.one || aiIsRoot(aiPinOf(me)) }; } }); /* (one: the answer may have gone on to a shot it added) */
@@ -16489,7 +16518,7 @@ function rigKeep(fn) {
   CP.apart(c.keys); keepCuts(c.keys, firsts);
   keepTimes(c);
 }
-/* a shot size on a person for the assistant: framed where they are at 0 s (its still camera's time), with the lens it is about to use */
+/* a shot size on a person for the assistant: framed where they are at t (0 s, its still camera's time; in Still the playhead), with the lens it is about to use */
 /* a still camera { p, tg, f, roll } as a three.js camera for the shot's frame (the render camera's near and far) */
 function aiCamOf(v, ar) {
   const cam = renderCam.clone(); cam.position.fromArray(v.p); cam.up.set(0, 1, 0); cam.lookAt(v.tg[0], v.tg[1], v.tg[2]); cam.rotateZ((v.roll || 0) * D2R);
@@ -16692,7 +16721,7 @@ function aiPlan(t, area, paths = true) {
 }
 /* the camera at 0 s in the world, unmoved by Handheld or Natural motion (screen sides and facing the camera) */
 function aiCamAt0() { const k = evalCamRaw(0), s = subject(); return { p: camToWorld(k.p, 0), tg: s ? aimPoint(s, 0) : camToWorld(k.tg, 0) }; }
-/* set_camera's framing by goal (engine.js checks the input; at 0 s, like aiPlanShot): planShot's camera for the size from the side, height and
+/* set_camera's framing by goal (engine.js checks the input; at gl.t, like aiPlanShot): planShot's camera for the size from the side, height and
    distance asked, then aimed exactly (SOLVE.aimFor, no roll) so the person's eyes land at (place, eyesAt) % of the frame; one left out stays
    where planShot's own aim puts them. With others to keep in the frame it steps back until everyone fits. { p, tg } in the world, or { err } */
 function aiFrameGoal(gl) {
@@ -16753,9 +16782,9 @@ function aiMatch(m) {
     return { p: r.cam.p.map(r4), tg: r.cam.p.map((v, i) => r4(v + B.f[i] * dd)), f: r4(r.cam.f), miss: r.miss.map((x, i) => ({ what: labels[i], pct: x })), hz: r.hzMiss, worst: r.worst };
   } finally { T = keep; applyAll(T); }
 }
-function aiPlanShot(kind, pid, f, over) {
-  const keep = T; T = 0; syncScene(); applyAll(0);
-  try { return planShot(kind, pid, f, evalCam(0).p, { over }); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
+function aiPlanShot(kind, pid, f, over, t = 0) {
+  const keep = T; T = clamp(t, 0, lastT()); syncScene(); applyAll(T);
+  try { return planShot(kind, pid, f, evalCam(T).p, { over }); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
 }
 function aiAttach(o, pid) { const keep = T; T = 0; try { return attachTo(o, pid); } finally { T = keep; } }
 /* ---- memory between chats (step 4; spec docs/superpowers/specs/2026-12-08-ai-memory-design.md) ----
@@ -16972,9 +17001,11 @@ const aiEngineCore = createEngine({
   const run = aiEngineCore.run;
   aiEngineCore.run = (name, input) => {
     const no = text => ({ ok: false, text: text + ' Nothing was changed.', say: null, why: text.split('. ')[0], changed: false });
-    if (isStill() && name === 'set_focus' && input && input.pulls != null) return no('Focus changes at set times belong to the video, and the person is in Still mode. They have to switch to Video first; in Still, set_focus sets what is sharp in the picture (without pulls).');
-    if (forPicture() && name === 'set_camera' && input && input.lag != null) return no('Operator lag belongs to the video, and the person is in Still mode. Leave lag out, or let them switch to Video first.');
-    if (forPicture() && (name === 'set_camera' || name === 'mount_camera' || name === 'set_focus')) return onPicture(() => run.call(aiEngineCore, name, input));
+    if (isStill() && name === 'set_focus' && input && input.pulls != null) return no(aiModeOut ? 'Focus changes at set times belong to the video, and this was asked in Still mode, so this answer works on the picture. Tell the person to ask again now that they are in Video.' : 'Focus changes at set times belong to the video, and the person is in Still mode. They have to switch to Video first; in Still, set_focus sets what is sharp in the picture (without pulls).');
+    if (forPicture() && name === 'set_camera' && input && input.lag != null) return no('Operator lag belongs to the video, and this was asked in Still mode. Leave lag out, or let them ask for it in Video.');
+    if (forPicture() && (name === 'set_camera' || name === 'mount_camera' || name === 'set_focus')) {
+      const r = onPicture(() => run.call(aiEngineCore, name, input)); if (aiModeOut && r.ok) r.text += ' (This was asked in Still mode and the person has switched to Video since: only the picture they see in Still changed, the video did not.)'; return r;
+    }
     return name === 'set_camera_move' ? moveFromPicture(() => run.call(aiEngineCore, name, input)) : run.call(aiEngineCore, name, input);
   };
 }
@@ -17813,7 +17844,7 @@ const aiLinkMake = (o = {}) => {
       : !$('#mConfirm').classList.contains('hidden') ? 'ShotRef is asking the person a question. Ask them to answer it in ShotRef, then try again.'
       : aiAgent.busy || (aiAns && aiAns.agent !== link && aiAns.agent.busy) ? 'ShotRef\'s own assistant is working on an answer. Wait for it to finish, then try again.' : null),
     onTurn: on => {
-      if (on) { settleNow(); aiAns = { agent: link, doc: platform.getDoc(), take: state.takeId || null, shot: aiCurShot() }; } /* the person's last edit settles first, as before an answer */
+      if (on) { settleNow(); aiAns = { agent: link, doc: platform.getDoc(), take: state.takeId || null, shot: aiCurShot(), still: isStill() }; } /* the person's last edit settles first, as before an answer */
       else if (aiAns && aiAns.agent === link) aiAns = null;
       aiLinkOn = on; syncOptBar(); if (assistant) assistant.tick();
     },
@@ -19008,9 +19039,9 @@ function wire() {
     if (e.key === 'Alt' && altMouse) { altMouse = false; e.preventDefault(); }
     const k = e.key.toLowerCase();
     if (k === 'shift') flyKeys.delete('shift');
-    if (flyKeys.delete(k) && ![...flyKeys].some(x => x !== 'shift')) { flyKeys.clear(); if (!rec) { pilotActive = false; changed(true); } }
+    if (flyKeys.has(k) && ![...flyKeys].some(x => x !== 'shift' && x !== k)) endFlying(); else flyKeys.delete(k);
   });
-  window.addEventListener('blur', () => { if (flyKeys.size) { flyKeys.clear(); if (!rec) { pilotActive = false; changed(true); } } });
+  window.addEventListener('blur', endFlying);
   new ResizeObserver(() => { uiDirty = true; syncTlFade(); }).observe($('#tlBody'));
   $('#tlBody').addEventListener('scroll', syncTlFade, { passive: true });
   for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'keyup']) window.addEventListener(ev, pokeRender, { capture: true, passive: true });

@@ -19,7 +19,7 @@ The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the revi
 - **Focus and camera moves** (8): a new camera move keeps the focus changes you made, and the message says so.
 - **Lens on a move** (3): a new lens is for the whole move, and a zoom stays a zoom. "Only from here" keeps the old way.
 - **Shot sizes on a move** (4): ShotRef asks where the framing belongs: at the end, at the start, or the whole shot. The box asks the same and shows it first.
-- **Still pictures** (5): a framing, lens, focus or blur chosen in Still is for the picture; the video keeps its own. "Use it for the video too" copies it over, asks first when the video has focus changes, and says what was copied.
+- **Still pictures** (5): a framing, lens, focus or blur chosen in Still is for the picture; the video keeps its own. "Use it for the video too" copies it over, asks first when the video has focus changes, and says what was copied. The assistant keeps to the mode you asked it in, also when you switch while it works, and frames a picture on where people are at that moment.
 - **Static and Stay still** (6, 9): the camera stops as it is at the playhead and no longer turns after anyone, and the Words say when a camera turns with someone.
 - **Camera moves in the panel** (11) are shown first; Do it applies them, and the message has Undo.
 - **Over the shoulder** (14): you choose whose face and whose shoulder, and the camera steps aside until the face is clear.
