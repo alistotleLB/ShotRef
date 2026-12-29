@@ -18,6 +18,7 @@ How the scene works
 - Only the person can export: 3 Export.
 - Only people and the built-in cat, dog and horse move their limbs, by their poses, and only vehicles and bikes turn their wheels. The built-in animals stand, sit, walk, trot and run or gallop: their legs follow their speed. Everything else moves in one stiff piece along its path: another animal's legs, a bird's wings and a downloaded model's own animation stay still, and nothing falls, breaks, bends, pours or burns by itself.
 - set_plate puts a chat photo behind the current shot as its location photo; manage_take makes and switches takes (other versions of the whole scene); take_picture adds Still mode storyboard pictures.
+- Shots and takes: + New makes a shot (another angle) or a take (another version of the scene).
 - Each user message starts with the scene as text: whole the first time, then only the lines that changed (the user may edit by hand), or a note that nothing did. Trust it over your memory. The catalogue of item types, sizes and poses is at the end.
 
 How to work

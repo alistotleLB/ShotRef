@@ -152,7 +152,7 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Lens$/ }).first().click();
   } },
-  { name: '22-first-run', note: 'first launch: only the start screen, "Make a reference clip for your AI video", with the demo and Open links', firstRun: true, run: async p => {
+  { name: '22-first-run', note: 'first launch: only the start screen, "Make a reference clip for your AI video", with the step by step, example and Open links', firstRun: true, run: async p => {
     await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
     await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 6, null, { timeout: 15000 }).catch(() => {});
   } },
@@ -160,10 +160,15 @@ const SCREENS = [
     await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
     await p.click('#startGrid .card[data-kind=empty]'); await p.waitForTimeout(800);
   } },
-  { name: '42-templates', note: 'File > New: the list on the left, two of the person\'s own first, the strip about the picked one', run: async p => {
+  { name: '42-templates', note: 'File > New: the tabs on the left, the built-in cards', run: async p => {
+    await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="new"]'); await p.waitForSelector('#mStart:not(.hidden)');
+    /* 15 pictures: the 16 built-in cards without Empty stage (UX review 48: the person's own are no longer among them, see the next one) */
+    await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 15, null, { timeout: 15000 });
+  } },
+  { name: '42-templates-mine', note: 'File > New, My templates: two of the person\'s own, the strip about the picked one', run: async p => {
     await p.evaluate(async () => { const S = window.__shotref; await S.tpls.save('Kitchen two-shot', null, 'Two people talk across a table'); await S.tpls.save('A long name for the walk from the station to the harbour'); });
     await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="new"]'); await p.waitForSelector('#mStart:not(.hidden)');
-    await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 17, null, { timeout: 15000 }).catch(() => {});
+    await p.click('#tplSide [data-tv=mine]'); await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length === 2, null, { timeout: 15000 });
   } },
   { name: '43-save-template', note: 'File > Save as template…: the picture, a name, what happens in it', run: async p => {
     await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="savetpl"]'); await p.waitForSelector('#mTpl:not(.hidden)'); await p.fill('#tsName', 'Kitchen two-shot');

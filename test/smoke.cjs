@@ -344,9 +344,8 @@ check('starter set can be undone', async ({ open }) => {
   const p = await open();
   const ids = await p.evaluate(() => window.__shotref.state.objects.map(o => o.id).join());
   await fileCmd(p, 'new');
-  await p.dblclick('#startGrid .card:has-text("Street")');
-  await p.waitForSelector('#mConfirm:not(.hidden)');
-  await p.click('#cfOk');
+  await p.click('#startGrid .card:has-text("Street")');
+  ok(!await isOpen(p, 'mConfirm'), 'clean project asked');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3);
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
   await p.keyboard.press('Control+z');
@@ -998,9 +997,9 @@ check('dialogs trap focus', async ({ open }) => {
 });
 
 check('confirm accepts Enter', async ({ open }) => {
-  const p = await open();
+  const p = await open(); await dirtyEdit(p); /* New asks only for unsaved edits */
   await fileCmd(p, 'new');
-  await p.dblclick('#startGrid .card:has-text("Street")');
+  await p.click('#startGrid .card:has-text("Street")');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   await p.keyboard.press('Enter');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3, null, { timeout: 3000 }).catch(() => { throw new Error('Enter did not accept the confirm box'); });
@@ -1045,16 +1044,18 @@ check('first launch shows starter sets', async ({ freshContext }) => {
   const p = await fc.open();
   await skipTour(p);
   await p.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 }).catch(() => { throw new Error('starter sets did not open on first launch'); });
-  await p.dblclick('#startGrid .card:has-text("Street")');
+  await p.click('#startGrid .card:has-text("Street")');
   await p.waitForTimeout(200);
   ok(!(await isOpen(p, 'mConfirm')), 'asked to replace the scene on first launch');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3, null, { timeout: 3000 }).catch(() => { throw new Error('starter set did not load'); });
   ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.tour.current().stop.id === 'g-add'), 'the guide did not start after the starter set');
   await p.click('#tourEnd');
   await fileCmd(p, 'new');
-  await p.locator('#mStart button', { hasText: 'Quick start' }).click();
-  ok(await isOpen(p, 'mHelp'), 'Quick start guide button did not open the guide');
-  ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelector('#htTour').classList.contains('on')), 'Quick start did not open Help on its Tour tab');
+  /* UX2 48 links directly to the three-step guide from New scene. */
+  await p.locator('#mStart').getByRole('button', { name: 'Show me how', exact: true }).click();
+  await p.waitForSelector('#tourEnd');
+  const guide = await tourBits(p);
+  ok(guide.id === 'g-add' && guide.count === '1 of 3' && guide.endText === 'Skip', 'Show me how did not start the guide');
   ok(!(await isOpen(p, 'mStart')), 'starter sets still open behind the guide');
   await p.reload();
   await p.waitForFunction(() => window.__shotref && window.__shotref.state);
@@ -1095,7 +1096,9 @@ check('timeline fits its tracks (with 12 px under the last row)', async ({ open 
   await p.click('#bTracks'); /* tracks start closed while nothing is keyed (batch B) */
   await p.waitForTimeout(200);
   const h1 = await p.evaluate(() => document.querySelector('#tl').getBoundingClientRect().height);
-  ok(h1 >= 90 && h1 < 162, 'timeline is ' + h1 + ' px tall with 1 track');
+  const guide = await p.$eval('#tlGuide', g => g.getBoundingClientRect().height + parseFloat(getComputedStyle(g).marginTop));
+  ok(guide > 5 && guide <= 28 && h1 - guide >= 90 && h1 - guide < 162, 'timeline is ' + h1 + ' px tall with 1 track and a ' + guide + ' px guide');
+  ok(await p.$eval('#tlGuide', g => Math.abs(g.parentElement.getBoundingClientRect().bottom - g.getBoundingClientRect().bottom - 12) < 1), 'space below the guide');
   await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 8; i++) { const o = S.addObject('box'); S.setKey(o.keys, 0, { p: [i, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); } S.changed(true, true); });
   await p.waitForTimeout(300);
   const h2 = await p.evaluate(() => document.querySelector('#tl').getBoundingClientRect().height);
@@ -1152,7 +1155,7 @@ check('shortcut letters do not change a focused dropdown', async ({ open }) => {
 const stats = p => p.evaluate(() => window.__shotref.renderStats());
 const loadEmptyStarter = async p => {
   await fileCmd(p, 'new');
-  await p.dblclick('#startGrid .card:has-text("Empty stage")');
+  await p.click('#startGrid .card:has-text("Empty stage")');
   const asked = await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 1500 }).then(() => true, () => false);
   if (asked) await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 0);
@@ -3907,6 +3910,8 @@ check('sun gizmo: an object in front of the sun is picked first; the sun still p
 /* ======================= batch 9: shots, Export panel, prompt, frame pack, contact sheet ======================= */
 /* the Export panel with its settings open (UX 1.13: Change holds every setting; there is no Video options… window) */
 const exportDialog = async p => { await p.click('#bExport'); await p.waitForSelector('#xoChange'); if (await p.getAttribute('#xoChange', 'aria-expanded') !== 'true') await p.click('#xoChange'); };
+/* UX2 25: the shot and take choices share + New. */
+const addShotUI = p => menuCmd(p, '#shotBar .add', 'newshot');
 const chipNames = p => p.evaluate(() => [...document.querySelectorAll('#shotBar .shotchip:not(.add)')].map(c => c.firstChild.textContent + '|' + c.querySelector('small').textContent));
 /* the store-only zip: parse the central directory and check every CRC. Returns [{name, data, crc}] */
 const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -3951,10 +3956,10 @@ check('shots: a plain project shows one Shot 1 chip, and saving it adds no shots
   noErrors(p);
 });
 
-check('shots: + New shot starts from the framing with no keys; each shot keeps its own camera and length', async ({ open }) => {
+check('shots: + New > New shot starts from the framing with no keys; each shot keeps its own camera and length', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add');
+  await addShotUI(p);
   await settle(p, 200);
   let s = await stateOf(p);
   ok(s.shots.length === 2 && s.shotId === s.shots[1].id && s.shots[1].name === 'Shot 2', 'shots: ' + JSON.stringify(s.shots.map(x => x.name)));
@@ -4001,7 +4006,7 @@ check('shots: undo and redo step through a new shot and a switch, and say what t
   const p = await open(); await settle(p, 300);
   await p.evaluate(TOAST_LOG);
   const cam0 = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera));
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); S.changed(true, true); });
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 150);
   ok(await p.evaluate(() => window.__shotref.state.shotId === window.__shotref.state.shots[0].id), 'did not switch');
@@ -4047,7 +4052,7 @@ check('shots: an artifact-made file with three shots opens with all of them, eac
 
 check('shots: a shot stays after the page reloads (autosave)', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 300);
+  await addShotUI(p); await settle(p, 300);
   await p.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500);
   ok(await p.evaluate(() => (window.__shotref.state.shots || []).length) === 2, 'shots after reload: ' + await p.evaluate(() => JSON.stringify((window.__shotref.state.shots || []).map(s => s.name))));
@@ -4089,7 +4094,7 @@ check('Export step opens the Export panel (not a window) with output, this shot,
 
 check('Export panel offers Every shot and Contact sheet once there are two shots', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.click('#bExport'); await settle(p, 200);
   const btns = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent.trim()));
   ok(btns.includes('Every shot (2 videos)') && await p.innerText('.xoPart:has(#xoSheet) span') === 'Contact sheet', btns.join(' | '));
@@ -4160,7 +4165,7 @@ check('frame pack: a zip with the start, middle and end frames and the prompt op
 
 check('frame pack: your edited prompt goes into the zip, and the shot name into the file names', async ({ open, downloads }) => {
   const p = await open(); await promptScene(p);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { window.__shotref.state.settings.size = 1280; window.__shotref.changed(true, true); });
   await p.click('#bExport'); await p.fill('#props textarea.promptbox', 'Hand written prompt for Kling.');
   await p.click('#xoPack');
@@ -4191,7 +4196,7 @@ check('current frame (PNG) names the scene, the shot and the moment', async ({ o
   const a = await downloads(p).wait('.png', 30000);
   ok(a.name === 'Untitled scene - Shot 1 - 0.00s.png', 'one shot (UX 1.13: the shot is always named): ' + a.name);
   await p.keyboard.press('Escape');
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { window.__dl.length = 0; });
   await p.click('#bExport'); await p.click('#xoPng');
   const b = await downloads(p).wait('.png', 30000);
@@ -4202,7 +4207,7 @@ check('current frame (PNG) names the scene, the shot and the moment', async ({ o
 check('contact sheet: first and last frame of every shot on one PNG, and the shots are left as they were', async ({ open, downloads }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); S.state.meta = { id: 'm', name: 'Alley' }; S.changed(true, true); });
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 150);
   await p.evaluate(() => window.__shotref.setT(1.5));
@@ -4226,7 +4231,7 @@ check('contact sheet: first and last frame of every shot on one PNG, and the sho
 check('every shot renders one video per shot, named after the shot, with each shot\'s own length', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.changed(true, true); });
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 150);
   await p.click('#bExport'); await p.click('#xoAll');
@@ -4255,7 +4260,7 @@ check('shot length: with two shots only this shot camera is re-timed; the action
   const p = await open(); await settle(p, 300);
   const id = await keyedBox(p);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); S.changed(true, true); });
   await p.fill('#inDur', '10'); await p.press('#inDur', 'Enter');
   ok(/Stretch the camera move\s*The action is shared with your other shots, so it keeps its timing\./.test(await p.textContent('#way')), 'the question: ' + await p.textContent('#way'));
@@ -4281,7 +4286,7 @@ check('UX2 shot length: a camera path with speeds keeps its times too, longer an
   await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.applyMove('dollyIn'); S.state.camera.keys.forEach(k => { k.sp = 1; }); S.changed(true, true); }); await settle(p, 300);
   const times = () => p.evaluate(() => window.__shotref.state.camera.keys.map(k => k.t).join()), a = await times(), d = await p.evaluate(() => window.__shotref.state.settings.duration);
   await setDur(p, d + 4, 'keep'); ok(await times() === a, 'longer: ' + a + ' / ' + await times()); await setDur(p, 2, 'keep'); ok(await times() === a, 'shorter: ' + await times()); await p.evaluate(() => { const S = window.__shotref; S.state.settings.sunAz = (S.state.settings.sunAz || 0) + 5; S.changed(true, true); }); ok(await times() === a, 'the next edit squeezed it: ' + await times());
-  await setDur(p, d, 'keep'); await p.click('#shotBar .shotchip.add'); await settle(p, 150); await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); }); await p.click('#lenSet [data-len="10"]'); ok(await p.isChecked('#way input[value=keep]') && /Add time at the end/.test(await p.textContent('#way')), 'with two shots: ' + await p.textContent('#way')); noErrors(p);
+  await setDur(p, d, 'keep'); await addShotUI(p); await settle(p, 150); await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); }); await p.click('#lenSet [data-len="10"]'); ok(await p.isChecked('#way input[value=keep]') && /Add time at the end/.test(await p.textContent('#way')), 'with two shots: ' + await p.textContent('#way')); noErrors(p);
 });
 check('UX2 ask box: a new length keeps every time unless Stretch everything is picked', async ({ open }) => {
   const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-sit'); S.setView('editor'); }); await settle(p, 500); const a = await lenAt(p);
@@ -4289,7 +4294,7 @@ check('UX2 ask box: a new length keeps every time unless Stretch everything is p
 });
 check('contact sheet and frame pack lock the page while they build, and unlock afterwards (also on failure)', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { window.__locked = []; const orig = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function () { window.__locked.push([...document.body.children].some(e => e.inert)); return orig.apply(this, arguments); }; });
   await p.click('#bExport'); await p.click('#xoSheet');
   await p.waitForFunction(() => !document.querySelector('#mSheet').classList.contains('hidden'), null, { timeout: 20000 });
@@ -4305,19 +4310,20 @@ check('contact sheet and frame pack lock the page while they build, and unlock a
 });
 
 /* ---- batch H: takes ---- */
-const takeCmd = (p, cmd) => menuCmd(p, '#bTake', cmd);
+const takeCmd = (p, cmd) => menuCmd(p, cmd === 'newtake' ? '#shotBar .add' : '#bTake', cmd);
 const nObj = p => p.evaluate(() => window.__shotref.state.objects.length);
 const addBoxes = (p, n) => p.evaluate(n => { const S = window.__shotref; for (let i = 0; i < n; i++) S.addObject('box'); S.changed(true, true); }, n);
 const undoN = async (p, n) => { for (let i = 0; i < n; i++) { await p.click('#bUndo'); await p.waitForTimeout(60); } };
 const takeNames = p => p.evaluate(() => (window.__shotref.state.takes || []).map(t => t.name));
 const takeBtnText = p => p.evaluate(() => document.querySelector('#bTake').textContent.trim());
 const snapObjs = (p, name) => p.evaluate(n => { const t = window.__shotref.state.takes.find(x => x.name === n); return t && t.snap ? JSON.parse(t.snap).objects.length : -1; }, name);
-check('takes: a Take button sits between the project name and File, and says Take 1 on a plain project', async ({ open }) => {
+check('takes: a Take button sits between the project name and File, and stays hidden on a plain project', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const order = await p.evaluate(() => [...document.querySelector('#top').querySelectorAll('#projName, #bTake, #bFile')].map(e => e.id).join());
   ok(order === 'projName,bTake,bFile', 'top bar order: ' + order);
   ok(await takeBtnText(p) === 'Take 1', 'label: ' + await takeBtnText(p));
-  await p.click('#bTake');
+  ok(!await p.isVisible('#bTake'), 'one take is already in the top bar');
+  await p.click('#shotBar .add', { button: 'right' });
   const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => ({ c: b.dataset.cmd || '', t: b.textContent.trim(), d: b.disabled })));
   ok(items.some(i => /^New take/.test(i.t)) && items.some(i => /^Rename take/.test(i.t)) && items.some(i => /^Compare takes/.test(i.t) && i.d) && items.some(i => /^Delete take/.test(i.t) && i.d) && !items.some(i => /^Duplicate take/.test(i.t)), JSON.stringify(items)); /* New take already copies and switches (UX 1.13) */
   ok(await p.evaluate(() => !window.__shotref.state.takes), 'just opening the menu changed the project');
@@ -4459,15 +4465,16 @@ check('takes: a photo used only by an inactive take is kept in the saved file', 
   const f = JSON.parse((await downloads(p).wait('.shotref')).text());
   ok(f.assets.photo1, 'asset of the inactive take dropped from the file: ' + Object.keys(f.assets));
 });
-check('compare takes: needs two takes; renders both without blob: URLs, locks the page, plays side by side, and Use right take switches', async ({ open }) => {
+check('compare takes: needs two takes; renders both without blob: URLs, locks the page, plays side by side, and Use Take 1 switches', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.evaluate(() => { window.__locked = []; const orig = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function () { window.__locked.push([...document.body.children].some(e => e.inert)); return orig.apply(this, arguments); }; });
-  await p.click('#bTake');
+  await p.click('#shotBar .add', { button: 'right' });
   ok(await p.evaluate(() => document.querySelector('#ctxMenu [data-cmd="compare"]').disabled), 'compare offered with one take');
   await p.keyboard.press('Escape');
   const n0 = await nObj(p);
   await takeCmd(p, 'newtake'); await addBoxes(p, 3); await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 200);
   const before = await stateOf(p);
+  /* Observe the comparison itself. The earlier add can draw a box thumbnail. */
+  await p.evaluate(() => { window.__locked = []; const orig = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function () { window.__locked.push([...document.body.children].some(e => e.inert)); return orig.apply(this, arguments); }; });
   await takeCmd(p, 'compare');
   await p.waitForFunction(() => !document.querySelector('#mCompare').classList.contains('hidden'));
   await p.waitForFunction(() => !document.querySelector('#cmpView').hidden, null, { timeout: 30000 });
@@ -5225,7 +5232,7 @@ check('view buttons: Editor, Top, Camera and split live in the Shots row under t
   ok(await p.evaluate(() => !document.querySelector('#top #viewSeg') && !document.querySelector('#top #bSplit')), 'still in the top bar');
   ok(await p.evaluate(() => !!document.querySelector('#shotRow #viewGrp #viewSeg') && !!document.querySelector('#shotRow #viewGrp #bSplit')), 'not in the Shots row');
   /* UX2 50: the sheet is also available for a single shot, with no other text in this space. */
-  ok(await p.isVisible('#shotSide #bSheet') && await p.textContent('#shotSide') === 'Contact sheet', 'unexpected Shots row with one shot: ' + await p.textContent('#shotSide'));
+  ok(await p.isVisible('#shotSide #bSheet') && await p.innerText('#shotSide') === 'Contact sheet' && !await p.isVisible('#frameGuide'), 'unexpected Shots row with one shot: ' + await p.textContent('#shotSide'));
   ok(await p.evaluate(() => document.querySelector('#viewGrp .lbl').textContent.trim() === 'View'), 'no View label');
   const g = await p.evaluate(() => { const a = document.querySelector('#viewGrp').getBoundingClientRect(), r = document.querySelector('#shotRow').getBoundingClientRect(); return { dx: Math.abs((a.left + a.right) / 2 - (r.left + r.right) / 2), top: a.top, rtop: r.top, bottom: a.bottom, rbottom: r.bottom }; });
   ok(g.dx < 12, 'View group is not centred in the row (off by ' + Math.round(g.dx) + ' px)');
@@ -5237,7 +5244,7 @@ check('view buttons: Editor, Top, Camera and split live in the Shots row under t
   await p.click('#bSplit'); await settle(p, 250);
   ok(await p.evaluate(() => window.__shotref.layout() === 'split'), 'split button did not work from the Shots row');
   /* with many shots the chips scroll and never run under the View group */
-  for (let i = 0; i < 7; i++) { await p.click('#shotBar .shotchip.add'); await settle(p, 120); }
+  for (let i = 0; i < 7; i++) { await addShotUI(p); await settle(p, 120); }
   const o = await p.evaluate(() => { const s = document.querySelector('#shotBar').getBoundingClientRect(), v = document.querySelector('#viewGrp').getBoundingClientRect(), c = document.querySelector('#bSheet').getBoundingClientRect(); return { chipsEnd: s.right, viewStart: v.left, viewEnd: v.right, sheetStart: c.left }; });
   ok(o.chipsEnd <= o.viewStart + 1, 'Shots chips overlap the View group');
   ok(o.viewEnd <= o.sheetStart + 1, 'View group overlaps the Contact sheet button');
@@ -5684,7 +5691,7 @@ check('practice: a Save-changes box over the tour is clickable and nothing is le
   const before = await practiceSnap(p);
   ok(await practiceStart(p), 'the practice tour did not start');
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
-  await p.dblclick('#startGrid .card:has-text("Street")');
+  await p.click('#startGrid .card:has-text("Street")');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   ok(await noTour(p), 'the tour is still on screen over the question');
   const hit = await p.evaluate(() => { const b = document.querySelector('#cfOk').getBoundingClientRect(), e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest('#mConfirm'); });
@@ -7228,11 +7235,11 @@ check('guidance: Help has How do I…, Shortcuts and Tour (seven Quick start ste
   const q2 = await p.evaluate(() => ({ steps: document.querySelectorAll('#helpQuick ol.steps > li').length, quick: !document.querySelector('#helpQuick').hidden, tour: !!document.querySelector('#helpQuick #helpTourQuick'), note: !!document.querySelector('#helpQuick p.note') }));
   ok(q2.steps === 7 && q2.quick && q2.tour && q2.note, 'Tour tab: ' + JSON.stringify(q2));
   const first = await p.evaluate(() => document.querySelector('#helpQuick ol.steps > li').textContent);
-  ok(first === 'Start. Pick a template (File, then New), or add people and props from the Add tab: click a tile, then click the floor.', 'step 1 reads ' + first);
+  ok(first === 'Start. Choose File, then New for templates and Show me how. Or add people and props from the Add tab: click a tile, then click the floor.', 'step 1 reads ' + first);
   await p.click('#htKeys'); await settle(p, 150);
   const k = await p.evaluate(() => ({ grid: !!document.querySelector('#helpKeys:not([hidden]) .help-grid'), quick: document.querySelector('#helpQuick').hidden, rows: [...document.querySelectorAll('#helpKeys .help-grid > div:nth-child(odd)')].map(d => d.textContent) }));
   ok(k.grid && k.quick, 'the Shortcuts tab does not show the grid: ' + JSON.stringify(k));
-  for (const r of ['Space', 'Right-click', 'Middle-click', 'Drag onto a chair, sofa or bed', 'Pose later in the shot', 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
+  for (const r of ['Space', 'V', 'Right-click', 'Middle-click', 'Drag onto a chair, sofa or bed', 'Pose later in the shot', 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
   /* it opens on How do I… every time */
   await p.keyboard.press('Escape'); await settle(p, 200);
   await p.keyboard.press('?'); await settle(p, 200);
@@ -7743,8 +7750,8 @@ check('fold: the step pills, keys 1/2/3, the View buttons, C, T and Look through
 check('export finish: "Every shot" stops at a failed save and says how many videos were saved before it', async ({ freshContext }) => {
   const p = await desktopPage(freshContext); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { window.__dsk.blobFailAt = 2; });
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoAll');
   await p.waitForSelector('#exFail:not([hidden])', { timeout: 90000 });
@@ -8012,7 +8019,7 @@ check('still: the mode is saved with the project and is never an undo step', asy
   await p.evaluate(() => { window.__shotref.still.set(true); window.__shotref.loadStarter('dialogue'); }); await settle(p, 400);
   m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'a starter set opened in Still mode: ' + JSON.stringify(m));
   await p.evaluate(() => window.__shotref.still.set(true));
-  await fileCmd(p, 'new'); await p.dblclick('#startGrid .card[data-kind="empty"]');
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind="empty"]');
   await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length === 0), 'setup: File > New did not open the empty stage');
   m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'File > New opened in Still mode: ' + JSON.stringify(m));
@@ -12685,7 +12692,7 @@ check('natural motion: the slider sits above Handheld in the Lens tab and one dr
 
 check('natural motion: each shot keeps its own', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await addShotUI(p); await settle(p, 200);
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 0.6; S.changed(true, true); }); await settle(p, 200);
   const nat = () => p.evaluate(() => window.__shotref.state.camera.natural);
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
@@ -12856,7 +12863,7 @@ check('demo: starting it during the quick tour and on the practice stage ends th
   noErrors(p);
 });
 
-check('first run: Watch a 30-second demo first opens the car chase, with no guide', async ({ freshContext }) => {
+check('first run: Look around in an example opens the car chase, with no guide', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
   await waitOpen(p, 'mStart');
@@ -12908,7 +12915,7 @@ check('demo: pausing, editing or leaving the camera view without a click also en
   }
 }, { serial: true });
 
-check('first run: Watch the demo asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
+check('first run: Look around in an example asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
   await waitOpen(p, 'mStart');
@@ -13234,7 +13241,7 @@ check('operator lag: deleting or hiding the subject leaves a still, clean pictur
 
 check('operator lag: each shot keeps its own', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await addShotUI(p); await settle(p, 200);
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.lag = 0.6; S.changed(true, true); }); await settle(p, 200);
   const lag = () => p.evaluate(() => window.__shotref.state.camera.lag);
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
@@ -15842,7 +15849,7 @@ check('export: a big picture gives its graphics memory back a few seconds later'
 check('export: cancelling "Every shot" after the first video says that video was saved', async ({ freshContext }) => {
   const p = await desktopPage(freshContext); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 2; S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoAll');
   await p.waitForFunction(() => /Shot 2 of 2/.test(document.querySelector('#exTxt').textContent) && /frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 60000 });
   await p.click('#exCancel'); await settle(p, 800);
@@ -19533,7 +19540,7 @@ check('UX 1.13: File > New opens in step 1 Build, and Ctrl+N runs New', async ({
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
   await p.keyboard.press('Control+n');
   await p.waitForSelector('#mStart:not(.hidden)', { timeout: 3000 }).catch(() => { throw new Error('Ctrl+N did not open New'); });
-  await p.dblclick('#startGrid .card[data-kind="empty"]');
+  await p.click('#startGrid .card[data-kind="empty"]');
   if (await p.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden'))) await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 0);
   await settle(p, 200);
@@ -19546,7 +19553,7 @@ check('UX 1.13 desktop: Ctrl+N over unsaved changes asks to save first', async (
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
   await p.keyboard.press('Control+n');
   await p.waitForSelector('#mStart:not(.hidden)');
-  await p.dblclick('#startGrid .card[data-kind="empty"]');
+  await p.click('#startGrid .card[data-kind="empty"]');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   ok(/save changes/i.test(await p.textContent('#cfTitle')), 'expected the Save changes question');
 });
@@ -19826,7 +19833,7 @@ check('UX 1.13: the first run shows only the start screen; picking a set starts 
     cards: document.querySelectorAll('#startGrid .card').length, tour: window.__shotref.tour.active() }));
   ok(t.open.join() === 'mStart' && !t.tourBox && !t.tour, 'something else showed on the first run: ' + JSON.stringify(t));
   ok(t.h === 'Make a reference clip for your AI video' && t.line === 'Block the shot. Move the camera. Guide the AI.' && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
-  ok(t.links.join() === 'Watch a 30-second demo first,Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
+  ok(t.links.join() === 'Show me how, step by step,Look around in an example (car chase),Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
   await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400);
   const g = await tourBits(p);
   ok(g.id === 'g-add' && g.text === 'Add people and props: click one on the left, then click the floor.' && g.count === '1 of 3', 'the guide did not start at step 1: ' + JSON.stringify(g));
@@ -20119,13 +20126,13 @@ check('UX 1.13 batch 3a: the prompt places two people in one third against each 
   noErrors(p);
 });
 
-check('UX 1.13 batch 3a: the Take menu explains takes in one line; New take says "Now on Take 2, a copy of Take 1."', async ({ open }) => {
+check('UX 1.13 batch 3a: the Take menu explains takes in one line; New take names the original and offers Compare', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#bTake'); await settle(p, 150);
+  await p.click('#shotBar .add', { button: 'right' }); await settle(p, 150);
   const m = await p.evaluate(() => ({ head: document.querySelector('#ctxMenu .head').textContent, note: (document.querySelector('#ctxMenu .mnote') || {}).textContent }));
   ok(m.head === 'Takes' && m.note === 'Each take is a full copy of the scene and its shots.', 'menu header: ' + JSON.stringify(m));
   await p.click('#ctxMenu [data-cmd=newtake]'); await settle(p, 200);
-  ok(await toastText(p) === 'Now on Take 2, a copy of Take 1.', 'toast: ' + await toastText(p));
+  ok(await toastText(p) === 'Take 2 is ready. Change what you like; Take 1 stays as it is.Compare with Take 1', 'toast: ' + await toastText(p));
   noErrors(p);
 });
 
@@ -21855,24 +21862,22 @@ check('trying models out leaves nothing behind: opening a project frees the ones
   ok(r.kept === 't1,t4,t5' && r.undo === 't1', 'the deleted one can still be undone, the newest two wait, then all unused ones go: ' + JSON.stringify(r));
 });
 
-check('Size goes from a twentieth to twenty times on the slider, with normal size in the middle, and any size from 0.01 up to 250 m can be typed', async ({ open }) => {
+/* UX2 24 replaces the multiplier slider. Keep its range, shape, precision, invalid input, upper bound and Advanced checks. */
+check('Size in metres keeps the full range and thin proportions in Simple and Advanced', async ({ open }) => {
   const p = await open();
-  const r = await p.evaluate(async () => {
-    const S = window.__shotref, rest = () => new Promise(r => setTimeout(r, 80)), o = S.addObject('box', {}); o.base.s = [1, 2, 1]; S.select(o.id); S.changed(true, true); await rest();
-    const row = () => document.querySelector('#props [data-role=size]'), range = () => row().querySelector('input[type=range]'), box = () => row().querySelector('input[type=text]');
-    const drag = async f => { const e = range(); e.value = f(+e.min, +e.max); e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); await rest(); return S.state.objects.find(x => x.id === o.id).base.s.slice(); };
-    const type = async v => { const e = box(); e.focus(); e.value = v; e.dispatchEvent(new Event('change')); e.blur(); await rest(); return S.state.objects.find(x => x.id === o.id).base.s.slice(); };
-    const out = { start: box().value, mid: Math.abs(+range().value - (+range().min + +range().max) / 2) < 0.02 };
-    out.big = await drag((a, b) => b); out.small = await drag((a, b) => a); out.one = await drag((a, b) => (a + b) / 2);
-    out.typed = await type('37.5'); out.shown = box().value; out.pinned = +range().value === +range().max; out.tiny = await type('0.001'); out.huge = await type('99999'); out.told = document.querySelector('#toast').textContent; o.base.s = [1, 0.01, 1]; S.syncScene(); S.changed(true, true); await rest(); await type('0.05'); out.thin = await type('1'); await type('99999'); out.bad = await type('abc'); out.back = box().value;
-    return out;
-  });
+  await p.evaluate(() => { const S = window.__shotref, o = S.addObject('box'); o.base.s = [1, 2, 1]; S.select(o.id); S.changed(true, true); });
+  const w = '#props [data-role=size] input:first-of-type', type = async v => {
+    const e = p.locator(w).first(); await e.fill(v); await e.press('Enter'); await settle(p, 100);
+    return p.evaluate(() => window.__shotref.state.objects.at(-1).base.s);
+  };
   const is = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < b[i] * 0.011 + 1e-6);
-  ok(r.start === '1.00' && r.mid, 'normal size sits in the middle: ' + JSON.stringify(r));
-  ok(is(r.big, [20, 40, 20]) && is(r.small, [0.05, 0.1, 0.05]) && is(r.one, [1, 2, 1]), 'the slider\'s ends and middle, the shape kept: ' + JSON.stringify(r));
-  ok(is(r.typed, [37.5, 75, 37.5]) && r.shown === '37.50' && r.pinned, 'a typed size goes past the slider: ' + JSON.stringify(r));
-  ok(r.tiny[0] === 0.01 && Math.abs(r.huge[1] - 250) < 1 && /as big as it goes: 250 m/.test(r.told) && Math.abs(r.thin[1] - 0.01) < 1e-6 && r.bad[0] === 250 && r.back === '250.00', 'an item stops at 250 m, a thin one keeps its shape, nonsense is ignored: ' + JSON.stringify(r));
-  await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300); ok(await p.evaluate(() => !!document.querySelector('#props [data-role=size] input[type=range]')), 'Advanced has the same control');
+  for (const v of [20, 0.05, 1, 37.5, 0.01]) ok(is(await type(String(v)), [v, 2 * v, v]) && await p.locator(w).first().inputValue() === v.toFixed(2), 'wrong size at ' + v);
+  ok(is(await type('99999'), [125, 250, 125]) && /as big as it goes: 250 m/.test(await toastText(p)), 'size cap');
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.at(-1).base.s = [1, 0.01, 1]; S.changed(true, true); }); await settle(p, 200);
+  await type('0.05'); ok(is(await type('1'), [1, 0.01, 1]), 'thin shape'); await type('99999');
+  ok(is(await type('abc'), [250, 2.5, 250]) && await p.locator(w).first().inputValue() === '250.00', 'invalid size');
+  await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300);
+  ok(await p.locator(w).count() === 3, 'Advanced lacks metre fields'); noErrors(p);
 });
 
 /* ---- part colours of imported models (src/paint.js; fixtures chair.glb by Kenney and hatchback.glb by Kay Lousberg, both CC0 from Poly Pizza) ---- */
@@ -22997,7 +23002,7 @@ const tplCards = p => p.evaluate(() => [...document.querySelectorAll('#startGrid
 const tplStripOf = p => p.evaluate(() => { const v = s => { const e = document.querySelector(s); return e.offsetWidth && getComputedStyle(e).visibility === 'visible' ? (e.tagName === 'INPUT' ? e.value : e.textContent) : null; }; return { title: v('#tplTitle'), name: v('#tplName'), note: v('#tplNote'), file: v('#tplFile'), del: v('#tplDel'), go: v('#tplGo') }; });
 const tplToast = p => p.evaluate(() => document.querySelector('#toast').textContent);
 
-check('my templates: File > Save as template keeps the project under a name; it comes first in the Templates window, and Start from this opens it', async ({ open }) => {
+check('my templates: File > Save as template keeps the project under a name; it comes first in My templates, and Start from this opens it', async ({ open }) => {
   const p = await open(); await settle(p, 300); await openFile(p, 'My project.shotref', tplProject()); await settle(p, 800);
   await fileCmd(p, 'savetpl'); await p.waitForSelector('#mTpl:not(.hidden)');
   const box = await p.evaluate(() => ({ name: document.querySelector('#tsName').value, focus: document.activeElement.id, pic: !!document.querySelector('#tsPic img'), note: document.querySelector('#tsNote').textContent, go: document.querySelector('#tsSave').textContent }));
@@ -23009,11 +23014,12 @@ check('my templates: File > Save as template keeps the project under a name; it 
   /* the same name again replaces it, and the box says so first */
   await fileCmd(p, 'savetpl'); await p.fill('#tsName', 'cube <i>and</i> BALL'); ok(await p.textContent('#tsSave') === 'Replace template' && /Saving replaces it/.test(await p.textContent('#tsNote')), 'replacing is not announced'); await p.fill('#tsAbout', 'A ball waits by a cube'); await p.click('#tsSave'); await p.waitForSelector('#mTpl', { state: 'hidden' });
   await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
-  await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); let c = await tplCards(p);
-  ok(c.length === 17 && c[0] === 'cube <i>and</i> BALL (mine) *' && c[1] === 'Walk to camera', 'the cards: ' + JSON.stringify(c.slice(0, 3)));
-  let s = await tplStripOf(p); ok(s.name === 'cube <i>and</i> BALL' && s.title === null && s.note === '3 s · A ball waits by a cube' && s.file && s.del === 'Delete' && s.go === 'Start from this', 'the strip: ' + JSON.stringify(s));
-  await p.click('#startGrid .card[data-kind="t-talk"]').catch(() => p.click('#startGrid .card:has-text("Conversation")')); s = await tplStripOf(p); ok(s.title === 'Conversation' && !s.name && !s.file && !s.del && /3 shots · /.test(s.note), 'a built-in one: ' + JSON.stringify(s));
-  ok(await p.isVisible('#mStart'), 'one click already starts from it');
+  await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
+  const built = await tplCards(p);
+  ok(built.length === 16 && built[0] === 'Walk to camera *' && /3 shots · /.test(await p.getAttribute('#startGrid .card:has-text("Conversation")', 'title')), 'built-in cards and facts: ' + JSON.stringify([built.slice(0, 2), await p.getAttribute('#startGrid .card:has-text("Conversation")', 'title')]));
+  await p.click('[data-tv=mine]'); const c = await tplCards(p);
+  ok(c.length === 1 && c[0] === 'cube <i>and</i> BALL *', 'my cards: ' + JSON.stringify(c));
+  const s = await tplStripOf(p); ok(s.name === 'cube <i>and</i> BALL' && s.title === null && s.note === '3 s · A ball waits by a cube' && s.file && s.del === 'Delete' && s.go === 'Start from this', 'the strip: ' + JSON.stringify(s));
   await p.click('#startGrid .card >> nth=0'); await p.click('#tplGo'); await settle(p, 500); if (await p.isVisible('#mConfirm')) await p.click('#cfOk'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.map(o => o.type).join()) === 'model,ball' && !(await p.isVisible('#mStart')), 'it did not open');
   noErrors(p);
@@ -23033,7 +23039,7 @@ check('my templates: the list shows all, the built-in or the person\'s own; one 
   await p.click('#tplDel'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.keyboard.press('Escape'); ok(await p.isVisible('#mStart') && !(await p.isVisible('#mConfirm')) && (await tplCards(p)).length === 2 && await p.evaluate(() => document.activeElement.id) === 'tplDel', 'Escape on the question closes more than the question');
   await p.click('#tplDel'); await p.click('#cfOk'); await settle(p, 200); ok(JSON.stringify(await tplCards(p)) === '["Kitchen *"]' && await p.evaluate(() => document.activeElement.classList.contains('card')), 'deleted: ' + JSON.stringify(await tplCards(p)));
   await p.click('#tplSide [data-tv=built]'); const c0 = await tplCards(p); ok(c0.length === 16 && c0[0] === 'Walk to camera *', 'built-in: ' + JSON.stringify(c0.slice(0, 2)));
-  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500); await fileCmd(p, 'new'); ok((await tplCards(p))[0] === 'Kitchen (mine) *', 'after a reload');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500); await fileCmd(p, 'new'); await p.click('[data-tv=mine]'); ok((await tplCards(p))[0] === 'Kitchen *', 'after a reload');
   noPageErrors(p, 'after a damaged file');
 });
 
@@ -23065,7 +23071,7 @@ check('my templates: another tab\'s newer project survives a rename here; a name
   await a.evaluate(async id => { const S = window.__shotref; S.loadStarter('cafe'); await S.tpls.save('Shared', id, 'newer'); }, id);
   ok(await b.evaluate(async id => { const S = window.__shotref; await S.tpls.rename(id, 'Renamed'); const t = S.tpls.list()[0]; return t.name === 'Renamed' && t.about === 'newer' && JSON.parse(S.tpls.file(id)).state.objects.length > 3; }, id), 'the older project was written back');
   /* a name typed, then straight to Save as file */
-  await fileCmd(b, 'new'); await b.click('#startGrid .card >> nth=0'); await b.fill('#tplName', 'Typed'); await b.evaluate(() => { HTMLAnchorElement.prototype.click = function () { window.__file = this.download; }; }); await b.click('#tplFile'); await b.waitForFunction(() => window.__file); ok(await b.evaluate(() => window.__file) === 'Typed.shotref', 'the file has the old name'); await b.keyboard.press('Escape');
+  await fileCmd(b, 'new'); await b.click('[data-tv=mine]'); await b.click('#startGrid .card >> nth=0'); await b.fill('#tplName', 'Typed'); await b.evaluate(() => { HTMLAnchorElement.prototype.click = function () { window.__file = this.download; }; }); await b.click('#tplFile'); await b.waitForFunction(() => window.__file); ok(await b.evaluate(() => window.__file) === 'Typed.shotref', 'the file has the old name'); await b.keyboard.press('Escape');
   /* a slow first read of the names */
   const c = await fc.ctx.newPage(); await c.addInitScript(() => { const g = IDBObjectStore.prototype.getAll; IDBObjectStore.prototype.getAll = function (q) { if (q) { const st = this, hold = () => { if (!window.__go) st.count().onsuccess = hold; }; hold(); } return g.apply(this, arguments); }; });
   await c.goto(b.url()); await c.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(c, 500); await fileCmd(c, 'savetpl'); await c.waitForSelector('#mTpl:not(.hidden)');
@@ -23290,7 +23296,7 @@ check('export: Every shot saves each shot\'s own picture, movement and length (t
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; const o = S.addObject('box'); S.setKey(o.keys, 0, { p: [-3, 0, 1], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 0.95, { p: [3, 0, 1], r: [0, 0, 0], s: [1, 1, 1] }); S.changed(true, true); });
   const refs = name => p.evaluate(([name, ts]) => { window.__ref = window.__ref || {}; window.__ref[name] = ts.map(t => Uint8ClampedArray.from(window.__shotref.shotPixels(t, 240))); }, [name, T3]);
   await refs('one');
-  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await addShotUI(p); await settle(p, 200);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [-5, 2.5, 5], tg: [0, 0.5, 1] }; S.changed(true, true); }); await settle(p, 200);
   await refs('two');
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
@@ -24535,7 +24541,7 @@ check('check my shot: a clean shot says so and what was looked at; each shot has
 });
 
 check('check my shot: every kind of finding the scan can give has words for a person', async () => {
-  const src = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8'), a = src.indexOf('function aiFramingNotes(list)'), b = src.indexOf('function aiLookNotes('), c = src.indexOf('function aiScanShotNow(most)'), d = src.indexOf('\n}\n', c), body = src.slice(a, b) + src.slice(c, d);
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8'), a = src.indexOf('function aiFramingNotes(list)'), b = src.indexOf('function aiLookNotes('), c = src.indexOf('function* aiScanShotNow(most, sliced = false)'), d = src.indexOf('\n}\n', c), body = src.slice(a, b) + src.slice(c, d);
   const { sayFinding } = await import('file:///' + path.join(ROOT, 'src', 'shot-check.js').replace(/\\/g, '/'));
   const kinds = [...new Set([...body.matchAll(/(?:o\.id|roomy\.o\.id) \+ ':([a-z]+)'/g)].map(m => 'x:' + m[1]).concat([...body.matchAll(/'(cam:[a-z]+)'/g)].map(m => m[1])))].filter(k => !['x:f', 'x:rev', 'cam:cut'].includes(k));
   ok(kinds.length >= 20, 'too few found in the source: ' + kinds.join()); const bad = kinds.concat(['a>b', 'a+b', 'cam>a', 'lens>a', 'headroom', 'nobody']).filter(k => { const r = sayFinding({ key: k, kind: 'move', v: 1, d: [1, 2, 3] }, id => 'Item'); return !r || !r.say || !r.fix || /undefined|NaN/.test(r.say + r.fix); });
@@ -24605,7 +24611,7 @@ check('real look: two things that differ in colour only are told apart by it', a
 check('check my shot: a new way of moving between keys makes the list old; everything found can be reached; the keyboard stays in the list', async ({ open }) => {
   const p = await open(); await lookScene(p);
   await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 24; i++) { const o = S.addObject('person'), z = -3 - i * 1.2, k = (t, x) => ({ t, p: [x, 0, z], r: [0, 90, 0], s: [1, 1, 1], ease: 'linear' }); o.keys = [k(0, -2), k(4, 2)]; o.opts.pose = 'stand'; } S.changed(true, true); }); await openExport(p);
-  await p.focus('#xoCheck'); await p.keyboard.press('Enter'); await p.waitForSelector('.cklist', { timeout: 30000 }); await settle(p, 200);
+  await p.waitForSelector('#xoCheck:not(:disabled)'); await p.focus('#xoCheck'); await p.keyboard.press('Enter'); await p.waitForSelector('.cklist', { timeout: 30000 }); await settle(p, 200);
   ok(await p.evaluate(() => document.activeElement.classList.contains('ckgo')), 'focus is lost after the check');
   await p.click('#xoCheckMore'); await settle(p, 300); ok((await p.$$('.cklist .ckrow')).length >= 24, 'only ' + (await p.$$('.cklist .ckrow')).length + ' of them');
   await p.focus('.ckrow:nth-child(2) .ckgo'); await p.keyboard.press('Enter'); await settle(p, 300); ok(await p.evaluate(() => !!document.activeElement.closest('.ckrow.on')), 'focus is lost after opening a row');
@@ -25316,7 +25322,7 @@ check('camera path tool: a line half drawn belongs to its shot; another frame ra
   const at = () => p.evaluate(() => { const S = window.__shotref; return { end: S.state.camera.keys.at(-1).t, last: S.state.settings.duration - 1 / S.state.settings.fps, sp: S.line.info().ways.map(w => w.sp).join(), fits: S.line.tab().fits, n: S.state.camera.keys.length }; }); let q = await at(); ok(q.end <= q.last + 1e-6 && q.sp === '1,0.5,1' && q.fits, '24 fps: ' + JSON.stringify(q));
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 3; S.changed(true, true); }); await settle(p, 200); q = await at(); ok(Math.abs(q.end - q.last) < 1e-6 && q.sp === '1,0.5,1' && q.fits && q.n === 4, 'the length set as the assistant does it: ' + JSON.stringify(q));
   await p.evaluate(() => window.__shotref.line.start()); const h = await p.evaluate(() => window.__shotref.evalCam(0).p[1]); for (const g of [[-3, 5], [3, 5]]) { const [x, y] = await lineAt(p, [g[0], h, g[1]]); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.up(); } ok(await p.evaluate(() => window.__shotref.line.drawing()) === 2, 'two stops drawn');
-  await p.click('text=New shot'); await settle(p, 300); const r = await p.evaluate(() => { const S = window.__shotref; S.line.finish(); return { n: (S.state.shots || []).length, d: S.line.drawing(), keys: S.state.camera.keys.length }; }); ok(r.n === 2 && r.d === null && r.keys !== 2, 'the new shot does not get it: ' + JSON.stringify(r)); noErrors(p);
+  await addShotUI(p); await settle(p, 300); const r = await p.evaluate(() => { const S = window.__shotref; S.line.finish(); return { n: (S.state.shots || []).length, d: S.line.drawing(), keys: S.state.camera.keys.length }; }); ok(r.n === 2 && r.d === null && r.keys !== 2, 'the new shot does not get it: ' + JSON.stringify(r)); noErrors(p);
 }, { serial: true });
 check('camera path tool: the line is pulled over a prop behind it; a stop never lands on another; 14 stops at most; Space plays, whatever button has the focus', async ({ open }) => {
   const p = await open(); await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type !== 'person'); o.base.p = [0.8, 0, 3]; o.base.s = [6, 0.2, 6]; S.changed(true, true); }); await drawnLine(p); await p.keyboard.press('Enter'); await settle(p, 200);
@@ -25402,7 +25408,7 @@ check('camera path tool: the row knows its place: a recorded move, no path, draw
   for (const [on, off, name] of [[S => S.setView('camera'), S => S.setView('editor'), 'Camera view'], [S => S.still.set(true), S => { S.still.set(false); S.select('camera'); S.line.open(); }, 'Still mode'], [S => S.line.start(), null, 'drawing']]) { await p.evaluate(`(${on})(window.__shotref)`); await settle(p, 300); ok((await rowState(p)).hidden, 'away in ' + name); if (off) await p.evaluate(`(${off})(window.__shotref)`); else await p.keyboard.press('Escape'); await settle(p, 300); for (let i = 0; i < 20 && (await rowState(p)).hidden; i++) await settle(p, 100); ok(!(await rowState(p)).hidden, 'back after ' + name); }
   await p.setViewportSize({ width: 1100, height: 600 }); await p.evaluate(() => { const S = window.__shotref; S.state.settings.aspect = '9:16'; S.changed(true, true); }); await settle(p, 400); await rowReady(p); const box = await p.evaluate(() => { const g = s => document.querySelector(s).getBoundingClientRect(), i = document.querySelector('.scard img'); return { vp: g('#vp').height, row: g('#stopRow'), tl: g('#tl').top, add: g('.sadd'), page: document.documentElement.scrollHeight, bar: g('#lineBar'), r: i.naturalWidth / i.naturalHeight }; }); ok(box.vp > 250 && box.row.bottom <= box.tl + 1 && box.page <= 600 && box.bar.bottom <= box.row.top, 'it all fits: ' + JSON.stringify(box)); ok(box.add.right <= box.row.right && box.add.width > 60, 'Add a stop is in reach'); ok(Math.abs(box.r - 9 / 16) < 0.02, 'an upright picture');
   await p.focus('.scard >> nth=0 >> .pic'); await p.keyboard.press('Tab'); await p.keyboard.press('Shift+Tab'); await p.evaluate(() => window.__shotref.line.sel(3)); await p.keyboard.press(' '); await settle(p, 200); ok((await rowState(p)).line === 3 && await p.evaluate(() => window.__shotref.playing), 'Space plays, the pick stays'); await p.keyboard.press(' '); await settle(p, 200);
-  await p.click('text=New shot'); await settle(p, 400); let r = await rowState(p); ok(r.hidden || r.line === -1, 'another shot: ' + JSON.stringify([r.hidden, r.line])); noErrors(p);
+  await addShotUI(p); await settle(p, 400); let r = await rowState(p); ok(r.hidden || r.line === -1, 'another shot: ' + JSON.stringify([r.hidden, r.line])); noErrors(p);
 }, { serial: true });
 check('camera path tool: a picture shows what the CAMERA picture shows at that stop, also in an older move and on something that moves; a change made there goes into the stop', async ({ open }) => {
   const p = await open(); for (const ride of [false, true]) {
@@ -26281,7 +26287,7 @@ check('audit A18: Save as template while an item is being placed: the template d
 });
 
 check('audit A20: Every shot that is cancelled or fails in a browser says the earlier videos were sent, not saved', async ({ open }) => {
-  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 2; S.changed(true, true); }); await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 2; S.changed(true, true); }); await addShotUI(p); await settle(p, 150);
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoAll'); await p.waitForFunction(() => /Shot 2 of 2/.test(document.querySelector('#exTxt').textContent) && /frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 60000 }); await p.click('#exCancel'); await settle(p, 800);
   const t = await filesToast(p); ok(/Export cancelled\. 1 video was sent to your downloads before it\./.test(t), t); noErrors(p);
   /* the second shot fails halfway */
@@ -26823,7 +26829,7 @@ check('audit A2: in a project with nothing unsaved an edit still under way (a he
   const send = async (path = P, mtime = 1) => { await p.evaluate(([path, t, m]) => window.__dsk.openCb({ text: t, name: path.split('/').pop(), path, mtime: m }), [path, B, mtime]); await settle(p, 400); }, cancel = () => p.click('#mConfirm [data-close]');
   await save(); await hold(61); await send(); ok((await info()).path !== P && await f() === 61 && await isOpen(p, 'mConfirm'), 'Open: the held slider is gone: ' + await f()); await cancel();
   await save(); await hold(62); await p.evaluate(() => window.__dsk.menu('close-request')); await settle(p, 300); ok(!(await p.evaluate(() => window.__dsk.closed)) && await isOpen(p, 'mConfirm') && await f() === 62, 'closing the window: not asked'); await cancel();
-  await save(); await hold(63); await fileCmd(p, 'new'); await p.dblclick('#startGrid .card:has-text("Empty stage")'); await settle(p, 400); ok(await f() === 63 && await isOpen(p, 'mConfirm') && /Save changes/.test(await p.textContent('#cfTitle')), 'a template: ' + await f() + ' ' + await p.textContent('#cfTitle')); await cancel();
+  await save(); await hold(63); await fileCmd(p, 'new'); await p.click('#startGrid .card:has-text("Empty stage")'); await settle(p, 400); ok(await f() === 63 && await isOpen(p, 'mConfirm') && /Save changes/.test(await p.textContent('#cfTitle')), 'a template: ' + await f() + ' ' + await p.textContent('#cfTitle')); await cancel();
   /* another app's edit, waiting for its look */
   await save(); await p.evaluate(async () => { const S = window.__shotref, g = window.createImageBitmap.bind(window), L = window.__link = S.ai.linkWith({ idle: 0, check: () => [] }); await L.call('look_at_scene', {}, { from: 1 }); await L.call('add_items', { items: [{ type: 'box', name: 'Late', x: 1, z: 1 }] }, { from: 1 }); void g; });
   const late = () => p.evaluate(() => window.__shotref.state.objects.filter(o => o.name === 'Late').length); ok(await late() === 1, 'set-up: it built'); await send(); ok((await info()).path !== P && await late() === 1 && await isOpen(p, 'mConfirm'), 'the other app\'s edit is gone: ' + await late()); await cancel(); await p.evaluate(() => window.__link.stop());
@@ -27123,7 +27129,7 @@ check('audit A8: angles wrap in one step to what the old loop gave, and anything
 });
 check('audit A9: animation that runs on past the last shot left keeps its times at any length, and is there again after saving and opening', async ({ open }) => {
   const p = await open(); await openFile(p, 'long.shotref', crafted([boxK('far', [0, 0.5, 100]), oneP('late', { keys: [0, 0.8].map((t, i) => ({ t, p: [i, 0, 2], r: [0, 0, 0], s: [1, 1, 1] })), acts: [{ t: 90, pose: 'wave' }] })], { state: { settings: { duration: 120, fps: 24 } } }));
-  await p.click('text=New shot'); await settle(p, 300); await setDur(p, 1); const first = await p.evaluate(() => { const S = window.__shotref; return S.state.shots.find(s => s.id !== S.state.shotId).id; });
+  await addShotUI(p); await settle(p, 300); await setDur(p, 1); const first = await p.evaluate(() => { const S = window.__shotref; return S.state.shots.find(s => s.id !== S.state.shotId).id; });
   await p.evaluate(id => window.__shotref.deleteShot(id), first); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.shots.length) === 1, 'one shot left'); const T0 = [await tsOf(p, 'far'), await tsOf(p, 'late')], h = await p.evaluate(() => window.__shotref.history.length);
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = [0, 0.5].map((t, i) => ({ t, p: [i, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 })); S.changed(true, true); }); await setDur(p, 120);
   const T1 = [await tsOf(p, 'far'), await tsOf(p, 'late')]; ok(canon(T1) === canon(T0) && near6(T1[0].k, [0, 0.5, 100]), 'the times stay: ' + JSON.stringify(T1)); const cam = (await lineKeys(p)).map(k => k.t); ok(cam[1] > 50 && cam[1] < 120, 'the shot\'s own camera is stretched: ' + cam);
@@ -28248,7 +28254,7 @@ check('UX2 camera 5: a picture keeps the framing it was taken with, each shot ha
   const r = await p.evaluate(() => { const S = window.__shotref, x = S.ai.run('set_camera', { shot_size: 'medium', person: 'Woman 1' }); S.ai.finish(); return x; }); await settle(p, 200); c = await cam2Now(p); ok(r.ok && JSON.stringify(c.keys) === JSON.stringify(vid.keys) && cam2Dist(c.e.p, cu.p) > 0.2, 'the assistant: ' + JSON.stringify(r).slice(0, 150));
   /* on the car, which is then deleted: it stays where it stands */
   await p.evaluate(() => window.__shotref.mountCamera('car')); await settle(p, 200); c = await cam2Now(p); ok(!c.mount && await p.evaluate(() => window.__shotref.cam2.stillPose().mount) === 'car', 'Mount is the picture\u2019s'); const on = c.e; await p.evaluate(() => window.__shotref.select('car')); await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 300); c = await cam2Now(p); ok(await p.evaluate(() => window.__shotref.cam2.stillPose().mount) === null && cam2Dist(c.e.p, on.p) < 0.02, 'it stays: ' + JSON.stringify([c.e.p, on.p]));
-  await cam2Mode(p, false); await p.click('text=+ New shot'); await settle(p, 500); ok((await p.evaluate(() => { const S = window.__shotref; return Object.keys(S.state.stillCams).length === 1 && !!S.state.stillCams[S.state.shots.find(s => s.id !== S.state.shotId).id]; })), 'the first shot keeps its own: ' + await p.evaluate(() => JSON.stringify([Object.keys(window.__shotref.state.stillCams || {}), window.__shotref.state.shots.map(s => s.id), window.__shotref.state.shotId]))); noErrors(p);
+  await cam2Mode(p, false); await addShotUI(p); await settle(p, 500); ok((await p.evaluate(() => { const S = window.__shotref; return Object.keys(S.state.stillCams).length === 1 && !!S.state.stillCams[S.state.shots.find(s => s.id !== S.state.shotId).id]; })), 'the first shot keeps its own: ' + await p.evaluate(() => JSON.stringify([Object.keys(window.__shotref.state.stillCams || {}), window.__shotref.state.shots.map(s => s.id), window.__shotref.state.shotId]))); noErrors(p);
 });
 check('UX2 camera 4: a framing at the end of a five-stop orbit keeps the rest in one curve; a move that runs on past the end; Keep in frame says so', async ({ open }) => {
   const p = await cam2Open(open); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.applyMove('orbitL'); S.state.camera.lookAtId = null; S.changed(true, true); S.setT(4); }); await settle(p, 200); const was = await cam2Now(p); await cam2Size(p, 'Medium'); await p.click('button:text-is("Use it")'); await settle(p, 300); let c = await cam2Now(p);
@@ -28283,3 +28289,398 @@ check('UX2 focus in Still: Use it for the video too hands over the focus, and a 
   ok(await p.evaluate(() => window.__shotref.state.camera.focusOn) === 'car' && JSON.stringify(c.keys.map(k => [k.p, k.f])) === JSON.stringify(keys), 'the focus went over and the move stays'); ok(c.toast.startsWith('The video now has this focus too.'), c.toast); await cam2Undo(p); ok(!(await p.evaluate(() => window.__shotref.state.camera.focusOn)), 'undone'); noErrors(p);
 });
 /* end of UX review 1.21, group A: focus and camera together */
+
+/* UX2 start, takes, tour, size and view */
+check('UX2 start 47: looking around the example never replaces an autosave, even after undo and redo', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart');
+  await p.click('#stDemo'); await demoPlaying(p); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(p, 900);
+  ok(await p.evaluate(() => !window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'example was autosaved');
+  await recentNow(p); ok(!(await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'example became a Recent project');
+  await p.click('#backStart'); await waitOpen(p, 'mStart'); await p.click('#stGuide'); await settle(p, 300);
+  ok((await tourBits(p)).id === 'g-add', 'step by step did not start'); noPageErrors(p);
+});
+check('UX2 start 48: one grid on New, My templates empty, Show me how', async ({ open }) => {
+  const p = await open(); await fileCmd(p, 'new');
+  ok(await p.textContent('#mStartT') === 'New scene' && await p.locator('#startGrid .card').count() === 16 && await p.isVisible('#tplOpen'), 'New layout');
+  await p.click('[data-tv=mine]'); ok(/No templates/.test(await p.textContent('#startGrid')), 'empty library');
+  await p.click('#stHelp'); await settle(p, 250); ok((await tourBits(p)).id === 'g-add', 'guide'); noErrors(p);
+});
+check('UX2 start 49: saved scene, double click, Go back protects new edits and restores the file', async ({ open }) => {
+  const p = await open(), name = 'مشهد 🎥 ' + 'Long '.repeat(8) + '.shotref';
+  await openFile(p, name, tplProject()); await fileCmd(p, 'new');
+  await p.dblclick('#startGrid [data-kind=empty].card'); await settle(p, 300);
+  ok(!await isOpen(p, 'mConfirm') && (await toastText(p)).includes('New scene started. ' + name + ' is saved.'), 'asked or wrong file: ' + await toastText(p));
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 7; S.changed(true); });
+  ok(await p.isVisible('#toast .tact'), 'missing action after edit: ' + await toastText(p));
+  await p.click('#toast .tact'); await waitOpen(p, 'mConfirm');
+  ok(await p.evaluate(() => window.__shotref.state.settings.duration === 7), 'lost the change');
+  await p.click('#cfOk'); await settle(p, 300);
+  ok(await p.evaluate(name => { const S = window.__shotref; return S.docInfo().name === name && !S.docInfo().dirty && S.state.objects.length === 2; }, name), 'wrong file or dirty'); noErrors(p);
+});
+
+check('UX2 start 49: Go back without edits needs no question, the next double click on a dirty scene still asks', async ({ open }) => {
+  const p = await open(); await openFile(p, 'Bay.shotref', tplProject()); await fileCmd(p, 'new');
+  await p.click('#startGrid [data-kind=t-walk].card'); await settle(p, 350);
+  await p.click('#toast .tact'); await settle(p, 300);
+  ok(!await isOpen(p, 'mConfirm') && await p.evaluate(() => { const S = window.__shotref; return S.docInfo().name === 'Bay.shotref' && !S.docInfo().dirty && S.state.objects.length === 2; }), 'a saved project did not come straight back');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 7; S.changed(true); });
+  await fileCmd(p, 'new'); await p.dblclick('#startGrid [data-kind=empty].card'); await settle(p, 450);
+  ok(await isOpen(p, 'mConfirm'), 'double click dismissed or accepted the question');
+  await p.keyboard.press('Escape'); ok(await p.evaluate(() => window.__shotref.state.settings.duration === 7), 'lost the dirty scene'); noErrors(p);
+});
+check('UX2 start 49: desktop Go back protects the new project and keeps the original file link', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext), file = 'C:/shots/Scene.shotref';
+  await p.evaluate(([path, text]) => { const d = window.__dsk; d.files = { [path]: text }; d.openCb({ path, text, name: 'Scene.shotref', mtime: 1 }); }, [file, tplProject()]);
+  await p.waitForFunction(() => window.__shotref.docInfo().name === 'Scene.shotref');
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=empty]');
+  ok(await p.isVisible('#toast .tact'), 'no desktop return: ' + await toastText(p)); await dirtyEdit(p);
+  ok(await p.isVisible('#toast .tact') && (await toastText(p)).includes('Scene.shotref'), 'lost return on edit: ' + await toastText(p));
+  await p.click('#toast .tact'); await waitOpen(p, 'mConfirm');
+  ok(/Save changes/.test(await p.textContent('#cfTitle')) && await p.isVisible('#cfAlt'), 'desktop must offer Save');
+  await p.click('#cfAlt'); await settle(p, 350);
+  ok(await p.evaluate(file => { const S = window.__shotref; return S.docInfo().path === file && !S.docInfo().dirty && S.state.objects.length === 2; }, file), 'original file or link missing'); noErrors(p);
+});
+check('UX2 start 49: claude.ai Go back works with no file handle or storage access', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_CLAUDE);
+  await fc.ctx.addInitScript(() => { for (const k of ['indexedDB', 'localStorage']) Object.defineProperty(window, k, { get() { throw new Error('blocked'); } }); });
+  const p = await fc.open('app.html'); await waitOpen(p, 'mStart');
+  await openFile(p, 'ليل 🎬.shotref', tplProject()); await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=empty]');
+  await p.click('#toast .tact'); await settle(p, 350);
+  ok(await p.evaluate(() => { const S = window.__shotref; return S.docInfo().name === 'ليل 🎬.shotref' && !S.docInfo().dirty && S.state.objects.length === 2; }), 'wrong saved copy');
+  noPageErrors(p);
+});
+check('UX2 start idea 7: empty tracks and Frame point to guides until movement', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  if (!await p.isVisible('#tlBody')) await p.click('#bTracks');
+  await p.click('#walkGuide'); await settle(p, 250); ok((await tourBits(p)).id === 'show-walk', 'walk guide');
+  await p.click('[data-step=frame]'); await p.click('#frameGuide'); await settle(p, 250);
+  ok((await tourBits(p)).id === 'show-move', 'camera guide'); await p.keyboard.press('Escape');
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 350);
+  ok(!await p.isVisible('#tlGuide') && !await p.isVisible('#frameGuide'), 'guide stayed with movement'); noErrors(p);
+});
+
+check('UX2 takes 25 and idea 9: two explanations, undo and redo, compare against the source', async ({ open }) => {
+  const p = await open(); await p.click('#shotBar .add');
+  ok(await p.locator('#ctxMenu button').count() === 2 && /Another angle on the same action/.test(await p.textContent('#ctxMenu')) && /This one stays as Take 1/.test(await p.textContent('#ctxMenu')), 'choices');
+  await p.click('[data-cmd=newtake]'); await settle(p, 250);
+  ok(await p.isVisible('#bTake') && await p.textContent('#toast .tact') === 'Compare with Take 1', 'new take');
+  await p.evaluate(() => window.__shotref.undo()); ok(!await p.isVisible('#bTake'), 'undo');
+  await p.evaluate(() => window.__shotref.redo()); await takeCmd(p, 'newtake'); await p.click('#toast .tact');
+  await p.waitForSelector('#cmpUseA', { timeout: 30000 });
+  ok(await p.textContent('#cmpUseA') === 'Use Take 2' && await p.textContent('#cmpUseB') === 'Use Take 3', 'wrong pair'); noErrors(p);
+});
+check('UX2 takes 45: shared shot even after reorder, missing shot, long names and no changes from comparing', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.changed(true); S.newShot(false); });
+  await takeCmd(p, 'newtake');
+  const before = await p.evaluate(() => {
+    const S = window.__shotref; S.state.shots.reverse(); S.switchShot(S.state.shots[1].id);
+    S.state.takes[0].name = 'لقطة 🎞️ <b> ' + 'long '.repeat(12); S.changed(true, true); return S.projectText();
+  });
+  await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA');
+  const same = async n => (await p.textContent('#cmpLA')).includes(n) && (await p.textContent('#cmpLB')).includes(n);
+  ok(await same('Shot 1'), 'different active shots leaked through');
+  await p.selectOption('#cmpShot', { label: 'Shot 2' }); await p.waitForSelector('#cmpUseA');
+  ok(await same('Shot 2') && await p.evaluate(() => { const b = document.querySelector('#cmpUseB'); return !b.children.length && b.scrollWidth > b.clientWidth; }), 'wrong pair or clipping');
+  await p.keyboard.press('Escape'); ok(await p.evaluate(() => window.__shotref.projectText()) === before, 'comparison edited a take');
+  await addShotUI(p); await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA');
+  ok(await p.isDisabled('#cmpUseB') && /doesn.t have/.test(await p.textContent('#cmpLB')) && !await p.isVisible('#cmpImgB'), 'missing shot shows the wrong image');
+  await p.click('#cmpUseA'); ok(!await isOpen(p, 'mCompare'), 'Use did not close'); noErrors(p);
+});
+
+check('UX2 tour 46: Export with Tracks closed, Back, Skip and Finish restore the workspace', async ({ open }) => {
+  const p = await open(); await settle(p, 250);
+  if (await p.isVisible('#tlBody')) await p.click('#bTracks');
+  await p.click('#bExport'); await settle(p, 300);
+  const snap = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.view, S.currentStep(), S.projectText(), document.querySelector('#app').classList.contains('lfold'), document.querySelector('#tl').classList.contains('closed')]); });
+  const was = await snap();
+  for (const finish of [false, true]) {
+    await p.evaluate(() => !!window.__shotref.startTour('basic'));
+    for (let n = 0; n < 6; n++) await p.click('#tourNext');
+    await settle(p, 400);
+    ok((await tourBits(p)).id === 'b-timeline' && await p.isVisible('#tlBody') && await p.isVisible('#shotBar .add'), 'invisible tracks');
+    await p.click('#tourBack'); await settle(p, 250);
+    ok(!await p.isVisible('#tlBody') && await p.evaluate(() => window.__shotref.currentStep() === 'build'), 'Back left wrong step or tracks');
+    await p.click('#tourNext');
+    if (finish) for (let n = 0; n < 4; n++) await p.click('#tourNext');
+    else await p.keyboard.press('Escape');
+    await settle(p, 350); ok(await snap() === was, 'workspace changed on exit');
+  }
+  noErrors(p);
+});
+
+check('UX2 size 24: turned item, comma, zero, unlocked axes, key, undo and redo', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => {
+    const S = window.__shotref, o = S.addObject('box'); o.base.s = [1, 2, 3]; o.base.r[1] = 47;
+    o.keys = [0, 2].map(t => ({ ...o.base, t })); S.select(o.id); S.changed(true, true); S.setT(1);
+  }); await settle(p, 300);
+  const fields = p.locator('#props [data-role=size] input'), val = () => fields.evaluateAll(es => es.map(e => e.value).join());
+  await fields.nth(2).waitFor({ state: 'visible' });
+  ok(await val() === '1.00,3.00,2.00', 'rotated bounds: ' + await val());
+  const type = async (i, s) => { const e = fields.nth(i); await e.fill(s); await e.press('Enter'); await settle(p, 200); };
+  await type(2, '2,50'); ok(await val() === '1.25,3.75,2.50', 'comma and proportions: ' + await val());
+  await p.getByLabel('Keep the proportions').uncheck(); await type(1, '4'); await type(0, '0');
+  ok(await val() === '1.25,4.00,2.50', 'unlocked depth or zero: ' + await val());
+  const keys = () => p.evaluate(() => window.__shotref.state.objects.at(-1).keys.map(k => k.s.join()).join('|'));
+  ok(await keys() === '1,2,3|1.25,2.5,4|1,2,3', 'other keys changed: ' + await keys());
+  await p.evaluate(() => window.__shotref.undo()); ok((await keys()).includes('1.25,2.5,3.75'), 'undo');
+  await p.evaluate(() => window.__shotref.redo()); ok((await keys()).includes('1.25,2.5,4'), 'redo'); noErrors(p);
+});
+check('UX2 size 24: multi-selection skips locks, one undo, no double sizes', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('empty');
+    for (let i = 0; i < 3; i++) { const o = S.addObject('box'); o.locked = i === 2; o.base.s = [i + 1, 1, 1]; }
+    S.changed(true, true); S.state.objects.forEach((o, i) => S.select(o.id, i ? 'toggle' : 'single'));
+  });
+  const e = p.locator('#props [data-role=size] input').first(); await e.fill('5'); await e.press('Enter'); await settle(p, 200);
+  const widths = () => p.evaluate(() => window.__shotref.state.objects.map(o => o.base.s[0]).join());
+  ok(await widths() === '5,5,3', 'multi or lock ' + await widths()); await p.evaluate(() => window.__shotref.undo()); ok(await widths() === '1,2,3', 'one undo');
+  await p.evaluate(() => window.__shotref.select(window.__shotref.state.objects[2].id)); await settle(p, 250); ok(await e.isDisabled(), 'locked field');
+  for (const kind of ['road', 'wall', 'person']) {
+    await p.evaluate(k => { const S = window.__shotref; S.select(S.addObject(k).id); S.changed(true, true); }, kind); await settle(p, 250);
+    ok(!await e.count() && (await p.textContent('#props')).includes(kind === 'person' ? 'Height' : 'Length'), 'duplicate size or lost own control ' + kind);
+  }
+  noErrors(p);
+});
+check('UX2 size 24: a turned imported model in an older project reopens with just its scale changed', async ({ open }) => {
+  const p = await open(), old = JSON.parse(tplProject()); old.version = 1;
+  const o = old.state.objects[0]; o.base.r[1] = 53; o.name = 'بيانو 🎹'; delete o.real;
+  await openFile(p, 'Old.shotref', JSON.stringify(old));
+  const measure = async () => {
+    await p.evaluate(() => window.__shotref.select('m1'));
+    const field = p.getByLabel('Height in metres', { exact: true }); await field.waitFor({ state: 'visible' }); return field;
+  };
+  const h = await measure(); ok(+await h.inputValue() > 0 && await p.getAttribute('[data-role=does]', 'placeholder') === 'the lid opens slowly', 'model did not load');
+  const original = await p.evaluate(() => window.__shotref.state.objects[0].base.s.slice());
+  await h.fill('1,75'); await h.press('Enter'); await settle(p, 200);
+  const file = await p.evaluate(() => window.__shotref.projectText()), model = JSON.parse(file).state.objects[0], scale = model.base.s;
+  ok(scale[0] !== original[0] && scale[0] === scale[1] && scale[1] === scale[2] && model.base.r[1] === 53 && !('metres' in model), 'wrong scale or extra data');
+  await openFile(p, 'Again.shotref', file); const again = await measure();
+  ok(await again.inputValue() === '1.75' && await p.getByLabel('Keep the proportions').isChecked(), 'size did not round trip'); noErrors(p);
+});
+check('UX2 size 52: a piano lid and no animal example on furniture', async ({ open }) => {
+  const p = await open();
+  for (const name of ['Grand piano 🎹', 'كرسي']) {
+    await p.evaluate(name => { const S = window.__shotref, o = S.addObject('box'); o.name = name; o.real = { does: 'moves' }; S.changed(true, true); S.select(o.id); }, name);
+    await settle(p, 250);
+    ok(!/legs or wings|gallops/.test(await p.textContent('#props')), 'animal advice beside ' + name);
+    if (name.includes('piano')) ok(await p.getAttribute('.lookbox', 'placeholder') === 'Black grand piano, high gloss', 'piano example');
+    ok((await p.getAttribute('[data-role=does]', 'placeholder') || '') === (name.includes('piano') ? 'the lid opens slowly' : ''), 'wrong example for ' + name);
+  }
+  noErrors(p);
+});
+
+check("UX2 export: the check by itself doesn't hold up the page", async ({ open }) => {
+  const p = await open();
+  const times = [];
+  for (const example of [true, false]) {
+    await p.evaluate(example => {
+      const S = window.__shotref; S.loadStarter('empty');
+      if (example) S.openDemo();
+      else {
+        for (let n = 0; n < 100; n++) { const o = S.addObject('person'); o.base.p = [n % 10 * 2 - 9, 0, Math.floor(n / 10) * -2]; }
+        S.changed(true, true);
+      }
+    }, example); await settle(p, 750);
+    if (await p.evaluate(() => window.__shotref.playing)) await p.click('#bPlay');
+    await p.evaluate(() => {
+      window.__scanTimes = [];
+      const old = window.setTimeout;
+      window.setTimeout = function (f, ms, ...args) {
+        if (typeof f !== 'function') return old(f, ms, ...args);
+        return old(function (...args) {
+          const waiting = document.querySelector('#xoCheck:disabled'), at = performance.now();
+          try { return f.apply(this, args); } finally { if (waiting) window.__scanTimes.push(performance.now() - at); }
+        }, ms, ...args);
+      };
+      window.__resetTimer = () => { window.setTimeout = old; };
+    });
+    await p.click('#bExport');
+    await p.waitForSelector('#xoCheck:not(:disabled)', { timeout: 45000 });
+    const [ms, count, size] = await p.evaluate(() => { window.__resetTimer(); return [Math.max(...window.__scanTimes), window.__scanTimes.length, window.__shotref.state.objects.length]; });
+    ok((example ? size >= 150 : size === 100) && count > 1 && await p.textContent('#xoCheck') === 'Check again', 'scan did not complete in slices: ' + [size, count, await p.textContent('#xoCheck')]);
+    times.push(ms); await p.click('[data-step=build]');
+  }
+  console.log('    Longest automatic check task, car chase and 100 people (ms): ' + times.join(', '));
+  ok(times.every(ms => ms > 0 && ms < 200), 'automatic scan blocked: ' + times); noErrors(p);
+}, { serial: true });
+
+check('UX2 view idea 4: closed Tracks rail scrubs, plays and disappears in Still and with Tracks open', async ({ open }) => {
+  const p = await open(); await settle(p, 350);
+  if (await p.isVisible('#tlBody')) await p.click('#bTracks');
+  await p.waitForSelector('#timeRail'); const r = await p.locator('#timeRail').boundingBox();
+  await p.mouse.move(r.x + 12, r.y + r.height / 2); await p.mouse.down(); await p.mouse.move(r.x + r.width / 2, r.y + r.height / 2, { steps: 6 });
+  ok(await p.evaluate(() => { const S = window.__shotref; return Math.abs(S.T - S.state.settings.duration / 2) < 0.08; }), 'drag did not move the playhead');
+  await p.mouse.up(); await p.click('#bPlay'); await settle(p, 300); await p.click('#bPlay');
+  ok(await p.evaluate(() => { const r = document.querySelector('#timeRail'); return +r.value > +r.max / 2; }), 'playback did not move the bar');
+  await p.click('#bTracks'); ok(!await p.isVisible('#timeRail') && await p.isVisible('#tlBody'), 'rail doubled');
+  await p.click('#bTracks'); await p.click('[data-mode=still]'); ok(!await p.isVisible('#timeRail'), 'rail in Still');
+  await p.click('[data-mode=video]'); await p.evaluate(() => window.__shotref.setSimple(false)); ok(await p.isVisible('#timeRail'), 'rail missing in Advanced'); noErrors(p);
+});
+check('UX2 view idea 8: V, Escape and View keep the split workspace, aspect and playback keys', async ({ open }) => {
+  const p = await open(); await p.click('#bSplit'); await settle(p, 400);
+  const before = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.projectText(), S.view, S.currentStep(), document.querySelector('#bSplit').getAttribute('aria-pressed'), document.querySelector('#tl').className]); });
+  const was = await before();
+  await p.keyboard.press('v'); await settle(p, 500);
+  const fit = await p.evaluate(() => {
+    const box = s => document.querySelector(s).getBoundingClientRect(), c = box('#c'), f = box('#camFrame');
+    return c.width === innerWidth && c.height === innerHeight && Math.abs(f.width / f.height - 16 / 9) < 0.01 && (f.width === innerWidth || f.height === innerHeight);
+  });
+  ok(fit && !await p.isVisible('#top') && !await p.isVisible('#tl') && !await p.isVisible('#right'), 'picture or panels');
+  await p.keyboard.press('Space'); await settle(p, 500); await p.keyboard.press('Space');
+  const at = await p.evaluate(() => window.__shotref.T); await p.keyboard.press('ArrowRight');
+  ok(at > 0 && await p.evaluate(t => window.__shotref.T > t && !window.__shotref.playing, at), 'playback or frame step');
+  await p.keyboard.press('Escape'); await settle(p, 350); ok(await before() === was && await p.isVisible('#right'), 'Escape changed layout');
+  await p.click('#bOnly'); await settle(p, 250); ok(!await p.isVisible('#tl'), 'View button did nothing');
+  await p.keyboard.press('v'); await settle(p, 300); ok(await before() === was && await p.isVisible('#bOnly'), 'V changed layout');
+  await p.focus('#projName'); await p.keyboard.press('v'); ok(await p.isVisible('#projName'), 'stole a typed v'); noErrors(p);
+});
+check('UX2 view: claude.ai with blocked storage, portrait picture and Help', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_CLAUDE);
+  await fc.ctx.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } }));
+  const p = await fc.open('app.html'); await waitOpen(p, 'mStart');
+  await p.click('#startGrid .card[data-kind=empty]'); await p.click('#tourEnd');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.aspect = '9:16'; S.changed(true, true); }); await settle(p, 250);
+  await p.click('#bOnly'); await settle(p, 300);
+  const f = await p.locator('#camFrame').boundingBox(); ok(Math.abs(f.width / f.height - 9 / 16) < 0.01, 'portrait aspect: ' + JSON.stringify(f));
+  await p.keyboard.press('Escape'); await p.keyboard.press('?'); await p.click('#htKeys');
+  ok(/Only the picture/.test(await p.textContent('#helpKeys')), 'shortcut missing'); noErrors(p, 'app.html');
+});
+check('UX2 export: leaving Export or editing stops the pending check', async ({ open }) => {
+  const p = await open();
+  for (const leave of [true, false]) {
+    await p.evaluate(leave => {
+      const S = window.__shotref; S.loadStarter('t-walk'); window.__interrupted = false;
+      document.querySelector('#bExport').click();
+      const observe = new MutationObserver(() => {
+        if (!document.querySelector('#xoCheck:disabled')) return;
+        observe.disconnect(); window.__interrupted = true;
+        if (leave) document.querySelector('[data-step=build]').click();
+        else { S.state.settings.duration = 4; S.changed(true, true); }
+      });
+      observe.observe(document.querySelector('#props'), { childList: true, subtree: true });
+    }, leave);
+    await p.waitForFunction(() => window.__interrupted); await settle(p, 900);
+    ok(await p.evaluate(leave => leave ? window.__shotref.currentStep() === 'build' && !document.querySelector('#xoScan') : document.querySelector('#xoCheck')?.textContent === 'Check for problems', leave), 'stale result or scan still running ' + JSON.stringify(await p.evaluate(() => [window.__shotref.currentStep(), document.querySelector('#xoScan')?.textContent])));
+  }
+  noErrors(p);
+});
+
+/* UX review round 1: start and takes */
+const keyTaken = (p, key) => p.evaluate(() => { window.__taken = null; window.addEventListener('keydown', e => { if (!/^(Control|Meta|Shift|Alt)$/.test(e.key)) window.__taken = e.defaultPrevented; }, { once: false }); }).then(() => p.keyboard.press(key)).then(() => p.evaluate(() => window.__taken));
+check('UX2 review start 1: Ctrl+S, Ctrl+O and Ctrl+Z work in Only the picture; Delete still does nothing there', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); const n = await nObj(p);
+  await p.keyboard.press('v'); await settle(p, 200); ok(!await p.isVisible('#top'), 'set-up');
+  ok(await keyTaken(p, 'Control+s') === true, 'Ctrl+S went to the browser'); await downloads(p).wait('.shotref');
+  await p.keyboard.press('Delete'); ok(await nObj(p) === n, 'Delete removed something nobody sees');
+  await p.keyboard.press('Control+z'); ok(await nObj(p) === n - 1, 'Ctrl+Z'); await p.keyboard.press('Control+y'); ok(await nObj(p) === n, 'Ctrl+Y');
+  ok(!await p.isVisible('#top'), 'a shortcut left Only the picture'); ok(await keyTaken(p, 'Control+o') === true, 'Ctrl+O went to the browser');
+  await p.keyboard.press('Escape'); await p.keyboard.press('v'); await p.evaluate(() => window.__shotref.select(window.__shotref.state.objects[0].id)); await p.keyboard.press('Control+d'); ok(await nObj(p) === n, 'Ctrl+D copied something nobody sees');
+  await p.evaluate(() => window.__shotref.saveProject(false)); await settle(p, 400); ok(await p.evaluate(() => { const t = document.querySelector('#toast'); return t.classList.contains('show') && getComputedStyle(t).visibility === 'visible'; }), 'the message about the save is hidden');
+  noErrors(p);
+});
+check('UX2 review start 2: saving the untouched example puts it in Recent projects and the autosave', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  await p.evaluate(() => window.__shotref.saveProject(false)); await recentNow(p); await settle(p, 900);
+  ok((await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'the saved example is not a Recent project');
+  ok(await p.evaluate(() => window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'the saved example is not autosaved');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state.objects.length >= 150, null, { timeout: 8000 }).catch(() => { throw new Error('a reload lost the saved example'); });
+  noPageErrors(p);
+});
+check('UX2 review start 3: an imported model says it moves in one piece, a built-in horse and a person do not', async ({ open }) => {
+  const p = await open(); await openFile(p, 'Horse.shotref', tplProject()); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].name = 'Horse'; S.changed(true, true); S.select('m1'); }); await settle(p, 300);
+  ok(/one piece/.test(await p.textContent('#props')), 'the imported horse has no advice');
+  for (const type of ['animal', 'person']) {
+    await p.evaluate(t => { const S = window.__shotref, o = S.addObject(t); o.real = { does: 'jumps' }; S.changed(true, true); S.select(o.id); }, type); await settle(p, 300);
+    ok(await p.isVisible('[data-role=does]') && !/one piece/.test(await p.textContent('#props')), type + ' moves its legs');
+  }
+  noErrors(p);
+});
+check('UX2 review start 4: edits thrown away for the example do not come back at the next start; an undo brings them back and they are kept', async ({ freshContext }) => {
+  for (const undo of [false, true]) {
+    const p = await desktopPage(freshContext); await settle(p, 600); await p.evaluate(() => { const S = window.__shotref; S.addObject('box').name = 'Thrown away'; S.changed(true); }); await settle(p, 900);
+    await p.evaluate(() => { window.__shotref.openDemo(); }); await waitOpen(p, 'mConfirm'); await p.click('#cfAlt'); await demoPlaying(p); await settle(p, 900);
+    if (undo) { await p.evaluate(() => window.__shotref.undo()); await settle(p, 900); }
+    await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1500);
+    const r = [await isOpen(p, 'mConfirm'), await p.evaluate(() => window.__shotref.state.objects.some(o => o.name === 'Thrown away'))];
+    ok(r.every(x => x === undo), (undo ? 'the undone project was lost ' : 'the thrown away edits came back ') + r); noPageErrors(p);
+  }
+});
+check('UX2 review start 6 and 7: shots made apart with one name are compared together, and Use is one undo step', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.changed(true, true); });
+  await addShotUI(p); await p.evaluate(() => { const S = window.__shotref; S.state.shots[1].name = 'لقطة 🎬'; S.switchShot(S.state.shots[0].id); }); /* both takes have these two */
+  const [t1, t2] = await p.evaluate(() => { const S = window.__shotref, a = (S.newTake(true), S.state.takes[0].id), b = S.state.takeId, add = d => { S.newShot(false); S.state.shots.find(s => s.id === S.state.shotId).name = 'Shot 2'; S.state.settings.duration = d; S.changed(true, true); S.switchShot(S.state.shots[0].id); }; add(1); S.switchTake(a); add(1); return [a, b]; });
+  await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA'); const list = () => p.$$eval('#cmpShot option', l => l.map(o => o.textContent));
+  ok((await list()).join('|') === 'Shot 1|Shot 2|لقطة 🎬' || (await list()).slice().sort().join('|') === ['Shot 1', 'Shot 2', 'لقطة 🎬'].sort().join('|'), 'the list: ' + await list());
+  await p.selectOption('#cmpShot', { label: 'Shot 2' }); await p.waitForSelector('#cmpUseA'); ok(await p.isVisible('#cmpImgA') && await p.isVisible('#cmpImgB'), 'one side lacks Shot 2');
+  /* the takes the other way round: the same shot stays picked */
+  const ids = await p.evaluate(() => [document.querySelector('#cmpA').value, document.querySelector('#cmpB').value]); await p.selectOption('#cmpA', ids[1]); await p.waitForSelector('#cmpUseA'); await p.selectOption('#cmpB', ids[0]); await p.waitForSelector('#cmpUseA');
+  ok(await p.evaluate(() => document.querySelector('#cmpShot').selectedOptions[0].textContent) === 'Shot 2' && await p.isVisible('#cmpImgA') && await p.isVisible('#cmpImgB'), 'another shot after changing sides');
+  const now = () => p.evaluate(() => { const S = window.__shotref; return [S.state.takeId, S.state.shotId && S.state.shots.find(s => s.id === S.state.shotId).name, S.history.at]; });
+  const was = await now(); ok(was[0] === t1 && was[1] === 'Shot 1', 'set-up ' + was);
+  await p.click(ids[1] === t2 ? '#cmpUseA' : '#cmpUseB'); await settle(p, 300); const used = await now();
+  ok(used[0] === t2 && used[1] === 'Shot 2' && used[2] === was[2] + 1, 'Use: ' + JSON.stringify([was, used]));
+  await p.evaluate(() => window.__shotref.undo()); ok(JSON.stringify(await now()) === JSON.stringify(was), 'one undo: ' + await now());
+  await p.evaluate(() => window.__shotref.redo()); ok(JSON.stringify(await now()) === JSON.stringify(used), 'redo: ' + await now());
+  /* two shots of one name in the same take: the one the other take lacks says whose it is */
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.state.shots.find(s => s.id === S.state.shotId).name = 'Shot 2'; S.changed(true, true); });
+  await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA'); ok((await list()).filter(x => x === 'Shot 2').length === 1 && (await list()).includes('Shot 2 (Take 2)'), 'two entries look the same: ' + await list());
+  noErrors(p);
+}, { timeout: 60000 });
+check('UX2 review start 8: Back to start and out again leaves the example as it was, and picking it again asks nothing', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  for (const out of ['Escape', '×']) {
+    await p.click('#backStart'); await waitOpen(p, 'mStart'); if (out === 'Escape') await p.keyboard.press('Escape'); else await p.click('#mStart .x'); await settle(p, 400);
+    ok(!await isOpen(p, 'mStart') && !await p.evaluate(() => window.__shotref.tour.active()) && await nObj(p) >= 150, out + ' started the guide over the example');
+  }
+  await p.click('#backStart'); await p.click('#stDemo'); await settle(p, 300); ok(!await isOpen(p, 'mConfirm'), 'asked about an untouched example'); await demoPlaying(p);
+  ok(await p.inputValue('#projName') === 'Car chase example', 'its name: ' + await p.inputValue('#projName'));
+  /* changed: it asks, and calls it what the button said */
+  await dirtyEdit(p); await p.click('#backStart'); await p.click('#stDemo'); await waitOpen(p, 'mConfirm'); ok(/example/.test(await p.textContent('#cfText')), await p.textContent('#cfText')); await p.keyboard.press('Escape'); ok(await nObj(p) > 150, 'lost the change');
+  noPageErrors(p);
+});
+check('UX2 review start 9: words typed in the untouched example are autosaved while they are typed', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p); await p.click('#bPlay');
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'person').id); }); await settle(p, 300);
+  await p.locator('.lookbox').first().fill('محقق متعب 🕵️'); await settle(p, 900);
+  ok(await p.evaluate(() => document.activeElement.classList.contains('lookbox') && window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'not autosaved before the box is left'); noPageErrors(p);
+});
+check('UX2 review start 10: Keep the proportions stays off after undo and redo, and is on again in another project', async ({ open }) => {
+  const p = await open(); await openFile(p, 'A.shotref', tplProject()); await p.evaluate(() => window.__shotref.select('m1')); const keep = p.getByLabel('Keep the proportions'), w = p.getByLabel('Width in metres', { exact: true });
+  await w.waitFor(); await keep.uncheck(); await w.fill('3'); await w.press('Enter'); await settle(p, 200);
+  for (const way of ['undo', 'redo']) { await p.evaluate(k => { window.__shotref[k](); window.__shotref.select('m1'); }, way); await settle(p, 300); ok(!await keep.isChecked(), 'ticked again after ' + way); }
+  await openFile(p, 'B.shotref', tplProject()); await p.evaluate(() => window.__shotref.select('m1')); await w.waitFor(); ok(await keep.isChecked(), 'another project took the choice over'); noErrors(p);
+});
+/* pictures inside models wait until __letGo(), so a model is still loading for as long as a check needs */
+const slowModels = p => p.evaluate(() => { const was = window.createImageBitmap; const gate = new Promise(r => { window.__letGo = r; }); window.createImageBitmap = async (...a) => { await gate; return was.apply(window, a); }; });
+const slowProject = n => { const x = JSON.parse(tplProject()); x.assets.a1.b64 = fs.readFileSync(path.join(__dirname, 'fixtures', 'texcube.glb')).toString('base64'); x.state.plate = null; delete x.assets.ph1; for (let i = 0; i < n; i++) x.state.objects.push({ id: 'p' + i, type: 'person', name: 'P' + i, color: '#3366aa', base: { p: [i % 10 * 2 - 9, 0, Math.floor(i / 10) * -2], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }); return JSON.stringify(x); };
+check('UX2 review start 11: a model that finishes loading during the automatic check starts it again; a real edit still stops it', async ({ open }) => {
+  for (const edit of [false, true]) {
+    const p = await open(); await slowModels(p); await openFile(p, 'Slow.shotref', slowProject(100));
+    await p.evaluate(edit => { document.querySelector('#bExport').click(); window.__cut = false; const o = new MutationObserver(() => { if (!document.querySelector('#xoCheck:disabled')) return; o.disconnect(); setTimeout(() => { window.__cut = !!document.querySelector('#xoCheck:disabled'); window.__letGo(); if (edit) { const S = window.__shotref; S.state.objects.find(x => x.id === 'p3').base.p[0] += 1; S.changed(true); } }, 60); }); o.observe(document.querySelector('#props'), { childList: true, subtree: true }); }, edit);
+    await p.waitForFunction(() => window.__cut); await p.waitForFunction(() => window.__shotref.modelParsed('a1')); await p.waitForSelector('#xoCheck:not(:disabled)', { timeout: 30000 }); await settle(p, 300);
+    const t = await p.textContent('#xoCheck'); ok(t === (edit ? 'Check for problems' : 'Check again'), (edit ? 'after an edit: ' : 'gave up: ') + t); ok(edit || await p.isHidden('#xoCheckOld'), 'the result is already old'); noErrors(p);
+  }
+}, { timeout: 90000 });
+check('UX2 review start 12: Go back to it asks nothing when only a model of the new scene finished loading', async ({ open }) => {
+  const p = await open(); await openFile(p, 'Slow.shotref', slowProject(0)); await p.waitForFunction(() => window.__shotref.modelParsed('a1')); const id = await p.evaluate(async () => (await window.__shotref.tpls.save('Slow cube')).rec.id);
+  const bay = JSON.stringify({ app: 'ShotRef', version: 2, state: { camera: { base: { p: [0, 1.6, 6], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [{ id: 'b1', type: 'box', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } }] }, assets: {} });
+  await openFile(p, 'Bay.shotref', bay); await settle(p, 900); await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 700); /* (the model must not come back with the autosave) */
+  await p.evaluate(() => window.__shotref.tpls.read()); await openFile(p, 'Bay.shotref', bay); await slowModels(p);
+  await fileCmd(p, 'new'); await p.click('[data-tv=mine]'); await p.dblclick('#startGrid .card[data-kind="my:' + id + '"]'); await settle(p, 500);
+  ok(await p.evaluate(() => !window.__shotref.modelParsed(window.__shotref.state.objects.find(o => o.type === 'model').asset)), 'set-up: it loaded too soon'); await p.evaluate(() => window.__letGo()); await settle(p, 900);
+  await p.click('#toast .tact'); await settle(p, 400); ok(!await isOpen(p, 'mConfirm') && await p.evaluate(() => window.__shotref.docInfo().name) === 'Bay.shotref', 'asked about changes nobody made'); noErrors(p);
+});
+check('UX2 review start 13: rain and snow leave the "Nothing moves yet" links; a pose at a moment ends them', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty')); if (!await p.isVisible('#tlBody')) await p.click('#bTracks');
+  for (const fall of ['rain', 'snow']) {
+    await p.evaluate(f => { const S = window.__shotref; S.state.settings.weather = { fall: f, amount: 0.5 }; S.changed(true, true); }, fall); await p.click('[data-step=build]'); await settle(p, 300); ok(await p.isVisible('#tlGuide'), 'no walk link in ' + fall);
+    await p.click('[data-step=frame]'); await settle(p, 300); ok(await p.isVisible('#frameGuide'), 'no camera link in ' + fall);
+  }
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 300); ok(!await p.isVisible('#tlGuide') && !await p.isVisible('#frameGuide'), 'they stayed with movement'); noErrors(p);
+});
+check('UX2 review start 14: New after an untouched Empty stage asks nothing on the web, and undo brings the stage back', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=t-walk]'); await settle(p, 400); ok(!await isOpen(p, 'mConfirm') && await nObj(p) > 0, 'asked about an empty stage');
+  await p.evaluate(() => window.__shotref.undo()); ok(await nObj(p) === 0, 'undo'); await dirtyEdit(p);
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400); ok(await isOpen(p, 'mConfirm') && await nObj(p) === 1, 'a stage with something on it must ask'); noErrors(p);
+});

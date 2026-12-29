@@ -925,7 +925,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app, page } = await launch([], { raw: true });
     await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 8000 });
     const t = await page.evaluate(() => ({ h: document.querySelector('#mStartT').textContent, links: [...document.querySelectorAll('#stFirst button')].map(b => b.textContent), open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), stops: JSON.stringify(window.__shotref.basicStops()) }));
-    ok(t.h === 'Make a reference clip for your AI video' && t.links.join() === 'Watch a 30-second demo first,Open a project' && t.open.join() === 'mStart', 'start screen: ' + JSON.stringify(t));
+    /* the UX review of 1.21 (47): the first start has three links, and the demo is called an example */
+    ok(t.h === 'Make a reference clip for your AI video' && t.links.join('|') === 'Show me how, step by step|Look around in an example (car chase)|Open a project' && t.open.join() === 'mStart', 'start screen: ' + JSON.stringify(t));
     ok(/Help menu/.test(t.stops) && !/gear button, top right, whenever/.test(t.stops), 'end of tour: ' + t.stops);
     await kill(app);
   });
@@ -2018,7 +2019,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const one = path.join(dA, 'one.mp4'), two = path.join(dB, 'two.mp4');
     await stubDialogs(app, [one, two]);
     await page.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; S.changed(true, true); });
-    await page.click('#shotBar .shotchip.add'); await sleep(200);
+    await page.click('#shotBar .shotchip.add'); await page.click('#ctxMenu [data-cmd=newshot]'); await sleep(200); /* (UX review 25: + New asks whether a shot or a take) */
     await page.click('#shotBar .shotchip:not(.add) >> nth=0'); await sleep(200);
     await page.click('#bExport'); await sleep(200); await page.click('#xoAll');
     await page.waitForSelector('#exDone:not([hidden])', { timeout: 90000 });
@@ -3038,6 +3039,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await fileCmd(app, 'savetpl'); await page.waitForSelector('#mTpl:not(.hidden)', { timeout: 8000 });
     await page.fill('#tsName', 'Desk scene'); await page.click('#tsSave'); await page.waitForSelector('#mTpl', { state: 'hidden', timeout: 8000 });
     await fileCmd(app, 'new'); await page.waitForSelector('#mStart:not(.hidden)');
+    await page.click('#tplSide [data-tv=mine]'); /* (UX review 48: New opens on the built-in ones; the person's own have a tab) */
     ok((await page.textContent('#startGrid .card >> nth=0')).includes('Desk scene'), 'it is not first in the Templates window');
     const out = path.join(tmp, 'Desk scene.shotref'); await stubDialogs(app, [out]);
     await page.click('#tplFile'); for (let i = 0; i < 40 && !fs.existsSync(out); i++) await sleep(100);
@@ -3045,6 +3047,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await sleep(500); await page.reload(); await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 }); await sleep(600);
     await fileCmd(app, 'new'); await page.waitForSelector('#mStart:not(.hidden)');
+    await page.click('#tplSide [data-tv=mine]');
     ok((await page.textContent('#startGrid .card >> nth=0')).includes('Desk scene'), 'it was gone after a reload');
     await kill(app);
   });
