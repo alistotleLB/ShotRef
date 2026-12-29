@@ -6609,6 +6609,7 @@ function setLeftTab(t, save = true) {
 let leftFold = null, vpDown = false;
 function syncFold() {
   const app = $('#app');
+  app.classList.toggle('exportStep', selected === 'export'); /* restore the tracks before measuring the ruler and camera */
   if (leftFold === null) leftFold = view === 'camera';
   putStyle($('#bFold'), 'display', currentStep() === 'build' && !leftFold ? 'none' : '');
   if (app.classList.contains('lfold') === leftFold || vpDown || dragActive || gizmo.dragging) return;
@@ -7007,7 +7008,7 @@ function renderProps() {
   peekHide();
   renderPropsInner();
   decorateSections($('#props'));
-  if (checkFocus) { const el = $(checkFocus); checkFocus = null; if (el) el.focus({ preventScroll: true }); }
+  if (checkFocus) { const el = $(checkFocus) || $('#props #xoCheck'); checkFocus = null; if (el) el.focus({ preventScroll: true }); }
   if (revealSec) { /* open one section and bring it into view (the Location photo button above the picture) */
     const name = revealSec, sc = [...$$('#props .sec')].find(x => { const hd = x.querySelector(':scope > h3'); return hd && hd.firstChild && hd.firstChild.textContent.trim() === name; });
     if (sc) { revealSec = null; sc.classList.remove('closed'); sc.scrollIntoView({ block: 'start' }); }
@@ -8176,14 +8177,16 @@ function tickUI() {
 }
 /* the step bar: 1 Build, 2 Frame, 3 Export. The active pill follows what you are doing. */
 const currentStep = () => selected === 'export' || openModals().some(m => m.id === 'mExport') ? 'export' : view === 'camera' || selected === 'camera' || selected === 'target' ? 'frame' : 'build';
+let exportFromSplit = false; /* use the whole camera picture for Export without changing the preferred layout */
 function goStep(s) {
   if (exporting || rec) return;
   if (s !== 'export') stopLooking(); /* the Export step acts on the picture being looked at */
   if (placing) cancelPlacing();
   if (pathMode) cancelPath();
+  if (s === 'frame' && selected === 'export' && exportFromSplit && layout === 'split' && view === 'camera') setView(lastWorkView);
   if (s === 'build') { if (view === 'camera') setView(lastWorkView); if (selected === 'camera' || selected === 'target' || selected === 'export') select(null); setLeftTab('add'); }
   else if (s === 'frame') { if (!splitOn()) setView('camera'); if (!isStill()) setPref('camTab', 'move'); select('camera'); } /* Frame always opens on its Move tab */
-  else if (s === 'export') { if (view !== 'camera' && !splitOn()) setView('camera'); select('export'); }
+  else if (s === 'export') { if (selected !== 'export') exportFromSplit = splitOn(); if (view !== 'camera') setView('camera'); select('export'); }
   foldForStep(); /* the left panel folds in Frame and Export, opens in Build */
   requestRender();
 }
@@ -11079,23 +11082,24 @@ function renderShotBar() {
   if (key === shotBarKey) return;
   shotBarKey = key;
   const bar = $('#shotBar'); bar.innerHTML = '';
-  bar.append(h('span', { class: 'lbl' }, 'Shots'));
+  const chips = h('div', { class: 'shotList' });
+  bar.append(h('span', { class: 'lbl' }, 'Shots'), chips);
   for (const s of list) {
     const on = s.id === act, len = fmtLen(on ? state.settings.duration : s.duration);
     if (s.id === shotEditId) {
-      const inp = h('input', { type: 'text', value: s.name, maxlength: '40', 'aria-label': 'Shot name' }); let fin = false;
+      const inp = h('input', { type: 'text', value: s.name, maxlength: Math.max(40, s.name.length), 'aria-label': 'Shot name' }); let fin = false;
       const done = commit => {
         if (fin) return; fin = true; shotEditId = null; shotBarKey = ''; uiDirty = true;
-        const v = inp.value.trim().slice(0, 40);
+        const v = inp.value.trim(); /* opening and leaving a long imported name must not shorten it */
         if (commit && v && v !== s.name) { const t = realShotId(s.id), sh = ensureShots().find(x => x.id === t); if (sh) { sh.name = v; changed(true, true); } }
         requestRender();
       };
       inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') done(true); else if (e.key === 'Escape') done(false); });
       inp.addEventListener('blur', () => done(true));
-      bar.append(inp); setTimeout(() => { inp.focus(); inp.select(); }, 0);
+      chips.append(inp); setTimeout(() => { inp.focus(); inp.select(); }, 0);
       continue;
     }
-    const chip = h('button', { class: 'shotchip' + (on ? ' on' : ''), title: on ? 'This shot. Double-click to rename, right-click for more.' : 'Switch to ' + s.name, 'aria-pressed': String(on), onclick: () => switchShot(s.id), ondblclick: () => renameShot(s.id) }, s.name, h('small', null, len));
+    const chip = h('button', { class: 'shotchip' + (on ? ' on' : ''), title: on ? s.name + ' · Double-click to rename, right-click for more.' : 'Switch to ' + s.name, 'aria-pressed': String(on), onclick: () => switchShot(s.id), ondblclick: () => renameShot(s.id) }, h('bdi', null, s.name), h('small', null, len));
     chip.addEventListener('contextmenu', e => {
       e.preventDefault();
       showMenu(e.clientX, e.clientY, [{ head: s.name }, { id: 'rename', label: 'Rename…', fn: () => renameShot(s.id) },
@@ -11103,11 +11107,13 @@ function renderShotBar() {
         { id: 'left', label: 'Move left', fn: () => moveShot(s.id, -1), disabled: list[0] === s }, { id: 'right', label: 'Move right', fn: () => moveShot(s.id, 1), disabled: list[list.length - 1] === s },
         '-', { id: 'del', label: 'Delete shot', danger: true, fn: () => deleteShot(s.id), disabled: list.length < 2 }]);
     });
-    bar.append(chip);
+    chips.append(chip);
   }
   bar.append(h('button', { class: 'shotchip add', onclick: () => newShot(false), title: 'A new camera setup on the same scene and action, starting from the current framing' }, '+ New shot'));
   const side = $('#shotSide'); side.innerHTML = '';
-  side.append(...[list.length > 1 ? h('button', { id: 'bSheet', onclick: makeContactSheet, title: 'First and last frame of every shot on one page' }, 'Contact sheet') : null].filter(Boolean));
+  side.append(h('button', { id: 'bSheet', onclick: makeContactSheet, title: 'First and last frame of every shot on one page' }, 'Contact sheet'));
+  const active = $('.on', chips);
+  if (active) chips.scrollLeft = Math.max(0, active.getBoundingClientRect().right - chips.getBoundingClientRect().right + 2);
 }
 
 /* ============================== the prompt for the AI model ============================== */
@@ -11593,6 +11599,7 @@ async function copyPromptText(text, box) {
   const done = () => toast('Prompt copied. Paste it next to the reference clip.', null, 'ok');
   try { await navigator.clipboard.writeText(text); done(); return; } catch (e) { }
   if (box) {
+    const folded = box.closest('.sec.closed'); if (folded) $('h3', folded).click();
     if (box.value !== text) box.value = text; box.hidden = false; /* the finished window keeps its box hidden until it is needed */
     box.focus(); box.select();
     try { if (document.execCommand('copy')) { done(); return; } } catch (e) { }
@@ -11620,7 +11627,9 @@ function exportChange(aspect = null) {
     aspect ? null : check('Motion blur', () => s.motionBlur, v => { s.motionBlur = v; changed(true, true); }),
     aspect ? null : h('p', { class: 'note keep', style: 'margin:2px 0 0' }, 'Fast movement smears across each frame, like a real shutter. The video takes much longer to export.'));
   const tog = h('button', { id: 'xoChange', 'aria-expanded': String(exportFmtOpen), 'aria-controls': 'xoFormat', onclick: () => { exportFmtOpen = !exportFmtOpen; fmt.classList.toggle('hidden', !exportFmtOpen); tog.setAttribute('aria-expanded', String(exportFmtOpen)); tog.textContent = exportFmtOpen ? 'Done' : 'Change'; } }, exportFmtOpen ? 'Done' : 'Change');
-  return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', style: 'font-size:13px;color:#cfd3d8' }, `${w}×${hh} · ${asp} · ${sty}` + (!aspect && s.motionBlur ? ' · Motion blur' : '')), tog), fmt };
+  const details = isStill() ? [asp, sty] : [s.fps + ' fps', s.duration.toFixed(1) + ' s', styleWord()];
+  const summary = [w + '×' + hh, ...details, !aspect && s.motionBlur && 'Motion blur'].filter(Boolean).join(' · ');
+  return { row: h('div', { class: 'row' }, h('span', { id: 'xoSummary', class: 'grow', title: asp + ' · ' + sty }, summary), tog), fmt };
 }
 /* Depth style: Auto depth range, or Near and Far by hand (moved here from the old Video options… window, UX 1.13) */
 function depthRows(s) {
@@ -11632,22 +11641,23 @@ function depthRows(s) {
 }
 function propsExport(p) {
   if (isStill()) return propsExportStill(p);
-  const s = state.settings, sn = shotName(), ch = exportChange();
-  p.append(sec('Export', ch.row,
-    h('p', { class: 'note keep', style: 'margin:0 0 8px' }, `${s.fps} fps · ${s.duration.toFixed(1)} s` + (sn ? ' · ' + sn : '')),
-    ch.fmt));
-  p.append(checkSection());
-  p.append(sec('Export video', h('div', { class: 'expgrid' },
-    h('button', { id: 'xoVideo', class: 'primary wide', onclick: () => exportVideo() }, 'Export video (MP4)')))); /* opens the small "Exporting video…" window by itself */
-  p.append(sec('Frame pack', h('div', { class: 'expgrid' },
-    h('button', { id: 'xoPack', onclick: exportFramePack, title: 'Start, middle and end frames plus the prompt, in one zip' }, 'Frame pack (zip)'),
-    h('button', { id: 'xoPng', onclick: () => exportPNG(T) }, 'Current frame (PNG)'),
-    h('button', { id: 'xoCopy', onclick: copyFrame }, 'Copy frame')),
-  h('p', { class: 'note' }, 'Frame pack: the first, middle and last frames as PNG plus the prompt as a text file, in one zip. Made for image-to-video and keyframe models.')));
-  const n = hasShots() ? state.shots.length : 1;
-  if (n > 1) p.append(sec('All shots', h('div', { class: 'expgrid' }, h('button', { id: 'xoAll', onclick: exportAllShots }, `Every shot (${n} videos)`), h('button', { id: 'xoSheet', onclick: makeContactSheet }, 'Contact sheet'))));
+  const sn = shotName(), ch = exportChange();
+  p.append(sec('Export', sn && h('p', { class: 'note keep xoShot' }, 'Current shot · ', h('bdi', null, sn)), ch.row, ch.fmt, checkSection()));
+  p.append(sec('For your AI video tool',
+    h('button', { id: 'xoAI', class: 'primary', onclick: () => exportVideo({ pack: true, frames: true }) }, 'Export for AI'),
+    h('p', { class: 'note keep' }, 'Video, prompt, first and last frame, in one zip')));
   const box = h('textarea', { class: 'promptbox', maxlength: PROMPT_MAX, spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
   box.value = currentPrompt();
+  const edit = () => { const sc = box.closest('.sec'); if (sc.classList.contains('closed')) $('h3', sc).click(); box.classList.add('editing'); box.focus(); box.scrollIntoView({ block: 'nearest' }); };
+  const part = (label, ...buttons) => h('div', { class: 'xoPart' }, h('span', null, label), ...buttons);
+  const action = (id, label, title, onclick) => h('button', { id, title, onclick, 'aria-label': title }, label);
+  p.append(sec('Or only one part',
+    part('Video', action('xoVideo', 'Save', 'Save video (MP4, or WebM if MP4 is unavailable)', () => exportVideo())),
+    part('Prompt', action('xoCopyPrompt', 'Copy', 'Copy prompt', () => copyPromptText(box.value, box)), action('xoEdit', 'Edit', 'Edit prompt', edit)),
+    part('This frame', action('xoPng', 'Save', 'Save this frame as a PNG', () => exportPNG(T)), action('xoCopy', 'Copy', 'Copy frame', copyFrame)),
+    part('Frame pack', action('xoPack', 'Save', 'Save frame pack (start, middle and end PNGs plus the prompt in one zip)', exportFramePack)),
+    part('Contact sheet', action('xoSheet', 'Save', 'Preview and save the first and last frame of every shot on one page', makeContactSheet)),
+    sn && h('button', { id: 'xoAll', onclick: exportAllShots }, 'Every shot (' + state.shots.length + ' videos)')));
   /* an edit is saved with the shot; typed back to the written words (or pressed Rewrite), the shot has no prompt of its own */
   const mine = checkOwner(), setOwn = commit => { /* (the shot is looked up each time: opening a file or an undo makes new objects) */
     if (mine !== checkOwner()) return;
@@ -11670,12 +11680,11 @@ function propsExport(p) {
   old.show(true); live.push(() => old.show());
   box.addEventListener('keydown', e => e.stopPropagation());
   p.append(sec('Prompt for the AI model', box, old.el,
-    h('div', { class: 'btns', style: 'margin-top:6px' }, h('button', { id: 'xoCopyPrompt', onclick: () => copyPromptText(box.value, box) }, 'Copy prompt'),
-      h('button', { id: 'xoRewrite', onclick: () => { const own = shotOwn(), had = !!own.ownPrompt; delete own.ownPrompt; box.value = promptText(); if (had) changed(true); old.show(true); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene')),
+    h('button', { id: 'xoRewrite', class: 'quiet', onclick: () => { const own = shotOwn(), had = !!own.ownPrompt; delete own.ownPrompt; box.value = promptText(); if (had) changed(true); old.show(true); toast('Prompt rewritten from the scene'); } }, 'Rewrite from scene'),
     h('p', { class: 'note' }, 'Written from the scene: framing, lens, camera move, who does what, and the light. Edit it freely; your edits are saved with this shot until you press Rewrite.')));
   const im = uploadImages(); listed = JSON.stringify(im);
   if (im.length) p.append(uploadSection([{ label: 'Video 1', name: 'This shot', src: camThumbs().s, clip: true }, ...im.map(x => ({ label: 'Image ' + x.n, name: x.name, src: assetURL(x.id) }))],
-    'The clip, the photos and the prompt in one zip. Making the clip takes as long as Export video.', () => exportVideo({ pack: true })));
+    'Export for AI includes these photos. Save these files gives you just the clip, photos and prompt in one zip.', () => exportVideo({ pack: true })));
 }
 /* ---- Check my shot: the shot's scan (aiScanShot, no AI) as a list for a person (src/shot-check.js has the words) ----
    shotCheck: the last check { owner (project, take and shot), key (what it looked at), list, every, step, samples, pics, open, all, fine } or null */
@@ -11690,6 +11699,12 @@ function checkKey() {
   return checkKeyMemo.key;
 }
 const nameOf = id => (getObj(id) || { name: 'Something' }).name;
+function scanForPanel(owner, folded) {
+  try {
+    const r = aiScanShot(Infinity), list = r.map(f => ({ key: f.key, t: f.peak, w: sayFinding({ ...f, whole: f.t1 - f.t > 0.9 * lastT() }, nameOf) })).filter(f => f.w);
+    shotCheck = { owner, key: checkKey(), list, every: r.every, step: r.step, samples: r.samples, pics: new Map(), open: null, all: false, fine: false, folded };
+  } catch (e) { console.error(e); shotCheck = null; toast('The check stopped because of an error. Try again.', 4000, 'bad'); }
+}
 function runShotCheck() {
   if (checkBusy || exporting || rec) return;
   setPlaying(false); checkBusy = true; checkFocus = null; propsDirty = true; requestRender();
@@ -11697,10 +11712,7 @@ function runShotCheck() {
   setTimeout(() => { /* "Checking…" is on screen first: a long, busy shot takes a second or so */
     checkBusy = false; propsDirty = true; requestRender();
     if (owner !== checkOwner() || exporting) return;
-    try {
-      const r = aiScanShot(Infinity), list = r.map(f => ({ key: f.key, t: f.peak, w: sayFinding({ ...f, whole: f.t1 - f.t > 0.9 * lastT() }, nameOf) })).filter(f => f.w);
-      shotCheck = { owner, key: checkKey(), list, every: r.every, step: r.step, samples: r.samples, pics: new Map(), open: null, all: false, fine: false }; checkFocus = '#props .ckgo, #props #xoCheck';
-    } catch (e) { console.error(e); shotCheck = null; toast('The check stopped because of an error. Try again.', 4000, 'bad'); }
+    scanForPanel(owner, false); checkFocus = '#props .ckgo';
   }, 40);
 }
 /* the picture at a finding's worst moment, small */
@@ -11714,15 +11726,25 @@ function checkPic(c, f) {
   }
   return url;
 }
-function checkSection() {
-  const c = shotCheck && shotCheck.owner === checkOwner() ? shotCheck : null, again = () => { propsDirty = true; requestRender(); };
-  if (checkBusy) return sec('Check my shot', h('button', { id: 'xoCheck', style: 'width:100%', disabled: '' }, 'Checking\u2026'));
-  const btn = h('button', { id: 'xoCheck', style: 'width:100%', onclick: runShotCheck }, c ? 'Check again' : 'Check for problems');
-  if (!c) return sec('Check my shot', btn, h('p', { class: 'note' }, 'Goes through the whole shot and lists what looks like a mistake: people or the camera going through things, heads cut off, jumps, feet that slide, moves that are too fast.'));
+function checkSection(auto = true) {
+  const owner = checkOwner(), c = shotCheck && shotCheck.owner === owner ? shotCheck : null, again = () => { propsDirty = true; requestRender(); };
+  const section = (...kids) => h('div', { id: 'xoScan', role: 'group', 'aria-label': 'Check my shot' }, ...kids);
+  /* First visit to this shot: let the panel paint, then replace only this row. Keep focus and any prompt edit. */
+  if (checkBusy || (!c && auto && !exporting && !rec)) {
+    const waiting = section(h('button', { id: 'xoCheck', class: 'quiet', disabled: '' }, 'Checking…'));
+    if (!checkBusy) setTimeout(() => {
+      if (!waiting.isConnected || owner !== checkOwner()) return;
+      if (!exporting && !rec) scanForPanel(owner, true);
+      waiting.replaceWith(checkSection(false));
+    }, 40);
+    return waiting;
+  }
+  const btn = h('button', { id: 'xoCheck', class: 'quiet', onclick: runShotCheck }, c ? 'Check again' : 'Check for problems');
+  if (!c) return section(btn);
   const fine = shotOwn().fine || [], live0 = c.list.filter(f => !isFine(fine, f.key, f.t)), hid = c.list.filter(f => isFine(fine, f.key, f.t)), rows = c.all ? live0 : live0.slice(0, CHECK_FIRST), isOld = () => c.key !== checkKey();
   const old = h('p', { id: 'xoCheckOld', class: 'ckold', role: 'status', hidden: '' }, 'The shot has changed. Check again.');
   const showOld = () => { const v = !isOld(); if (old.hidden !== v) old.hidden = v; }; showOld(); live.push(showOld); /* (the rows after a showing line are dimmed by CSS) */
-  const mark = (f, on) => { const x = shotOwn(), l = (x.fine || []).filter(y => !(y.k === f.key && isFine([y], f.key, f.t))); if (on) l.push({ k: f.key, t: r4(f.t) }); if (l.length) x.fine = l.slice(-FINE_MAX); else delete x.fine; if (!l.length) c.fine = false; c.open = null; checkFocus = '#props .ckgo, #props #xoCheck'; changed(true, true); };
+  const mark = (f, on) => { const x = shotOwn(), l = (x.fine || []).filter(y => !(y.k === f.key && isFine([y], f.key, f.t))); if (on) l.push({ k: f.key, t: r4(f.t) }); if (l.length) x.fine = l.slice(-FINE_MAX); else delete x.fine; if (!l.length) c.fine = false; c.open = null; checkFocus = '#props .ckgo'; changed(true, true); };
   const row = (f, ok) => {
     const on = c.open === f, url = checkPic(c, f), who = f.w.cam ? null : f.w.ids.find(id => getObj(id));
     return h('li', { class: 'ckrow' + (on ? ' on' : '') },
@@ -11732,12 +11754,16 @@ function checkSection() {
       on ? h('div', { class: 'ckfix' }, h('span', null, f.w.fix), h('button', { onclick: () => { if (who) { setView('editor'); select(who); } else select('camera'); } }, who ? 'Go to ' + nameOf(who) : 'Go to the camera')) : null);
   };
   const how = c.every ? '' : ` It looked at ${c.samples} moments, ${c.step.toFixed(2)} s apart, so something very short can slip by.`;
-  return sec('Check my shot', old,
-    rows.length ? h('ul', { class: 'cklist' }, rows.map(f => row(f, false))) : h('p', { id: 'xoCheckNone', class: 'note keep', style: 'margin:0 0 8px' }, (hid.length ? 'No other problems found.' : 'No problems found.') + ' It looked for people, vehicles and the camera going through things, heads cut off, jumps, sliding feet and moves that are too fast.' + how),
-    live0.length > CHECK_FIRST ? h('button', { id: 'xoCheckMore', class: 'cklink', onclick: () => { c.all = !c.all; again(); } }, c.all ? 'Show fewer' : `Show ${live0.length - CHECK_FIRST} more`) : null,
+  const details = 'It looked for people, vehicles and the camera going through things, heads cut off, jumps, sliding feet and moves that are too fast.' + how;
+  const result = live0.length ? h('button', { class: 'quiet grow', 'aria-expanded': String(!c.folded), onclick: () => { c.folded = !c.folded; checkFocus = c.folded ? '#xoScan .grow' : '#props .ckgo'; again(); } },
+    (c.folded ? '▸ ' : '▾ ') + live0.length + (live0.length === 1 ? ' thing to check' : ' things to check'))
+    : h('span', { id: 'xoCheckNone', class: 'grow', title: details }, hid.length ? 'No other problems found' : 'No problems found');
+  return section(old, h('div', { class: 'row' }, result, btn),
+    !c.folded && rows.length ? h('ul', { class: 'cklist' }, rows.map(f => row(f, false))) : null,
+    !c.folded && live0.length > CHECK_FIRST ? h('button', { id: 'xoCheckMore', class: 'cklink', onclick: () => { c.all = !c.all; again(); } }, c.all ? 'Show fewer' : `Show ${live0.length - CHECK_FIRST} more`) : null,
     hid.length ? h('button', { id: 'xoCheckFine', class: 'cklink', 'aria-expanded': String(!!c.fine), onclick: () => { c.fine = !c.fine; again(); } }, c.fine ? 'Hide what you marked as fine' : `Show ${hid.length} you marked as fine`) : null,
     c.fine && hid.length ? h('ul', { class: 'cklist ckdone' }, hid.map(f => row(f, true))) : null,
-    btn, rows.length && how ? h('p', { class: 'note' }, how.trim()) : null);
+    !c.folded && rows.length && how ? h('p', { class: 'note keep' }, how.trim()) : null);
 }
 /* Upload with this prompt: what goes to the AI model beside the prompt, numbered as the prompt names it */
 const uploadSection = (rows, tip, save) => sec('Upload with this prompt',
@@ -11868,72 +11894,135 @@ async function visitShots(fn) {
     setTime(at); applyAll(T); requestRender(); syncTopUI(); autosave(); /* (one that came due meanwhile was not written) */
   }
 }
-/* the first, middle and last frame as PNG plus the prompt, in one zip */
-async function exportFramePack() {
+/* These saves run under the same lock through the file chooser. Show in folder becomes usable once it lifts. */
+async function savePart(build, again, files = {}) {
+  if (practicing) return endPracticeFirst(again);
   if (!exportFree()) return false;
-  const r = await whileLocked(buildFramePack, { again: exportFramePack });
+  const r = await whileLocked(async () => {
+    try {
+      const part = await build(); if (!part) return null;
+      return { name: part.name, note: part.note, warn: part.warn, ...await saveFile(part.name, part.blob, true) };
+    } catch (e) { console.error(e); toast(isStill() ? PIC_FAIL : 'Could not make that frame. Try a smaller export size.', 4000, 'bad'); return null; }
+    finally { if (files && !isStill()) { applyAll(T); requestRender(); } }
+  }, files && { ...files, again });
   if (!r) return false;
-  await saveFile(r.name, r.blob);
-  return true;
+  if (r.ok) {
+    const saved = savedWords(r, r.name) + (r.note != null && r.sent ? '.' : '');
+    toast([saved, r.note].filter(Boolean).join(' '), null, r.warn ? 'bad' : 'ok', showFolderAct(r));
+  }
+  else if (!r.canceled) toast(r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again.", 4000, 'bad');
+  return r.ok;
 }
+/* A sheet or clipboard preview is already drawn. Only its save needs the lock. */
+const savePreview = (name, blob) => savePart(() => ({ name, blob }), () => savePreview(name, blob), null);
+/* A frame pack and Export for AI draw the same clean endpoints (including the exact lens). */
+async function packFrames(base, middle) {
+  const { w, h: hh } = exportSize(), last = lastT(), files = [], r = getExportRenderer(w, hh);
+  for (const [label, t] of [['1-start', 0], ['2-middle', snapT(last / 2)], ['3-end', last]]) {
+    if (!middle && label === '2-middle') continue;
+    renderExportFrame(r, t, w, hh, { lens: 'still' });
+    if (exLost(r)) throw new Error('graphics reset');
+    const blob = await exWait(canvasBlob(r.domElement)); if (exCancel) return null;
+    if (!blob || !blob.size) throw new Error('no frame');
+    const bytes = await exWait(blob.arrayBuffer()); if (exCancel) return null;
+    if (exLost(r)) throw new Error('graphics reset');
+    files.push({ name: base + ' - ' + label + '.png', data: new Uint8Array(bytes) });
+  }
+  return files;
+}
+function exportFramePack() { return savePart(buildFramePack, exportFramePack); }
 async function buildFramePack() {
   setPlaying(false); toast('Rendering the frame pack…', 8000);
-  const { w, h: hh } = exportSize(), last = lastT(), base = outName(), files = [];
-  try {
-    const r = getExportRenderer(w, hh);
-    for (const [label, t] of [['1-start', 0], ['2-middle', snapT(last / 2)], ['3-end', last]]) {
-      renderExportFrame(r, t, w, hh, { lens: 'still' });
-      if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
-      const blob = await canvasBlob(r.domElement);
-      if (!blob) throw new Error('no frame');
-      files.push({ name: `${base} - ${label}.png`, data: new Uint8Array(await blob.arrayBuffer()) });
-    }
-    files.push(...lookFiles(uploadImages()));
-  } catch (e) { console.error(e); applyAll(T); requestRender(); toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
-  applyAll(T); requestRender();
+  const base = outName(), files = await packFrames(base, true); if (!files) return null;
+  files.push(...lookFiles(uploadImages()));
   files.push({ name: base + ' - prompt.txt', data: new TextEncoder().encode(currentPrompt().replace(VIDEO_LINE + ' ', '') + '\n') }); /* (no clip in this zip) */
   const blob = await zipOr(files); return blob && { name: base + ' - frames.zip', blob };
 }
 /* one PNG with the first and last frame of every shot, its name, length, size and move */
 let sheetBlob = null;
+/* Measure in the font that will draw it. Prefer a word break, but never split an emoji or a letter from its marks. */
+function sheetLines(g, text, width) {
+  const s = text.replace(/\s+/g, ' ').trim(), fits = t => g.measureText(t).width <= width;
+  if (fits(s)) return [s];
+  const segments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null;
+  const pieces = t => segments ? segments.segment(t) : t;
+  let line = '', space = 0;
+  for (const part of pieces(s)) {
+    const ch = part.segment || part;
+    if (ch === ' ') space = line.length;
+    if (!fits(line + ch)) break;
+    line += ch;
+  }
+  /* A number by itself ("3. ") isn't a word to wrap after. */
+  if (space && !/^\d+\.$/.test(line.slice(0, space))) line = line.slice(0, space);
+  const rest = s.slice(line.length).trimStart();
+  if (fits(rest)) return [line, rest];
+  let last = '';
+  for (const part of pieces(rest)) {
+    const ch = part.segment || part;
+    if (!fits(last + ch + '…')) break;
+    last += ch;
+  }
+  return [line, last.trimEnd() + '…'];
+}
+/* Keep the old sheet dimensions for a short heading. Only a second line needs more room. */
+function sheetPage(W, body, title) {
+  const c = document.createElement('canvas'), g = c.getContext('2d'), font = '600 18px Segoe UI, Arial, sans-serif';
+  g.font = font;
+  const lines = sheetLines(g, title, W - 32), top = 34 + (lines.length - 1) * 24;
+  c.width = W; c.height = top + body;
+  g.fillStyle = '#141518'; g.fillRect(0, 0, W, c.height); g.fillStyle = '#ffb870'; g.font = font;
+  lines.forEach((t, i) => g.fillText(t, 16, 24 + 24 * i));
+  return { c, g, top };
+}
 async function makeContactSheet() {
+  if (practicing) return endPracticeFirst(makeContactSheet);
   if (!exportFree()) return;
-  const shots = ensureShots().slice(); syncShot();
-  const url = await whileLocked(() => buildContactSheet(shots), { shots, again: makeContactSheet });
-  if (url) { $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'The first and last frame of every shot.'; $('#sheetImg').src = url; openModal('mSheet'); }
+  const shots = state.shots;
+  if (shots && shots.length > 1) syncShot(); /* visitShots restores from this list */
+  try {
+    const url = await whileLocked(() => buildContactSheet(shots), { shots, again: makeContactSheet });
+    if (url) { $('#toast').classList.remove('show'); $('#sheetNote').textContent = 'The first and last frame of every shot.'; $('#sheetImg').src = url; openModal('mSheet'); }
+  } catch (e) { console.error(e); toast('Could not make the contact sheet. Try a smaller export size.', 4000, 'bad'); }
 }
 async function buildContactSheet(list) {
   setPlaying(false);
-  const ar = arOf(state.settings.aspect), cw = 360, ch = Math.round(cw / ar), pad = 16, top = 34, cap = 28, rows = [];
+  const ar = arOf(state.settings.aspect), cw = 360, ch = Math.round(cw / ar), pad = 16, cap = 28, rows = [];
   toast('Building the contact sheet…', 8000);
   await new Promise(r => setTimeout(r, 30));
   try {
     const r = getExportRenderer(cw, ch);
-    const grab = t => { renderExportFrame(r, t, cw, ch); return r.domElement.toDataURL('image/png'); };
-    await visitShots(async () => { for (const s of list) {
-      loadShot(s); await filesReady({}); applyAll(0);
+    const grab = t => { renderExportFrame(r, t, cw, ch); if (exLost(r)) throw new Error('graphics reset'); return r.domElement.toDataURL('image/png'); };
+    const add = name => {
+      applyAll(0);
       const size = describeShot().split(' · ').slice(0, 2).join(' · '), move = detectMove().title;
-      rows.push({ name: s.name, dur: s.duration, move, size, a: grab(0), b: grab(lastT()) });
+      rows.push({ name, dur: state.settings.duration, move, size, a: grab(0), b: grab(lastT()) });
+    };
+    if (!list || list.length < 2) add(picShotName(null)); /* a first sheet must not create a shots list or move an edited prompt */
+    else await visitShots(async () => { for (const s of list) {
+      loadShot(s); await filesReady({}); add(s.name);
       await new Promise(res => setTimeout(res, 0));
     } });
-  } catch (e) { console.error(e); toast('Could not make the contact sheet. Try a smaller export size.', 4000, 'bad'); rows.length = 0; }
-  if (!rows.length) return null;
-  const W = pad * 3 + cw * 2 + 260, H = top + pad + rows.length * (ch + cap + pad), c = document.createElement('canvas'); c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  g.fillStyle = '#141518'; g.fillRect(0, 0, W, H); g.fillStyle = '#ffb870'; g.font = '600 18px Segoe UI, Arial, sans-serif';
-  g.fillText(((state.meta && state.meta.name) || 'Scene') + (state.takes && state.takes.length > 1 ? ' · ' + activeTakeName() : '') + ' · contact sheet', pad, 24);
+  } finally { applyAll(T); requestRender(); }
+  const W = pad * 3 + cw * 2 + 260, { c, g, top } = sheetPage(W, pad + rows.length * (ch + cap + pad),
+    ((state.meta && state.meta.name) || 'Scene') + (state.takes && state.takes.length > 1 ? ' · ' + activeTakeName() : '') + ' · contact sheet');
   const load = src => new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
   let y = top + pad;
   for (const [n, s] of rows.entries()) {
     const A = await load(s.a), B = await load(s.b);
-    if (A) g.drawImage(A, pad, y, cw, ch); if (B) g.drawImage(B, pad * 2 + cw, y, cw, ch);
+    if (!A || !B) throw new Error('missing frame');
+    g.drawImage(A, pad, y, cw, ch); g.drawImage(B, pad * 2 + cw, y, cw, ch);
     g.fillStyle = '#8f959e'; g.font = '12px Segoe UI, Arial, sans-serif'; g.fillText('START', pad, y + ch + 17); g.fillText('END', pad * 2 + cw, y + ch + 17);
     const x = pad * 3 + cw * 2;
-    g.fillStyle = '#e7e9ec'; g.font = '600 16px Segoe UI, Arial, sans-serif'; g.fillText((n + 1) + '. ' + s.name, x, y + 20);
-    g.fillStyle = '#c9cdd3'; g.font = '13px Segoe UI, Arial, sans-serif'; g.fillText(s.dur.toFixed(1) + ' s', x, y + 44); g.fillText(s.size, x, y + 64); g.fillText(s.move, x, y + 84);
+    g.fillStyle = '#e7e9ec'; g.font = '600 16px Segoe UI, Arial, sans-serif';
+    const lines = sheetLines(g, (n + 1) + '. ' + s.name, W - x - pad);
+    lines.forEach((t, i) => g.fillText(t, x, y + 20 + 21 * i));
+    const dy = y + 21 * (lines.length - 1);
+    g.fillStyle = '#c9cdd3'; g.font = '13px Segoe UI, Arial, sans-serif'; g.fillText(s.dur.toFixed(1) + ' s', x, dy + 44); g.fillText(s.size, x, dy + 64); g.fillText(s.move, x, dy + 84);
     y += ch + cap + pad;
   }
   sheetBlob = await canvasBlob(c);
+  if (!sheetBlob) throw new Error('no sheet');
   return c.toDataURL('image/png');
 }
 /* a video for every shot in turn, in one go, under one lock from the first wait to the person's own shot being back */
@@ -12785,25 +12874,25 @@ function picFileName(id) {
   if (!f) {
     /* the live set in Still mode follows the tiles' rule: the picture it is in, else the number the next picture would get (one that
        moves keeps its moment); Video mode's current frame keeps the moment */
-    if (!isStill()) return nameFrom([sceneWord(), picShotName(null), momentWord(T)]) + '.png';
+    if (!isStill()) return nameFrom([sceneWord(), picShotName(null)], momentWord(T)) + '.png';
     const k = liveInPicture(); if (k >= 0) return picFileName(pics()[k].id);
     const m = momentWord(T), num = 'Picture ' + (pics().length + 1), shot = picShotName(null);
-    if (!movesInTime()) return nameFrom([sceneWord(), shot, num]) + '.png';
+    if (!movesInTime()) return nameFrom([sceneWord(), shot], num) + '.png';
     const shared = pics().some(g => momentWord(g.t) === m && picShotName(picState(g)) === shot);
-    return nameFrom([sceneWord(), shot, m, shared ? num : '']) + '.png';
+    return nameFrom([sceneWord(), shot], m, shared ? num : '') + '.png';
   }
   const ns = picState(f), shot = picShotName(ns), num = 'Picture ' + (picIndex(id) + 1), m = momentWord(f.t);
-  if (!(ns && stateMoves(ns))) return nameFrom([sceneWord(), shot, num]) + '.png'; /* a set that never moves: the number on the tile */
+  if (!(ns && stateMoves(ns))) return nameFrom([sceneWord(), shot], num) + '.png'; /* a set that never moves: the number on the tile */
   /* the number too when another picture would get the same name (same moment, a shot of the same name) */
   const shared = pics().some(g => g !== f && momentWord(g.t) === m && picShotName(picState(g)) === shot);
-  return nameFrom([sceneWord(), shot, m, shared ? num : '']) + '.png';
+  return nameFrom([sceneWord(), shot], m, shared ? num : '') + '.png';
 }
 /* does this saved state change over time (keys or actions)? the same test as movesInTime(), on a picture's own state */
 const stateMoves = s => !!weatherOf(s.settings || {}) || !!((s.camera && Array.isArray(s.camera.keys) && s.camera.keys.length) || (s.objects || []).some(o => (Array.isArray(o.keys) && o.keys.length) || actList(o)));
 /* "Is the live set in a picture?" is asked of the strip as it is, never while looking at a picture */
 const exNoteDue = () => pics().length > 0 && looking === null && liveInPicture() < 0;
 let exStillKey = null;
-const stillExportKey = () => isStill() && selected === 'export' ? (exNoteDue() ? 'n' : '-') + (pics().length > 1 ? 'a' : '-') + (looking || '') : null;
+const stillExportKey = () => isStill() && selected === 'export' ? (exNoteDue() ? 'n' : '-') + Math.min(2, pics().length) + (looking || '') : null;
 
 /* the written prompt of a picture (its id) or of the live set (null); null when that picture can't be drawn right now (its files are still loading) */
 const stillPromptCache = new Map(), stillPicImages = new Map(), stillPrepped = new Set();
@@ -12842,7 +12931,7 @@ function propsExportStill(p) {
     many ? h('button', { id: 'xsAll', class: 'primary wide', onclick: saveAllPictures, title: 'Every picture as a PNG, plus the prompts, in one zip' }, 'Save all pictures (zip)') : null,
     h('button', { id: 'xsSave', class: many ? '' : 'primary', onclick: () => savePicture(picOnScreen()) }, 'Save picture'),
     h('button', { id: 'xsCopy', onclick: copyPicture }, 'Copy picture'),
-    many ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
+    pics().length ? h('button', { id: 'xsSheet', class: 'wide', onclick: makeStillSheet, title: 'Every picture and its number on one page' }, 'Contact sheet') : null)));
   const box = h('textarea', { class: 'promptbox', maxlength: PROMPT_MAX, spellcheck: 'false', 'aria-label': 'Prompt for the AI model' });
   box.value = stillBoxText();
   box.addEventListener('input', () => { stillEdit = { text: box.value, images: stillEdit ? stillEdit.images : stillPrompt(id) == null ? [] : stillImages }; });
@@ -12865,19 +12954,13 @@ function liveThumb() {
 }
 /* the picture, the photos its prompt names and the prompt, in one zip */
 async function saveStillPack(id) {
-  if (practicing) return endPracticeFirst(() => saveStillPack(id));
-  if (!exportFree()) return false;
   const base = picFileName(id).replace(/\.png$/, ''), pic = id == null ? null : pics()[picIndex(id)];
-  const zip = await whileLocked(async () => { /* (nothing can change the scene or the project meanwhile) */
-    try {
-      const f = id == null ? null : pics()[picIndex(id)], images = stillUpload(id), prompt = stillBoxText(), blob = f ? ((await picRender(f)) || {}).blob : await renderFrameBlob(T);
-      return blob ? (await zipOr([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }])) || undefined : null;
-    } catch (e) { console.error(e); return null; }
-  }, { ...(pic ? { pics: [pic] } : {}), again: () => saveStillPack(id) });
-  if (zip === undefined) return false;
-  if (!zip) { toast(PIC_FAIL, 4000, 'bad'); return false; }
-  await saveFile(base + ' - for the AI model.zip', zip);
-  return true;
+  return savePart(async () => {
+    const images = stillUpload(id), prompt = stillBoxText(), blob = pic ? ((await picRender(pic)) || {}).blob : await renderFrameBlob(T);
+    if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return null; }
+    const zip = await zipOr([{ name: 'Image 1 - ' + base + '.png', data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(images), { name: 'Prompt.txt', data: new TextEncoder().encode(prompt + '\n') }]);
+    return zip && { name: base + ' - for the AI model.zip', blob: zip };
+  }, () => saveStillPack(id), pic ? { pics: [pic] } : {});
 }
 /* a picture drawn at the current export size and style, in its own shape: { blob, w, h }, or null when its files or copy can't be used or drawing failed */
 async function picRender(f) {
@@ -12889,19 +12972,14 @@ async function picRender(f) {
 }
 /* Save picture: the live set (id null) or that picture, as a PNG */
 async function savePicture(id = null) {
-  if (practicing) return endPracticeFirst(() => savePicture(id));
-  if (!exportFree()) return false;
-  let blob = null; const again = () => savePicture(id);
-  if (id == null) { if (!(await filesFirst(again))) return false; try { blob = await renderFrameBlob(T); } catch (e) { console.error(e); } }
-  else {
-    const f = pics()[picIndex(id)]; if (!f) return false;
-    if (!picReadable(f)) { toast(PIC_UNREAD, null, 'bad'); return false; }
-    if (!(await filesFirst(again, { pics: [f] }))) return false;
-    const r = await picRender(f); blob = r && r.blob;
-  }
-  if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return false; }
-  await saveFile(picFileName(id), blob);
-  return true;
+  const f = id == null ? null : pics()[picIndex(id)];
+  if (id != null && !f) return false;
+  if (f && !picReadable(f)) { toast(PIC_UNREAD, null, 'bad'); return false; }
+  return savePart(async () => {
+    const blob = f ? ((await picRender(f)) || {}).blob : await renderFrameBlob(T);
+    if (!blob) { toast(PIC_FAIL, 4000, 'bad'); return null; }
+    return { name: picFileName(id), blob };
+  }, () => savePicture(id), f ? { pics: [f] } : {});
 }
 /* Copy picture: the picture on screen (Ctrl+C and the Copy button of the picture) */
 function copyPicture() {
@@ -12916,15 +12994,13 @@ function copyPicture() {
 }
 /* Save all pictures (zip): the strip in order as picture-01.png, picture-02.png… plus prompts.txt (the written prompts, never an edit) */
 async function saveAllPictures() {
-  if (!exportFree()) return false;
   if (!pics().length) return false;
   const liveOut = liveInPicture() < 0; /* asked at the press: the newest setup is not in the zip */
-  const r = await whileLocked(buildPictureZip, { pics: pics(), again: saveAllPictures });
-  if (!r) return false;
-  const res = await saveFile(nameFrom([sceneWord(), 'pictures']) + '.zip', r.blob, true);
-  if (res.ok) toast([savedWords(res, res.name || nameFrom([sceneWord(), 'pictures']) + '.zip') + (res.sent ? '.' : ''), r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' '), null, r.skipped.length ? 'bad' : 'ok', showFolderAct(res));
-  else if (!res.canceled) toast("Couldn't save the file. Try again.", 4000, 'bad');
-  return true;
+  return savePart(async () => {
+    const r = await buildPictureZip(); if (!r) return null;
+    const note = [r.skipped.length ? skippedWords(r.skipped, 'zip') : '', liveOut ? 'The set on stage is not in a picture yet, so it is not in the zip.' : ''].filter(Boolean).join(' ');
+    return { name: nameFrom([sceneWord()], 'pictures') + '.zip', blob: r.blob, note, warn: !!r.skipped.length };
+  }, saveAllPictures, { pics: pics() });
 }
 const skippedWords = (s, where) => s.length === 1 ? `Picture ${s[0]} could not be made, so it is not in the ${where}.` : `Pictures ${s.slice(0, -1).join(', ')} and ${s[s.length - 1]} could not be made, so they are not in the ${where}.`;
 async function buildPictureZip() {
@@ -12935,11 +13011,12 @@ async function buildPictureZip() {
     let data = null;
     try { r = await picRender(f); prompt = r ? stillPrompt(f.id) : null; if (r && prompt != null) data = new Uint8Array(await r.blob.arrayBuffer()); } catch (e) { console.error(e); }
     if (!data) { skipped.push(i + 1); continue; } /* named in the red message at the end */
-    files.push({ name: 'picture-' + picNo(i) + '.png', data });
+    const name = ['picture-' + picNo(i), styleWord()].filter(Boolean).join(' - ') + '.png';
+    files.push({ name, data });
     if (!zipFits(files)) return zipOr(files); /* now, not once every picture is in memory */
     /* the photos its prompt names: once each in the zip, and which number each is in this picture's prompt */
     const im = stillImages, names = im.map(x => { let e = photos.get(x.id); if (!e) { let nm = fileSafe(x.name).slice(0, 60).trim() || 'photo'; for (let k = 2, nm0 = nm; [...photos.values()].some(y => y.toLowerCase() === (nm + '.jpg').toLowerCase()); k++) nm = nm0 + ' ' + k; /* (Windows: Man.jpg and man.jpg are one file) */ e = nm + '.jpg'; photos.set(x.id, e); files.push({ name: e, data: lookFiles([x])[0].data }); } return `Image ${x.n}: ${e}`; });
-    texts.push(`Picture ${i + 1}\n${prompt}\n` + (names.length ? `Upload: Image 1: picture-${picNo(i)}.png, ${names.join(', ')}\n` : ''));
+    texts.push(`Picture ${i + 1}\n${prompt}\n` + (names.length ? `Upload: Image 1: ${name}, ${names.join(', ')}\n` : ''));
   }
   if (!files.length) { toast(list.length > 1 ? 'None of the pictures could be made. Try a smaller export size.' : PIC_FAIL, null, 'bad'); return null; }
   files.push({ name: 'prompts.txt', data: new TextEncoder().encode(texts.join('\n')) });
@@ -12955,13 +13032,11 @@ async function makeStillSheet() {
   if (r.skipped.length) toast(skippedWords(r.skipped, 'sheet'), null, 'bad');
 }
 async function buildStillSheet() {
-  const list = pics().slice(), cw = 360, ch = 203, pad = 16, top = 34, cap = 28, cols = Math.min(list.length, 3), rows = Math.ceil(list.length / cols), skipped = [];
+  const list = pics().slice(), cw = 360, ch = 203, pad = 16, cap = 28, cols = Math.min(list.length, 3), rows = Math.ceil(list.length / cols), skipped = [];
   toast('Building the contact sheet…', 8000);
   await new Promise(r => setTimeout(r, 30));
-  const W = pad * (cols + 1) + cols * cw, H = top + pad + rows * (ch + cap + pad), c = document.createElement('canvas'); c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  g.fillStyle = '#141518'; g.fillRect(0, 0, W, H); g.fillStyle = '#ffb870'; g.font = '600 18px Segoe UI, Arial, sans-serif';
-  g.fillText(((state.meta && state.meta.name) || 'Scene') + ' · contact sheet', pad, 24); /* no take name: takes are hidden in Still mode and the pictures may come from several */
+  const { c, g, top } = sheetPage(pad * (cols + 1) + cols * cw, pad + rows * (ch + cap + pad),
+    ((state.meta && state.meta.name) || 'Scene') + ' · contact sheet'); /* no take name: pictures can come from several */
   for (const [i, f] of list.entries()) {
     const x = pad + (i % cols) * (cw + pad), y = top + pad + Math.floor(i / cols) * (ch + cap + pad);
     let info = null;
@@ -13127,26 +13202,18 @@ function canvasBlob(c, type = 'image/png') { return new Promise(res => c.toBlob(
 /* file names (UX 1.13): "Park meeting - Shot 1" (+ " - Take 2" when there is more than one take), then what the file holds ("2.74s",
    "frames"). Settings' prefix and date only when the person set them ("shotref", the old default prefix, counts as none). */
 const fileSafe = s => String(s == null ? '' : s).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').replace(/\s+/g, ' ').trim();
-const nameFrom = parts => [...parts.map(x => fileSafe(x).slice(0, 60).trim()), pref('dateStamp') ? stamp() : ''].filter(Boolean).join(' - ');
+const styleWord = () => STYLES.find(([k]) => k !== 'shaded' && k === state.settings.style)?.[1] || '';
+const nameFrom = (parts, ...labels) => [...parts, styleWord(), ...labels, pref('dateStamp') ? stamp() : '']
+  .map(x => fileSafe(x).slice(0, 60).replace(/[\ud800-\udbff]$/, '').trim()).filter(Boolean).join(' - ');
 const sceneWord = () => sceneName() || 'Untitled scene';
-const outName = (...parts) => nameFrom([sceneWord(), (activeShot() || {}).name || 'Shot 1', hasTakes() && state.takes.length > 1 ? activeTakeName() : null, ...parts]);
+const outName = (...parts) => nameFrom([sceneWord(), (activeShot() || {}).name || 'Shot 1', hasTakes() && state.takes.length > 1 ? activeTakeName() : null], ...parts);
 const momentWord = t => (Math.round(Math.max(0, t) * 100) / 100).toFixed(2) + 's'; /* "2.74s" in a picture's file name */
 const stamp = () => { const d = new Date(); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
-async function exportPNG(t, label) {
-  if (practicing) return endPracticeFirst(() => exportPNG(t, label));
-  if (!exportFree() || !(await filesFirst(() => exportPNG(t, label)))) return false;
-  const { w, h: hh } = exportSize();
-  let blob = null;
-  try {
-    const r = getExportRenderer(w, hh);
-    renderExportFrame(r, t, w, hh, { lens: 'still' });
-    if (exLost(r)) throw new Error('graphics reset'); /* would be a black frame */
-    blob = await canvasBlob(r.domElement);
-  } catch (e) { console.error(e); }
-  applyAll(T);
-  if (!blob) { toast('Could not make that frame. Try a smaller export size.', 4000, 'bad'); return false; }
-  await saveFile(outName(label || momentWord(t)) + '.png', blob);
-  return true;
+function exportPNG(t, label) {
+  return savePart(async () => {
+    const blob = await renderFrameBlob(t); if (!blob) throw new Error('no frame');
+    return { name: outName(label || momentWord(t)) + '.png', blob };
+  }, () => exportPNG(t, label));
 }
 /* ---- copy the current camera frame to the clipboard ---- */
 function renderFrameBlob(t) {
@@ -13250,18 +13317,20 @@ function exEnd(outcome, msg) {
     return;
   }
   showExDone();
+  if (exSaved.some(f => f.webm)) $('#exWhere').append(' MP4 was unavailable, so the video is in WebM format.');
 }
-const EX_FAILED = 'The export stopped because of an error. Try again, or try a smaller size.', EX_NO_MP4 = "Your PC couldn't make an MP4 at this size. Try 1280 px, or use Frame pack (zip).";
+const EX_FAILED = 'The export stopped because of an error. Try again, or try a smaller size.', EX_NO_MP4 = "Your PC couldn't make an MP4 at this size. Try 1280 px, or save a frame pack.";
 async function exportVideo(opts = {}) {
   if (practicing) return endPracticeFirst(() => exportVideo(opts));
   if (exporting || !exportFree()) return false;
-  return videoLock(() => makeVideo(opts), { again: () => exportVideo(opts) });
+  return videoLock(() => makeVideo(opts), { again: () => exportVideo(opts) }, opts.pack);
 }
 /* a video export from its first wait to its end, under one lock: the files it shows (as whileLocked takes them), then work(), which makes the
    video or every shot's and resolves how it ended: { outcome: 'done' | 'savecancel' | 'cancel' | 'fail', msg } */
-async function videoLock(work, files) {
+async function videoLock(work, files, pack = false) {
   if ($('#mExport').classList.contains('hidden')) openModal('mExport'); /* the small window only: progress, then Video saved */
-  exSaved = []; exBody('run'); exSay('Exporting video');
+  putText($('#exRunT'), pack ? 'Making the zip…' : EX_TITLE); putText($('#exFailT'), pack ? 'Zip not saved' : 'Video not saved');
+  exSaved = []; exBody('run'); exSay(pack ? 'Making the zip' : 'Exporting video');
   exporting = true; exCancel = false;
   const saveT = T; let bad = null, end = { outcome: 'fail', msg: EX_FAILED };
   try {
@@ -13302,14 +13371,23 @@ async function exWait(p, moved) {
 async function makeVideo(opts) {
   const pre = opts.label ? opts.label + ' · ' : '', cancelled = { outcome: 'cancel' };
   const exProgress = (f, t) => exProgressRaw(f, t ? pre + t : t);
-  /* what is saved: the clip, or (opts.pack) a zip with the clip, the photos the prompt names and the prompt */
-  const packed = async (base, ext, blob) => !opts.pack ? { name: base + ext, file: blob } : { name: base + ' - for the AI model.zip', file: await zipStore([
-    { name: 'Video 1 - ' + base + ext, data: new Uint8Array(await blob.arrayBuffer()) }, ...lookFiles(uploadImages()), { name: 'Prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') }], () => exCancel) };
   /* handed over: saved, the Save dialog cancelled, or the file could not be written. The last moment Cancel counts */
   const handOver = async (ext, blob) => {
-    const { name, file } = await packed(outName(), ext, blob); if (opts.pack) await breathe(); /* (a click made while the last of it was put together) */ if (exCancel) return cancelled;
+    const base = outName();
+    let name = base + ext, file = blob;
+    if (opts.pack) {
+      if (opts.frames) exProgress(1, 'Making the first and last frames…');
+      const ends = opts.frames ? await packFrames(base, false) : []; if (exCancel) return cancelled;
+      exProgress(1, 'Putting the files in one zip…');
+      const bytes = await exWait(blob.arrayBuffer()); if (exCancel) return cancelled;
+      file = await zipStore([{ name: 'Video 1 - ' + name, data: new Uint8Array(bytes) }, ...lookFiles(uploadImages()), ...ends,
+        { name: 'Prompt.txt', data: new TextEncoder().encode(currentPrompt() + '\n') }], () => exCancel);
+      name = base + (opts.frames ? ' - for AI.zip' : ' - for the AI model.zip');
+      await breathe(); /* a Cancel click while the last of it was put together */
+    }
+    if (exCancel) return cancelled;
     const r = await saveFile(name, file, true);
-    if (r.ok) { exSaved.push({ name: r.name || name, size: file.size, folder: r.folder || '', path: r.path || '' }); videoRuns++; return { outcome: 'done' }; }
+    if (r.ok) { exSaved.push({ name: r.name || name, size: file.size, folder: r.folder || '', path: r.path || '', webm: ext === '.webm' }); videoRuns++; return { outcome: 'done' }; }
     return r.canceled ? { outcome: 'savecancel' } : { outcome: 'fail', msg: r.blocked ? SAVE_BLOCKED : "Couldn't save the file. Try again." };
   };
   let enc = null, vf = null, blur = null, wrec = null, wtrack = null; /* closed in finally if the loop fails (C8); blur: motion blur's buffers, MP4 only; wrec, wtrack: the WebM recorder */
@@ -13352,7 +13430,7 @@ async function makeVideo(opts) {
     }
     // fallback: WebM in real time
     const c = r.domElement;
-    if (!c.captureStream || typeof MediaRecorder === 'undefined') { const e = new Error('This browser cannot record video. Please use Chrome or Edge.'); e.plain = true; throw e; }
+    if (!c.captureStream || typeof MediaRecorder === 'undefined') { const e = new Error('This browser cannot record video. Save a frame pack instead, or try Chrome or Edge.'); e.plain = true; throw e; }
     const stream = c.captureStream(0), track = wtrack = stream.getVideoTracks()[0];
     const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
     const rec = wrec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: { standard: 12e6, high: 16e6, max: 24e6 }[pref('videoQuality')] }); const parts = [];
@@ -13367,7 +13445,7 @@ async function makeVideo(opts) {
       if (exCancel) break;
       lostCheck(r); recCheck();
       renderExportFrame(r, i / fps, w, hh); lostCheck(r); track.requestFrame && track.requestFrame();
-      exProgress((i + 1) / N, `Recording frame ${i + 1} of ${N} (real time)…`);
+      exProgress((i + 1) / N, `Recording frame ${i + 1} of ${N} (WebM, real time)…`);
       const due = t0 + (i + 1) * 1000 / fps; await new Promise(res => setTimeout(res, Math.max(0, due - performance.now())));
     }
     if (exCancel) return cancelled;
@@ -13584,7 +13662,8 @@ function guideStops(ready) {
   const onStep = k => currentStep() === k;
   let gridShown = false;
   const moveGrid = () => { const g = $('#right .movegrid'); if (g && !gridShown) { gridShown = true; g.scrollIntoView({ block: 'nearest' }); } return g; };
-  const out = { id: 'g-export', text: G['g-export'], target: () => onStep('export') ? $('#xoVideo') : $('#bExport'), snap: () => videoRuns, waitFor: n => videoRuns > n };
+  const aiButton = revealing(() => $('#xoAI'));
+  const out = { id: 'g-export', text: G['g-export'], target: () => onStep('export') ? aiButton() : $('#bExport'), snap: () => videoRuns, waitFor: n => videoRuns > n };
   /* a template is a finished shot: watch it, see where to change it, export it. Nothing here asks for a change */
   if (ready) return [
     { id: 'g-play', text: G['g-play'], target: '#bPlay', waitFor: () => playing },
@@ -13639,7 +13718,7 @@ const SHOW_ME = {
   lens: () => { goStep('frame'); setPref('camTab', 'lens'); propsDirty = true; return revealing(() => $('#right [data-role=lens]')); },
   weather: () => { goStep('build'); select(null); return revealing(() => $('#right .wxstrip')); },
   picture: () => isStill() ? ['#cbTake', '#stripTake'] : '#modeSeg [data-mode=still]',
-  export: () => { if (isStill()) setStill(false); goStep('export'); return revealing(() => $('#xoVideo')); },
+  export: () => { if (isStill()) setStill(false); goStep('export'); return revealing(() => $('#xoAI')); },
   /* the web File button; the Windows app opens its own File menu instead (no pointer) */
   save: () => platform.kind === 'desktop' ? (platform.fileMenu(), false) : '#bFile',
 };
@@ -17304,7 +17383,7 @@ function wire() {
   $('#stHelp').onclick = () => { closeModal($('#stHelp')); openHelp('tour'); };
   $$('#helpTabs button').forEach(b => b.onclick = () => setHelpTab(b.dataset.ht));
   $('#cbCopy').onclick = copyOnScreen;
-  $('#copySave').onclick = () => { if (copyBlob) saveFile(copyName || outName(momentWord(T)) + '.png', copyBlob); closeModal($('#copySave')); };
+  $('#copySave').onclick = () => { closeModal($('#copySave')); if (copyBlob) savePreview(copyName || outName(momentWord(T)) + '.png', copyBlob); };
   $$('#vpRight [data-g]').forEach(b => b.onclick = () => setGizmoMode(b.dataset.g));
   $('#bSnapGrid').onclick = () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); };
   $('#bFocus').onclick = focusSel; $('#bHome').onclick = resetView;
@@ -17395,7 +17474,7 @@ function wire() {
   $('#exDoneBtn').onclick = () => closeModal($('#exDoneBtn')); $('#exClose').onclick = () => closeModal($('#exClose'));
   $('#exCopyPrompt').onclick = () => copyPromptText(currentPrompt(), $('#exPromptBox'));
   $('#exShow').onclick = () => { let fs = []; try { fs = JSON.parse($('#exShow').dataset.path || '[]'); } catch (e) { } for (const f of fs) if (typeof f === 'string' && f) showInFolder(f); };
-  $('#sheetSave').onclick = () => { if (sheetBlob) saveFile(nameFrom([sceneWord(), 'contact sheet']) + '.png', sheetBlob); };
+  $('#sheetSave').onclick = () => { if (sheetBlob) savePreview(nameFrom([sceneWord()], 'contact sheet') + '.png', sheetBlob); };
   $('#exCancel').onclick = () => { exCancel = true; };
 
   wireMenu();

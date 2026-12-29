@@ -248,7 +248,7 @@ function sceneNode(ctx) {
       ...[['breeze', 'Breeze', 'a breeze', 0.35, 'light wind windy'], ['wind', 'Strong wind', 'a strong wind', 0.65, 'windy'], ['gale', 'Gale', 'a gale', 1, 'strong wind windy storm'], ['calm', 'No wind', 'no wind', 0, 'stop calm still windless']].map(([k, label, tok, wind, words]) => node(k, label, { icon: k === 'calm' ? k : 'wind', tok, words, done: () => ({ say: wind ? 'Weather: ' + tok : label, steps: [{ op: 'wind', wind }] }) })),
     ] }),
     node('length', 'Length…', { tok: 'lasts', words: 'duration long longer shorter shot seconds', length: true, lead: 'How long?', kids: () => [5, 8, 10, 15].map(len), dyn: k => { const m = /^s:(\d+(?:\.\d+)?)$/.exec(k); return m ? len(Math.max(1, Math.min(120, +m[1]))) : null; } }),
-    app('newshot', 'New shot', 'another second angle'), /* what has a button of its own on the screen is found by typing only */ app('play', 'Play', 'watch preview start', true), app('undo', 'Undo', 'back wrong mistake', true), app('redo', 'Redo', '', true), app('save', 'Save', 'project file', true), app('export', 'Export', 'render download mp4 video finish', true),
+    app('newshot', 'New shot', 'another second angle'), /* what has a button of its own on the screen is found by typing only */ app('play', 'Play', 'watch preview start', true), app('undo', 'Undo', 'back wrong mistake', true), app('redo', 'Redo', '', true), app('save', 'Save', 'project file', true), app('export', 'Export', 'render download mp4 video finish export for ai zip frame pack contact sheet', true),
   ] });
 }
 const subjectNode = (ctx, o) => (o.locked ? item(o, { none: o.name + ' is locked. Unlock it first (Ctrl+L).' }) : o.person ? personNode(ctx, o) : thingNode(ctx, o));

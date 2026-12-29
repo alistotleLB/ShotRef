@@ -7,6 +7,9 @@ Developer notes on each milestone, newest first. What users see after an update 
 The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the review's).
 
 - **Shot length** (2, 40): with something moving in the shot, a new length asks "Add time at the end" or "Stretch everything", the same with several shots and in the box. Undo names it.
+- **Export** (22, idea 2). Check the shot and play it with the editing tools tucked away. Export for AI puts the current video, prompt, first and last frames and any Real look photos named in the prompt in one zip. You can also save individual parts or export every shot as a separate video.
+- **Contact sheets** (23, 50). Make a sheet with just one shot or picture. Long titles and shot names wrap to two lines. Hover over a shortened shot name below the picture to read it in full.
+- **File names** (51). Clay, Depth and Normals exports include the style in their names.
 
 ## 1.21.0 (2026-12-29)
 

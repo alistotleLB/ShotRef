@@ -246,7 +246,12 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #optBar .optIdea{flex:1 1 auto;min-width:0;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #optBar button{flex:none}
 #optBar .optKeep:not(:disabled){background:var(--ai);border-color:var(--ai);color:#17132b;font-weight:600}
-#shotBar{display:flex;align-items:center;gap:4px;padding:5px 0;overflow-x:auto;min-width:0}
+#shotBar,.shotList{display:flex;align-items:center;gap:4px;min-width:0}
+.shotList{padding:5px 0;overflow-x:auto}
+#shotBar .add{flex:none}
+/* Only hide the editing tools. The saved open/closed state of Tracks stays put. */
+#app.exportStep:not(.still) #camBar,#app.exportStep #cbPlate,#app.exportStep #cbCopy,#app.exportStep #shotBar .add,#app.exportStep #shotSide,#app.exportStep #bKey,#app.exportStep #bUnkey,#app.exportStep #lenSet,#app.exportStep #bTracks,#app.exportStep #tlBody,#app.exportStep #tl.more::after,#app.exportStep #hint{display:none!important}
+#app.exportStep #tl{min-height:0}
 #viewGrp{display:flex;align-items:center;gap:6px;flex:none}
 #viewGrp .seg button{padding:3px 11px}
 #tlBar .seg,#shotRow .seg{padding:1px}
@@ -324,7 +329,10 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #shotBar .lbl{color:var(--mute);font-size:12px;font-weight:600;margin-right:4px;width:auto}
 #shotBar input{width:130px;padding:2px 6px;font-size:13px}
 .shotchip{display:flex;align-items:center;gap:6px;padding:3px 10px;border-radius:14px;font-size:13px;background:var(--panel2);white-space:nowrap}
-.shotchip small{color:var(--mute);font-size:12px}
+.shotchip small{color:var(--mute);font-size:12px;flex:none}
+.shotList .shotchip{flex:none;max-width:min(185px,100%)}
+.shotchip bdi{overflow:hidden;text-overflow:ellipsis}
+#tip{overflow-wrap:anywhere}
 .shotchip.add{background:transparent;border-style:dashed;color:var(--mute)}
 .promptbox{width:100%;min-height:150px;resize:vertical;background:var(--field);border:1px solid var(--line2);border-radius:7px;color:#e7e9ec;font:13px/1.5 "Segoe UI",system-ui,sans-serif;padding:8px 9px}
 .lookrow{display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px;height:92px}
@@ -821,6 +829,21 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 .rcard.cur,.rcard.cur:hover{border-color:#c3c8cf;box-shadow:inset 0 0 0 1px #c3c8cf}
 /* phase 2 */
 .xofmt.hidden{display:none}
+#xoSummary{font-size:13px;color:var(--ink2)}
+.xoShot{overflow-wrap:anywhere}
+#xoAI{width:100%;min-height:42px}
+.xoPart{display:flex;align-items:center;gap:6px;border-top:1px solid var(--line);padding:2px 0;min-height:37px}
+.xoPart span{flex:1}
+.xoPart button{min-width:62px}
+#xoAll{margin-top:6px;width:100%}
+#app.exportStep:not(.still) #props .promptbox{min-height:72px;height:78px;line-height:20px;padding:0 9px;border-block-width:9px;border-block-color:var(--field);box-shadow:0 0 0 1px var(--line2)}
+#app.exportStep:not(.still) #props .promptbox.editing{height:158px}
+#xoScan .row{margin-bottom:0}
+#xoScan button.grow{text-align:left;color:var(--acc2);padding-left:0;white-space:normal}
+#xoScan .cklist{margin-top:6px}
+#xoCheckNone::before{content:'✓';color:var(--ok);margin-right:7px}
+#xoCheckOld:not([hidden]) + .row #xoCheckNone{display:none}
+#xoCheckOld:not([hidden]) + .row{justify-content:flex-end}
 /* the left panel folds to a 44 px strip in steps 2 and 3 (syncFold in main.js): two buttons bring it back, « folds it again */
 #leftHead{display:flex;align-items:flex-end;border-bottom:1px solid var(--line);background:var(--panel);flex:none}
 #leftHead .tabs{flex:1;border-bottom:0}
@@ -1448,7 +1471,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <li><b>Right-click anything</b> to see what you can do with it.</li>
     <li><b>Frame the shot.</b> Go to step 2 Frame. Drag to look around, scroll to move in or out.</li>
     <li><b>Make the move.</b> Pick Camera…, then Move… in the box under the picture. Or press Set start, reframe, press Set end.</li>
-    <li><b>Export.</b> Go to step 3 Export for a video, frames and a prompt for the AI model.</li>
+    <li><b>Export.</b> In step 3, click <b>Export for AI</b> for one zip with the current shot’s video, prompt, first and last frames and any Real look photos the prompt names. For just the video, click Save beside Video. Change sets the size, frame rate and style.</li>
   </ol>
   <p class="note">Autosaved <span data-where>in this browser</span>. Use <b>Save</b> for a file you can reopen anywhere.</p>
   </div>

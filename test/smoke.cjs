@@ -4061,9 +4061,10 @@ check('Export step opens the Export panel (not a window) with output, this shot,
   ok(await p.evaluate(() => window.__shotref.view) === 'camera', 'the Export step shows the camera view');
   ok(await p.evaluate(() => document.querySelector('#stepSeg .on').dataset.step) === 'export', 'step pill');
   const heads = await p.evaluate(() => [...document.querySelectorAll('#props .sec > h3')].map(x => x.textContent.replace(/\?$/, '')));
-  for (const w of ['Export', 'Export video', 'Frame pack', 'Prompt for the AI model']) ok(heads.includes(w), 'no "' + w + '" section: ' + heads.join());
+  /* UX2: Export for AI is the primary button. Each separate action has a label beside it. */
+  for (const w of ['Export', 'For your AI video tool', 'Or only one part', 'Prompt for the AI model']) ok(heads.includes(w), 'no "' + w + '" section: ' + heads.join());
   const btns = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent.trim()));
-  for (const w of ['Export video (MP4)', 'Frame pack (zip)', 'Current frame (PNG)', 'Copy frame', 'Copy prompt', 'Rewrite from scene']) ok(btns.includes(w), 'no "' + w + '" button: ' + btns.join(' | '));
+  for (const [id, label] of Object.entries({ xoAI: 'Export for AI', xoVideo: 'Save', xoPack: 'Save', xoPng: 'Save', xoCopy: 'Copy', xoCopyPrompt: 'Copy', xoEdit: 'Edit', xoSheet: 'Save', xoRewrite: 'Rewrite from scene' })) ok(await p.isVisible('#' + id) && await p.textContent('#' + id) === label, id + ' missing or wrong label: ' + btns.join(' | '));
   ok(!btns.includes('Video options…') && !(await p.evaluate(() => !!document.querySelector('#xoOptions, #exOpts'))), 'the Video options… window is still there (UX 1.13 removed it)');
   ok(!btns.some(b => /^Every shot/.test(b)) && !heads.includes('All shots'), 'Every shot offered with one shot');
   await p.click('#xoChange'); await settle(p, 100); /* the format settings are folded behind the summary line */
@@ -4091,7 +4092,7 @@ check('Export panel offers Every shot and Contact sheet once there are two shots
   await p.click('#shotBar .shotchip.add'); await settle(p, 150);
   await p.click('#bExport'); await settle(p, 200);
   const btns = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent.trim()));
-  ok(btns.includes('Every shot (2 videos)') && btns.includes('Contact sheet'), btns.join(' | '));
+  ok(btns.includes('Every shot (2 videos)') && await p.innerText('.xoPart:has(#xoSheet) span') === 'Contact sheet', btns.join(' | '));
   ok((await p.evaluate(() => document.querySelector('#props .sec .note').textContent)).includes('Shot 2'), 'summary names the shot');
   noErrors(p);
 });
@@ -5223,7 +5224,8 @@ check('view buttons: Editor, Top, Camera and split live in the Shots row under t
   const p = await open(); await settle(p, 300);
   ok(await p.evaluate(() => !document.querySelector('#top #viewSeg') && !document.querySelector('#top #bSplit')), 'still in the top bar');
   ok(await p.evaluate(() => !!document.querySelector('#shotRow #viewGrp #viewSeg') && !!document.querySelector('#shotRow #viewGrp #bSplit')), 'not in the Shots row');
-  ok(await p.evaluate(() => document.querySelector('#shotSide').textContent === ''), 'stray text in the Shots row with one shot: ' + await p.evaluate(() => document.querySelector('#shotSide').textContent));
+  /* UX2 50: the sheet is also available for a single shot, with no other text in this space. */
+  ok(await p.isVisible('#shotSide #bSheet') && await p.textContent('#shotSide') === 'Contact sheet', 'unexpected Shots row with one shot: ' + await p.textContent('#shotSide'));
   ok(await p.evaluate(() => document.querySelector('#viewGrp .lbl').textContent.trim() === 'View'), 'no View label');
   const g = await p.evaluate(() => { const a = document.querySelector('#viewGrp').getBoundingClientRect(), r = document.querySelector('#shotRow').getBoundingClientRect(); return { dx: Math.abs((a.left + a.right) / 2 - (r.left + r.right) / 2), top: a.top, rtop: r.top, bottom: a.bottom, rbottom: r.bottom }; });
   ok(g.dx < 12, 'View group is not centred in the row (off by ' + Math.round(g.dx) + ' px)');
@@ -6508,11 +6510,12 @@ check('declutter: the Export panel folds the format behind a summary line and hi
   const p = await open();
   await p.evaluate(() => { __shotref.select('export'); }); await settle(p, 300);
   const sum = (await p.innerText('#xoSummary')).trim();
-  ok(/^\d+×\d+ · 16:9 · Shaded$/.test(sum), 'summary: ' + sum);
+  /* UX2: fps and length on the summary line, aspect and style on hover and in Change. */
+  ok(/^\d+×\d+ · 24 fps · 5\.0 s$/.test(sum) && await p.getAttribute('#xoSummary', 'title') === '16:9 · Shaded', 'summary: ' + sum);
   ok(!(await p.isVisible('#xoFormat')), 'format settings not folded');
   ok(!(await p.innerText('#props')).includes('All shots'), 'All shots shown with one shot');
   const order = await p.evaluate(() => [...document.querySelectorAll('#props .sec h3')].map(h => h.textContent.replace('?', '').trim()));
-  ok(order.indexOf('Export video') < order.indexOf('Frame pack') && order.indexOf('Frame pack') < order.findIndex(x => x.startsWith('Prompt')), 'order: ' + order);
+  ok(order.join('|') === 'Export|For your AI video tool|Or only one part|Prompt for the AI model', 'order: ' + order);
   await p.click('#xoChange'); await settle(p, 150);
   ok(await p.isVisible('#xoFormat'), 'Change did not open the format settings');
 });
@@ -6938,7 +6941,7 @@ check('one main button: Group, Copy prompt and a tree\'s Draw path are plain; a 
   await exportDialog(p); await settle(p, 300);
   const cp = await p.evaluate(() => document.querySelector('#xoCopyPrompt') ? document.querySelector('#xoCopyPrompt').classList.contains('primary') : null);
   ok(cp === false, 'Copy prompt is ' + (cp === null ? 'missing' : 'primary'));
-  ok(await p.evaluate(() => document.querySelector('#xoVideo').classList.contains('primary')), 'Export video is no longer the main button');
+  ok(await p.evaluate(() => document.querySelector('#xoAI').classList.contains('primary') && !document.querySelector('#xoVideo').classList.contains('primary')), 'UX2: Export for AI is the main button');
   noErrors(p);
 });
 
@@ -9113,10 +9116,10 @@ check('still: the Export step shows only picture actions', async ({ open }) => {
   const p = await open(); await settle(p, 600);
   await exStep(p);
   const video0 = await exProps(p);
-  ok(video0.btns.includes('Export video (MP4)') && video0.heads.includes('Frame pack'), 'setup: the Video panel is not the Video panel: ' + video0.heads.join());
+  ok(video0.btns.includes('Export for AI') && video0.heads.includes('Or only one part') && await p.isVisible('#xoPack'), 'setup: the Video panel is not the Video panel: ' + video0.heads.join());
   await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
   const s = await exProps(p);
-  for (const id of ['xoVideo', 'xoOptions', 'xoPack', 'xoPng', 'xoAll', 'xoCopy']) ok(!(await p.evaluate(i => !!document.getElementById(i), id)), '#' + id + ' is in the Still panel');
+  for (const id of ['xoAI', 'xoVideo', 'xoOptions', 'xoPack', 'xoPng', 'xoAll', 'xoCopy']) ok(!(await p.evaluate(i => !!document.getElementById(i), id)), '#' + id + ' is in the Still panel');
   ok(!/video|fps|\d s\b|Frame pack|Every shot/i.test(s.text), 'a Video word in the Still panel: ' + (s.text.match(/video|fps|\d s\b|Frame pack|Every shot/i) || [])[0]);
   ok(await p.evaluate(() => !!document.getElementById('xoSummary') && !!document.getElementById('xoChange') && document.getElementById('xoChange').textContent === 'Change'), 'no summary line or Change');
   ok(/^1920×1080 · 16:9 · Shaded$/.test(await p.evaluate(() => document.getElementById('xoSummary').textContent)), 'summary: ' + await p.evaluate(() => document.getElementById('xoSummary').textContent));
@@ -9142,7 +9145,7 @@ check('still: with 0 or 1 picture Save picture is the main button; with 2 or mor
   ok(r.primary === 'xsSave' && !r.all && !r.sheet && !r.strip, '0 pictures: ' + JSON.stringify(r));
   await p.evaluate(() => window.__shotref.still.take()); await settle(p, 300);
   r = await seen();
-  ok(r.primary === 'xsSave' && !r.all && !r.sheet && !r.strip, '1 picture: ' + JSON.stringify(r));
+  ok(r.primary === 'xsSave' && !r.all && r.sheet && !r.strip, '1 picture: ' + JSON.stringify(r)); /* UX2: a sheet works for one picture too */
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 60; S.changed(true, true); S.still.take(); }); await settle(p, 300);
   r = await seen();
   ok(r.primary === 'xsAll' && r.all && r.sheet && r.strip, '2 pictures: ' + JSON.stringify(r));
@@ -19876,11 +19879,11 @@ check('UX 1.13: the guide moves on as you do each step, through the real control
   await p.waitForFunction(() => window.__shotref.tour.current() && window.__shotref.tour.current().stop.id === 'g-export', null, { timeout: 3000 }).catch(() => { throw new Error('a camera move did not move the guide on'); });
   await settle(p, 500);
   g = await tourBits(p);
-  ok(g.text === 'Click 3 Export, then Export video.' && g.count === '3 of 3', 'step 3: ' + JSON.stringify(g));
+  ok(g.text === 'Click 3 Export, then Export for AI to get the video, prompt and first and last frames in one zip.' && g.count === '3 of 3', 'step 3: ' + JSON.stringify(g));
   ok(await framed(p, '#bExport'), 'step 3 does not point at 3 Export');
   await p.click('#bExport'); await settle(p, 700);
-  ok(await framed(p, '#xoVideo'), 'after 3 Export, step 3 does not point at Export video');
-  await p.click('#xoVideo'); await settle(p, 300);
+  ok(await framed(p, '#xoAI'), 'after 3 Export, step 3 does not point at Export for AI');
+  await p.click('#xoAI'); await settle(p, 300);
   ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden') && (!window.__shotref.tour.active() || getComputedStyle(document.querySelector('#tour')).visibility === 'hidden')), 'the guide is drawn over the export window');
   await p.waitForFunction(() => !window.__shotref.tour.exporting(), null, { timeout: 60000 });
   await settle(p, 300);
@@ -19990,7 +19993,7 @@ check('UX 1.13: Help opens on How do I…; Show me switches to the right place a
   const h = await p.evaluate(() => ({ title: document.querySelector('#mHelpT').textContent, tabs: [...document.querySelectorAll('#helpTabs button')].map(b => b.textContent), on: document.querySelector('#helpTabs .on').textContent,
     rows: [...document.querySelectorAll('#howList .howrow')].map(r => r.querySelector('span').textContent + '|' + r.querySelector('button').textContent), how: !document.querySelector('#helpHow').hidden }));
   ok(h.title === 'Help' && h.tabs.join() === 'How do I…,Shortcuts,Tour' && h.on === 'How do I…' && h.how, 'Help window: ' + JSON.stringify(h));
-  ok(h.rows.join() === ['Make someone walk', 'Make the camera follow a person', 'Give the camera a move', 'Change the lens', 'Make it rain or snow', 'Take a picture of one moment', 'Export a video for the AI model', 'Save and reopen my work'].map(x => x + '|Show me').join(), 'rows: ' + h.rows.join());
+  ok(h.rows.join() === ['Make someone walk', 'Make the camera follow a person', 'Give the camera a move', 'Change the lens', 'Make it rain or snow', 'Take a picture of one moment', 'Export a video and prompt for AI', 'Save and reopen my work'].map(x => x + '|Show me').join(), 'rows: ' + h.rows.join());
   await p.click('#htTour'); await settle(p, 100);
   ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelectorAll('#helpQuick ol.steps li').length === 7 && document.querySelector('#helpTourQuick').offsetWidth > 0), 'the Tour tab has no tour button or Quick start steps');
   const show = async (k, sel, what) => {
@@ -20024,7 +20027,7 @@ check('UX 1.13: Help opens on How do I…; Show me switches to the right place a
   await show('lens', '#right [data-role=lens]');
   ok(await p.evaluate(() => window.__shotref.getPref('camTab') === 'lens'), 'lens: not on the Lens tab');
   await p.keyboard.press('Escape'); await settle(p, 150);
-  await show('export', '#xoVideo');
+  await show('export', '#xoAI');
   await p.keyboard.press('Escape'); await settle(p, 150);
   await show('picture', '#modeSeg [data-mode=still]');
   await p.keyboard.press('Escape'); await settle(p, 150);
@@ -24508,7 +24511,9 @@ check('check my shot: finds a slide and a cut-off head in plain words, goes ther
   const p = await open(); const ids = await lookScene(p);
   await p.evaluate(ids => { const S = window.__shotref, o = S.state.objects.find(x => x.id === ids.a); o.name = 'Bo <b>'; const k = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1], ease: 'linear' }); o.keys = [k(0, -2), k(4, 2)]; o.opts.pose = 'stand'; S.changed(true, true); }, ids); await openExport(p);
   const run = async () => { await checkShot(p); }, says = () => p.$$eval('.cksay', l => l.map(x => x.textContent));
-  ok(await p.textContent('#xoCheck') === 'Check for problems' && !await p.$('.cklist'), 'nothing before the button'); await run();
+  /* UX2 scans on entry, keeping the list folded until requested. */
+  await p.waitForSelector('#xoScan [aria-expanded=false]');
+  ok(await p.textContent('#xoCheck') === 'Check again' && !await p.$('.cklist'), 'no summary before expanding'); await run();
   const l = await says(); ok(l.includes('Bo <b> slides without taking steps') && l.length <= 3, JSON.stringify(l)); ok(!/looks_at|set_|pose stand/.test(await p.textContent('#props')), 'assistant wording');
   const i = l.indexOf('Bo <b> slides without taking steps'); await p.click(`.cklist li:nth-child(${i + 1}) .ckgo`); await settle(p, 300);
   const at = await p.evaluate(() => [window.__shotref.T ?? window.__shotref.t(), document.querySelector('.ckrow.on .ckfix').textContent]).catch(() => null); ok(at && at[0] > 0.5 && /Pick Walk or Run/.test(at[1]), 'go there: ' + JSON.stringify(at));
@@ -24520,9 +24525,11 @@ check('check my shot: finds a slide and a cut-off head in plain words, goes ther
 
 check('check my shot: a clean shot says so and what was looked at; each shot has its own list; the button never changes the project', async ({ open }) => {
   const p = await open(); await lookScene(p); await openExport(p); const a = await p.evaluate(() => JSON.stringify(window.__shotref.state));
-  await p.click('#xoCheck'); await p.waitForSelector('#xoCheckNone'); ok(/^No problems found\. It looked for/.test(await p.textContent('#xoCheckNone')) && !/good|perfect/i.test(await p.textContent('#xoCheckNone')), await p.textContent('#xoCheckNone'));
+  await checkShot(p); await p.waitForSelector('#xoCheckNone'); ok(await p.textContent('#xoCheckNone') === 'No problems found' && /^It looked for/.test(await p.getAttribute('#xoCheckNone', 'title')), await p.textContent('#xoCheckNone'));
   ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === a, 'the check changed the project');
-  await p.evaluate(() => window.__shotref.newShot(false)); await openExport(p); ok(!await p.$('#xoCheckNone') && await p.textContent('#xoCheck') === 'Check for problems', 'the other shot shows this list'); noErrors(p);
+  /* A different shot with a problem must replace the clean result automatically. */
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); const o = S.state.objects.find(x => x.type === 'person'); o.keys = [0, 4].map(t => ({ t, p: [t - 2, 0, 0], r: [0, 0, 0], s: [1, 1, 1], ease: 'linear' })); S.changed(true, true); });
+  await openExport(p); await p.waitForSelector('#xoScan [aria-expanded=false]'); ok(!await p.$('#xoCheckNone') && await p.textContent('#xoCheck') === 'Check again', 'the other shot shows this list'); noErrors(p);
 });
 
 check('check my shot: every kind of finding the scan can give has words for a person', async () => {
@@ -26972,7 +26979,7 @@ check('audit A13: the shots shown for a moment by Every shot and the contact she
 check('audit A12: no export starts while a camera move is recorded or the camera is in hand: it says why and the recording goes on', async ({ open, downloads }) => {
   const p = await open(); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 6; S.state.settings.size = 640; S.changed(true, true); S.newShot(false); S.select('export', 'single'); }); await p.waitForSelector('#xoAll'); await p.evaluate(() => document.activeElement.blur());
   await p.keyboard.press('r'); await p.waitForFunction(() => /Recording/.test((document.querySelector('#modeBar') || document.body).textContent), null, { timeout: 8000 }); await settle(p, 300);
-  for (const b of ['#xoVideo', '#xoAll', '#xoSheet', '#xoPack', '#xoPng', '#xoCopy', 'Control+c']) {
+  for (const b of ['#xoAI', '#xoVideo', '#xoAll', '#xoSheet', '#xoPack', '#xoPng', '#xoCopy', 'Control+c']) {
     await p.evaluate(() => { document.querySelector('#toast').textContent = ''; }); if (b[0] === '#') await p.click(b, { timeout: 3000 }); else await p.keyboard.press(b); await settle(p, 120);
     const r = await p.evaluate(() => ({ t: document.querySelector('#toast').textContent, open: !document.querySelector('#mExport').classList.contains('hidden'), playing: document.querySelector('#bPlay').classList.contains('on'), locked: [...document.body.children].some(e => e.inert) }));
     ok(/Finish the recording first\./.test(r.t) && !r.open && r.playing && !r.locked, b + ': ' + JSON.stringify(r));
@@ -27642,3 +27649,288 @@ check('audit I4: the recent list shows its cards before it reads big stored proj
   ok(/can't be opened here/i.test(await p.evaluate(() => document.querySelector('#toast').textContent)) && await p.evaluate(() => window.__shotref.recentId()) === was, 'clicked at once: a plain message, nothing opened'); noErrors(p);
 });
 /* end of audit: speed */
+
+/* ---- UX2 export (22, 23, 50, 51 and idea 2) ---- */
+const ux2Shot = async (p, name) => {
+  if (!process.env.G_SHOTS) return;
+  await p.mouse.move(3, 5); await p.waitForSelector('#toast.show', { state: 'hidden' }); await settle(p, 250);
+  await p.screenshot({ path: path.join(process.env.G_SHOTS, 'ux2-' + name + '.png') });
+};
+check('UX2 export 22: playback only, then the same tracks', async ({ open }) => {
+  const p = await open();
+  for (const on of [true, false]) {
+    await p.evaluate(on => { const S = window.__shotref; S.setPref('askBox', on); S.goStep('frame'); }, on); await settle(p, 200);
+    if (await p.isVisible('#tlBody') !== on) await p.click('#bTracks');
+    await settle(p, 200);
+    const ruler = () => p.$$eval('#rulerLane .tick.maj', l => l.map(e => e.textContent).join());
+    const ticks = await ruler();
+    const tools = '#cbStart,#cbEnd,#cbRec,#cbPlate,#cbCopy,#shotBar .add,#bKey,#lenSet,#bTracks';
+    const visible = sel => p.$$eval(sel, l => l.filter(e => e.getClientRects().length).map(e => e.id || e.textContent));
+    const before = await visible(tools); ok(before.length === 9, 'Frame setup: ' + before);
+    await p.click('#bExport'); await p.waitForSelector('#xoVideo');
+    const left = await visible(tools + ',#bUnkey,#tlBody,#askBox,#bSheet');
+    ok(!left.length && (await visible('#bPlay,#bLoop,#tcode,#xoCopy')).length === 4, 'in Export: ' + left);
+    await p.click('[data-step="frame"]'); await settle(p, 200);
+    ok((await visible(tools)).join() === before.join() && await p.isVisible('#tlBody') === on, 'Frame changed');
+    if (on) ok(await ruler() === ticks, 'ruler changed from ' + ticks + ' to ' + await ruler());
+    await p.click('#bExport'); await p.click('[data-step="build"]'); await settle(p, 200);
+    ok(await p.isVisible('#tlBody') === on && await p.isVisible('#shotBar .add') && await p.isVisible('#bTracks'), 'Build changed');
+  }
+  noErrors(p);
+});
+check('UX2 export 50: one shot, one sheet, no new shot data', async ({ open, downloads }) => {
+  const p = await open(); await lookScene(p); await p.click('#bExport'); await p.waitForSelector('#xoVideo');
+  ok(await p.isVisible('#xoSheet') && !await p.$('#xoAll'), 'one shot must have Contact sheet');
+  await p.fill('#props .promptbox', 'My one shot.'); await p.locator('#props .promptbox').blur(); await settle(p, 150);
+  const before = await p.evaluate(() => JSON.stringify(window.__shotref.state));
+  await p.click('#xoSheet'); await p.waitForSelector('#mSheet:not(.hidden)'); await p.click('#sheetSave');
+  const f = await downloads(p).wait('.png'), { w, h } = pngSize(f.bytes);
+  ok(w === 1028 && h === 297 && await p.evaluate(() => JSON.stringify(window.__shotref.state)) === before, 'wrong size or the sheet edited the project');
+  noErrors(p);
+});
+check('UX2 export 23: long chips keep New shot and View reachable', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1060, height: 740 });
+  const names = ['Around the table with the arriving passenger 🎬', 'عند وصول المسافر إلى المحطة '.repeat(4), '🎥'.repeat(70)];
+  const centre = () => p.$eval('#viewGrp', e => e.getBoundingClientRect().left);
+  const left = await centre();
+  await p.evaluate(names => { const S = window.__shotref; S.newShot(); S.newShot(); S.state.shots.forEach((s, i) => { s.name = names[i]; }); S.changed(true, true); }, names); await settle(p, 300);
+  const info = await p.$$eval('#shotBar .shotchip:not(.add)', l => l.map(e => {
+    const n = e.firstChild; return [n.textContent, e.dataset.tip || e.title, n.scrollWidth > n.clientWidth && getComputedStyle(n).textOverflow === 'ellipsis'];
+  }));
+  ok(info.length === 3 && info.every(([name, tip, cut], i) => name === names[i] && tip.includes(name) && cut), 'short name or missing tooltip: ' + JSON.stringify(info));
+  const fixed = () => p.$eval('#shotBar .add', e => { const r = e.getBoundingClientRect(); return r.left > 0 && r.right <= document.querySelector('#viewGrp').getBoundingClientRect().left && document.elementFromPoint(r.left + 6, r.top + 10) === e; });
+  ok(await fixed() && await centre() === left, 'New shot or View was pushed away');
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await fixed() && await centre() === left, 'after changing shot');
+  await p.dblclick('#shotBar .on'); await p.press('#shotBar input', 'Enter'); await settle(p, 200);
+  await p.hover('#shotBar .on');
+  ok((await p.innerText('#tip')).includes(names[0]) && (await chipNames(p))[0].startsWith(names[0] + '|'), 'renaming without editing truncated the name'); noErrors(p);
+});
+check('UX2 export 51: style on pictures, pack and video', async ({ open, downloads }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.meta = { id: 'm', name: 'Café talk' }; Object.assign(S.state.settings, { style: 'depth', duration: 0.5, size: 640 }); S.changed(true, true); });
+  await p.click('#bExport'); await p.click('#xoPng'); const png = await downloads(p).wait('.png');
+  const base = 'Café talk - Shot 1 - Depth';
+  ok(png.name === base + ' - 0.00s.png', png.name);
+  await dlClear(p); await p.evaluate(() => { navigator.clipboard.write = async () => { throw new Error('refused'); }; });
+  await p.click('#xoCopy'); await p.click('#copySave');
+  const fallback = await downloads(p).wait('.png');
+  ok(fallback.name === png.name && fallback.bytes.equals(png.bytes) && !await p.isVisible('#mCopy'), 'copy fallback: ' + fallback.name);
+  await p.click('#xoPack'); const zip = await downloads(p).wait('.zip');
+  ok(zip.name === base + ' - frames.zip' && readZip(zip.bytes).every(f => f.name.startsWith(base + ' - ')), zip.name);
+  await p.click('#xoVideo'); const vid = await downloads(p).wait('.mp4'); await p.waitForSelector('#exDoneBtn');
+  ok(vid.name === base + '.mp4' && (await p.textContent('#exFile')).startsWith(vid.name), vid.name); await ux2Shot(p, 'depth'); await p.click('#exDoneBtn');
+  const still = await p.evaluate(() => { const S = window.__shotref; S.still.take(); return ['clay', 'normal', 'shaded'].map(k => { S.state.settings.style = k; return S.still.fileName(S.state.frames[0].id); }); });
+  ok(still[0].includes(' - Clay') && still[1].includes(' - Normals') && !/Shaded|Depth/.test(still[2]), 'picture names ' + still); noErrors(p);
+});
+check('UX2 export 23: two measured lines for titles and shot names', async ({ open }) => {
+  const p = await open(); await lookScene(p);
+  await p.evaluate(() => {
+    const S = window.__shotref; S.newShot(); S.newShot(); S.state.meta = { id: 'm', name: 'W'.repeat(200) };
+    const names = ['Reunion at the table - orbit around the passenger', 'محطةالقطار'.repeat(20), '👩🏽‍🚀'.repeat(40)];
+    S.state.shots.forEach((s, i) => { s.name = names[i]; }); S.changed(true, true);
+    window.__lines = []; const proto = CanvasRenderingContext2D.prototype, fill = proto.fillText;
+    proto.fillText = function (t, x, y, ...args) {
+      if (this.canvas.width === 1028) window.__lines.push({ t, x, y, edge: x + this.measureText(t).width, size: this.font });
+      return fill.call(this, t, x, y, ...args);
+    };
+  });
+  await p.click('#bExport'); await p.click('#xoSheet'); await p.waitForSelector('#mSheet:not(.hidden)');
+  const l = await p.evaluate(() => window.__lines), titles = l.filter(r => /18px/.test(r.size)), names = l.filter(r => /16px/.test(r.size));
+  await ux2Shot(p, 'sheet');
+  ok(titles.length === 2 && titles[1].t.endsWith('…') && names.length === 6 && [...titles, ...names].every(r => r.edge <= 1012), 'bounds: ' + JSON.stringify(l));
+  ok(names.slice(0, 2).map(r => r.t).join(' ') === '1. Reunion at the table - orbit around the passenger', 'lost words: ' + JSON.stringify(names));
+  ok(names[3].t.endsWith('…') && /^3\. (👩🏽‍🚀)+$/u.test(names[4].t) && /^(👩🏽‍🚀)+…$/u.test(names[5].t), 'ellipsis or broken emoji: ' + JSON.stringify(names));
+  const times = l.filter(r => /^\d+\.\d s$/.test(r.t)); ok(times.length === 3 && times.every((r, i) => r.y >= names[i * 2 + 1].y + 18), 'captions overlap'); noErrors(p);
+});
+check('UX2 export idea 2: one main button, parts, active shot and prompt edit', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1424, height: 835 }); await lookScene(p); await p.click('#bExport'); await p.waitForSelector('#xoChange');
+  ok(await p.isVisible('#xoAI') && await p.textContent('#xoAI') === 'Export for AI', 'no Export for AI');
+  await p.waitForSelector('#xoCheckNone');
+  await ux2Shot(p, 'export');
+  ok((await p.$$eval('#props button.primary', l => l.map(b => b.id))).join() === 'xoAI' && await p.isVisible('#props > .sec:first-child #xoCheck') && await p.textContent('#xoCheck') === 'Check again', 'primary action or check');
+  ok((await p.innerText('#props')).includes('Video, prompt, first and last frame, in one zip'), 'contents');
+  const rows = await p.$$eval('#props .xoPart', l => l.map(r => r.textContent));
+  ok(rows.join('|') === 'VideoSave|PromptCopyEdit|This frameSaveCopy|Frame packSave|Contact sheetSave', rows.join('|'));
+  await p.click('#xoChange'); await p.selectOption('#xoFormat select >> nth=2', '25'); await settle(p, 250);
+  ok((await p.textContent('#xoSummary')).includes('25 fps') && await p.isVisible('#xoFormat .stylechips'), 'Change');
+  await p.click('#xoChange'); await p.click('#props .promptbox'); await p.click('#props .sec:has(.promptbox) > h3');
+  await p.click('#xoEdit'); ok(await p.evaluate(() => document.activeElement.matches('.promptbox')), 'Edit should open and focus a folded prompt');
+  await p.fill('#props .promptbox', 'Words for shot one'); await p.locator('#props .promptbox').blur();
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(); S.select('export'); }); await p.waitForSelector('#xoAll');
+  ok((await p.innerText('#props > .sec:first-child')).includes('Shot 2') && await p.inputValue('#props .promptbox') !== 'Words for shot one', 'wrong shot');
+  await ux2Shot(p, 'several');
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 250);
+  ok((await p.innerText('#props > .sec:first-child')).includes('Shot 1') && await p.inputValue('#props .promptbox') === 'Words for shot one', 'switch back'); noErrors(p);
+});
+const ux2Clip = async p => {
+  await p.evaluate(() => { const S = window.__shotref; Object.assign(S.state.settings, { size: 640, duration: 0.5 }); S.changed(true, true); S.goStep('export'); });
+  await p.waitForSelector('#xoAI'); await settle(p, 150);
+};
+check('UX2 export AI: one zip matches the frame pack and the edited Real look list', async ({ open, fixtures, downloads }) => {
+  const p = await open(), ids = await lookScene(p), b64 = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  await p.evaluate(([id, b64]) => {
+    const S = window.__shotref; S.newShot(); S.assets.p1 = { kind: 'image', name: 'look.jpg', b64, mime: 'image/jpeg' };
+    S.state.objects.find(o => o.id === id).real = { text: 'Sam', photo: 'p1' };
+    /* Compare the exact output of both paths without light/shadow rounding at an edge. */
+    Object.assign(S.state.settings, { style: 'depth', size: 640, duration: 1 }); S.applyMove('orbitL'); S.setT(0.25); S.changed(true, true);
+  }, [ids.a, b64]);
+  await p.click('#bExport'); await p.waitForSelector('#xoUpload');
+  await p.fill('#props .promptbox', 'Image 1 · مشهد 🎬'); await p.locator('#props .promptbox').blur(); await settle(p, 200);
+  await p.click('#xoPack'); const pack = readZip((await downloads(p).wait('.zip')).bytes); await p.evaluate(() => { window.__dl = []; });
+  await p.evaluate(() => { const b = document.querySelector('#xoAI'); b.click(); b.click(); document.querySelector('#xoVideo').click(); });
+  const z = await downloads(p).wait('.zip'), f = readZip(z.bytes); await p.waitForSelector('#exDoneBtn');
+  ok(z.name === 'Untitled scene - Shot 2 - Depth - for AI.zip' && (await dlNames(p)).length === 1 && await p.textContent('#exDoneT') === 'Files ready', z.name);
+  ok(f.length === 5 && f[0].name === 'Video 1 - Untitled scene - Shot 2 - Depth.mp4' && f[0].data.toString('ascii', 4, 8) === 'ftyp', 'files ' + f.map(x => x.name));
+  ok(f.some(x => x.name === 'Image 1 - Sam.jpg' && x.data.equals(Buffer.from(b64, 'base64'))) && f.some(x => x.name === 'Prompt.txt' && x.data.toString() === 'Image 1 · مشهد 🎬\n'), 'prompt or photo');
+  const ends = pack.filter(x => /-(start|end)\.png$/.test(x.name));
+  ok(ends.length === 2 && !ends[0].data.equals(ends[1].data), 'the orbit in the frame pack needs different start and end pictures');
+  for (const x of ends) {
+    const y = f.find(e => e.name === x.name); ok(y && pngSize(y.data).w === 640 && pngSize(y.data).h === 360, 'missing or wrong size: ' + x.name);
+    if (!y.data.equals(x.data)) {
+      const diff = await p.evaluate(async pair => {
+        const pixels = async url => { const i = new Image(); i.src = url; await i.decode(); const c = new OffscreenCanvas(i.width, i.height).getContext('2d'); c.drawImage(i, 0, 0); return c.getImageData(0, 0, i.width, i.height).data; };
+        const [a, b] = await Promise.all(pair.map(pixels)); let n = 0, max = 0;
+        for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) { n++; max = Math.max(max, Math.abs(a[k] - b[k])); }
+        return { n, max };
+      }, [pngUrl(x.data), pngUrl(y.data)]);
+      ok(diff.n === 0, x.name + ' differs in ' + diff.n + ' channels by up to ' + diff.max);
+    }
+  }
+  ok(await p.evaluate(() => window.__shotref.T === 0.25 && !document.querySelector('#app').inert), 'playhead or lock'); noErrors(p);
+});
+check('UX2 export AI: Cancel during PNGs, encoder and memory failures, retry', async ({ open }) => {
+  const p = await open(); await ux2Clip(p);
+  await p.evaluate(() => {
+    const proto = HTMLCanvasElement.prototype, toBlob = proto.toBlob;
+    window.__pngCalls = 0;
+    proto.toBlob = function (...args) { if (this.width === 640) { window.__pngCalls++; return; } return toBlob.apply(this, args); };
+    window.__restore = () => { proto.toBlob = toBlob; };
+  });
+  await p.click('#xoAI'); await p.waitForFunction(() => window.__pngCalls || !document.querySelector('#exDone').hidden);
+  ok((await exWin(p)).locked && await p.evaluate(() => window.__pngCalls === 1), 'not waiting for the first PNG');
+  await p.click('#exCancel'); await p.waitForSelector('#mExport.hidden', { state: 'attached', timeout: 4000 });
+  ok(!(await exWin(p)).locked && !(await dlNames(p)).length && /cancelled/.test(await p.textContent('#toast')), 'cancelled zip');
+  await p.evaluate(() => { window.__restore(); const v = window.VideoEncoder, m = window.MediaRecorder; window.VideoEncoder = window.MediaRecorder = undefined; window.__restore = () => { window.VideoEncoder = v; window.MediaRecorder = m; }; });
+  const failed = async pattern => {
+    await p.click('#xoAI'); await p.waitForSelector('#exFail:not([hidden])');
+    ok(pattern.test(await p.textContent('#exErr')) && !await p.isVisible('#exDone') && !(await exWin(p)).locked && !(await dlNames(p)).length, 'failure: ' + await p.textContent('#exErr'));
+    await p.click('#exClose');
+  };
+  await failed(/cannot record video/);
+  await p.evaluate(() => { window.__restore(); const b = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = function () { if (this.type === 'image/png') return Promise.reject(new RangeError('out of memory')); return b.call(this); }; window.__restore = () => { Blob.prototype.arrayBuffer = b; }; });
+  await failed(/smaller size/);
+  await p.evaluate(() => window.__restore()); await p.click('#xoAI'); await p.waitForSelector('#exDoneBtn'); await waitDl(p, 1);
+  ok((await dlNames(p)).length === 1 && !(await exWin(p)).locked, 'retry'); noPageErrors(p);
+}, { timeout: 90000 });
+check('UX2 export AI: WebM fallback and no photos', async ({ open, downloads }) => {
+  const p = await open(); await p.evaluate(() => { window.VideoEncoder = undefined; window.__shotref.state.settings.style = 'clay'; }); await ux2Clip(p);
+  const words = await p.inputValue('#props .promptbox'); await p.click('#xoAI');
+  const f = readZip((await downloads(p).wait('.zip')).bytes);
+  await p.waitForSelector('#exDoneBtn'); ok(/MP4 was unavailable.*WebM/.test(await p.textContent('#exWhere')), 'the fallback is not explained');
+  ok(f.length === 4 && f[0].name.endsWith(' - Clay.webm') && f[0].data.readUInt32BE() === 0x1a45dfa3 && f.filter(x => x.name.endsWith('.png')).length === 2 && f.some(x => x.name === 'Prompt.txt' && x.data.toString() === words + '\n'), 'entries: ' + f.map(x => x.name)); noErrors(p);
+});
+check('UX2 export AI: desktop and claude.ai save or refuse the whole zip', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await ux2Clip(p);
+  await p.evaluate(() => { window.__dsk.blobFailAt = 1; });
+  await p.click('#xoAI'); await p.waitForSelector('#exFail:not([hidden])');
+  ok(/Couldn.t save/.test(await p.textContent('#exErr')) && !(await exWin(p)).locked && !await p.isVisible('#exDone'), 'desktop save failed');
+  await p.click('#exClose'); await p.click('#xoAI'); await p.waitForSelector('#exDoneBtn');
+  const saves = await p.evaluate(() => window.__dsk.calls.filter(c => c.k === 'blob'));
+  ok(saves.length === 2 && saves.every(s => s.n.endsWith('.zip') && s.size > 1024 && s.f[0].extensions.join() === 'zip') && await p.textContent('#exDoneT') === 'Files saved', JSON.stringify(saves)); noErrors(p);
+  for (const blocked of [false, true]) {
+    const fc = await freshContext(); await fc.ctx.addInitScript(blocked ? FAKE_CLAUDE : 'window.claude = { use: async () => ({ save: async ({filename, data}) => { window.__zip = { filename, type: data.type, size: data.size }; } }) };');
+    const q = await fc.open('app.html'); await ux2Clip(q); await q.click('#xoAI'); await q.waitForSelector(blocked ? '#exFail:not([hidden])' : '#exDoneBtn');
+    const z = await q.evaluate(() => window.__zip);
+    ok(blocked ? !z && !await q.isVisible('#exDone') && /nothing was saved/.test(await q.textContent('#exErr')) : z && z.filename.endsWith('.zip') && z.size > 1024 && z.type === 'application/zip' && await q.textContent('#exDoneT') === 'Files saved', 'claude.ai: ' + JSON.stringify(z));
+    ok(!(await dlNames(q)).length && !(await exWin(q)).locked, 'blocked or duplicate download'); noErrors(q);
+  }
+}, { timeout: 90000 });
+check('UX2 export 22: the camera fills a split view until Frame or Build', async ({ open }) => {
+  const p = await open(); await p.click('#bSplit'); await settle(p, 200);
+  const view = () => p.evaluate(() => [window.__shotref.view, window.__shotref.layout()].join());
+  ok(await view() === 'editor,split', 'split setup');
+  for (const step of ['frame', 'build']) {
+    await p.click('#bExport'); await p.waitForSelector('#xoAI');
+    ok(await view() === 'camera,split' && !await p.isVisible('#vpRight'), 'split editor in Export: ' + await view());
+    await p.click('[data-step="' + step + '"]'); await settle(p, 200);
+    ok(await view() === 'editor,split' && await p.isVisible('#cbPlate'), step + ' did not restore split view');
+  }
+  noErrors(p);
+});
+check('UX2 export 50 and 51: one Still picture and styled sheet, Save all and picture names', async ({ open, downloads }) => {
+  const p = await open(); await lookScene(p);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.state.settings.style = 'clay'; S.state.settings.size = 640; S.state.meta = { id: 'm', name: 'بوابة🎥'.repeat(18) }; S.changed(true, true); S.still.take(); });
+  await p.click('#bExport'); await p.click('#xsSheet'); await p.waitForSelector('#mSheet:not(.hidden)'); await p.click('#sheetSave');
+  const f = await downloads(p).wait('.png'); ok(f.name.endsWith(' - Clay - contact sheet.png') && pngSize(f.bytes).h === 321, 'one picture, two title lines: ' + f.name + ' ' + pngSize(f.bytes).h);
+  await p.keyboard.press('Escape'); await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 50; S.changed(true, true); S.still.take(); });
+  await p.click('#xsAll'); const z = await downloads(p).wait('.zip'), pngs = readZip(z.bytes).filter(x => x.name.endsWith('.png'));
+  ok(z.name.endsWith(' - Clay - pictures.zip') && pngs.map(x => x.name).join() === 'picture-01 - Clay.png,picture-02 - Clay.png', z.name); noErrors(p);
+});
+check('UX2 export parts: a refused Save holds one lock and Copy opens a folded prompt if needed', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await ux2Clip(p);
+  await p.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new Error('no clipboard'); }; document.execCommand = () => false;
+    window.__calls = 0; window.shotrefDesktop.saveBlob = () => new Promise(resolve => { window.__calls++; window.__refuse = () => resolve({ ok: false, error: 'disk full' }); });
+  });
+  await p.click('#props .sec:has(.promptbox) > h3'); await p.click('#xoCopyPrompt');
+  ok(await p.evaluate(() => { const e = document.activeElement; return e.matches('.promptbox') && e.selectionEnd === e.value.length && e.selectionStart === 0; }), 'clipboard fallback');
+  for (const id of ['xoPng', 'xoPack']) {
+    await p.evaluate(id => { window.__refuse = null; window.__calls = 0; document.getElementById(id).click(); }, id);
+    await p.waitForFunction(() => window.__refuse);
+    await p.evaluate(id => { document.getElementById(id).click(); document.querySelector('#xoAI').click(); }, id); await settle(p, 300);
+    ok((await exWin(p)).locked && await p.evaluate(() => window.__calls === 1), 'a second save started: ' + id);
+    await p.evaluate(() => window.__refuse()); await settle(p, 200);
+    ok(!(await exWin(p)).locked && /Couldn.t save/.test(await p.textContent('#toast')), 'failed save: ' + id);
+  }
+  noErrors(p);
+});
+check('UX2 export AI: the offline HTML makes one zip without a server', async ({ open, downloads }) => {
+  const p = await open(), requests = [];
+  p.on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()); });
+  await p.goto(require('url').pathToFileURL(path.join(DIST, 'ShotRef.html')).href);
+  await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await ux2Clip(p); const words = await p.inputValue('#props .promptbox');
+  await p.click('#xoAI'); const z = await downloads(p).wait('.zip'), f = readZip(z.bytes);
+  await p.waitForSelector('#exDoneBtn');
+  ok(!requests.length && (await dlNames(p)).length === 1 && await p.textContent('#exDoneT') === 'Files ready', 'network, extra download or wrong message: ' + requests.join());
+  ok(f.length === 4 && f[0].name.endsWith('.mp4') && f[0].data.toString('ascii', 4, 8) === 'ftyp' && f.some(x => x.name === 'Prompt.txt' && x.data.toString() === words + '\n'), 'entries: ' + f.map(x => x.name));
+  for (const name of ['1-start.png', '3-end.png']) {
+    const x = f.find(e => e.name === z.name.replace(/for AI\.zip$/, name)); ok(x && pngSize(x.data).w === 640 && pngSize(x.data).h === 360, name);
+  }
+  noErrors(p);
+});
+check('UX2 export 51: the Still upload instructions use the styled PNG names', async ({ open, fixtures, downloads }) => {
+  const p = await open(), ids = await lookScene(p), b64 = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  await p.evaluate(([id, b64]) => {
+    const S = window.__shotref; S.still.set(true); Object.assign(S.state.settings, { size: 640, style: 'depth' });
+    S.assets.ph1 = { kind: 'image', name: 'a.jpg', b64, mime: 'image/jpeg' }; S.state.objects.find(o => o.id === id).real = { text: 'Sam', photo: 'ph1' };
+    S.changed(true, true); S.still.take(); S.state.camera.base.f = 50; S.changed(true, true); S.still.take();
+  }, [ids.a, b64]);
+  await p.click('#bExport'); await p.click('#xsAll');
+  const f = readZip((await downloads(p).wait('.zip')).bytes), words = f.find(x => x.name === 'prompts.txt').data.toString();
+  for (const name of ['picture-01 - Depth.png', 'picture-02 - Depth.png']) {
+    ok(f.some(x => x.name === name) && words.includes('Upload: Image 1: ' + name + ', Image 2: Sam.jpg'), 'instructions: ' + words.split('\n').filter(x => x.startsWith('Upload:')).join('|'));
+  }
+  noErrors(p);
+});
+check('UX2 export parts: a second click waits for the sheet or picture save', async ({ freshContext, fixtures }) => {
+  const p = await desktopPage(freshContext), ids = await lookScene(p), b64 = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  await p.evaluate(([id, b64]) => {
+    const S = window.__shotref; S.still.set(true); S.state.settings.size = 640;
+    S.assets.ph1 = { kind: 'image', name: 'a.jpg', b64, mime: 'image/jpeg' }; S.state.objects.find(o => o.id === id).real = { text: 'Sam', photo: 'ph1' };
+    S.changed(true, true); S.still.take(); S.state.camera.base.f = 50; S.changed(true, true); S.still.take();
+    window.shotrefDesktop.saveBlob = () => new Promise(resolve => { window.__calls++; window.__cancelSave = () => resolve({ ok: false, canceled: true }); });
+  }, [ids.a, b64]);
+  await p.click('#bExport'); await p.click('#xsSheet'); await p.waitForSelector('#mSheet:not(.hidden)');
+  for (const id of ['sheetSave', 'xsSave', 'xsAll', 'xoUpload']) {
+    await p.evaluate(() => { window.__calls = 0; window.__cancelSave = null; }); await p.click('#' + id);
+    await p.waitForFunction(() => window.__cancelSave);
+    await p.evaluate(id => document.getElementById(id).click(), id); await settle(p, 200);
+    ok(await p.evaluate(() => window.__calls === 1 && document.querySelector('#app').inert), 'duplicate or unlocked save: ' + id);
+    await p.evaluate(() => window.__cancelSave()); await p.waitForFunction(() => !document.querySelector('#app').inert);
+    ok(/Save cancelled/.test(await toastText(p)), 'missing cancel: ' + id);
+    if (id === 'sheetSave') await p.keyboard.press('Escape');
+  }
+  noErrors(p);
+});
+/* end of UX2 export */
