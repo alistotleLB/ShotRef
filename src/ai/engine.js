@@ -253,11 +253,12 @@ export function createEngine(host) {
     if (d < 0.1) bad(src.item.name + ' is behind the camera at ' + fmt(t) + ' s, so it cannot be in focus there.');
     const f = host.rig.focus; return r4((f && f.of(src.item.id, t, pose.p, pose.tg)) || d); /* (a person: their face, as Follow Focus) */
   }
-  /* a move's focus by key (srcs: { t, src: an item's id or metres }): items stay sharp as they or the camera move (camera.focusOn), a change from one key to the
+  /* a move's focus by key (srcs: { t, src: an item's id or metres, null: the aim, before the first key that gives one }): items stay sharp as they or the camera move (camera.focusOn), a change from one key to the
      next is a focus pull; metres alone stay the keys' own distances */
   function byKey(c, srcs) {
     delete c.focusOn; delete c.pulls; delete c.fds; if (!srcs.some(k => typeof k.src === 'string')) return;
     c.pulls = []; if (typeof srcs[0].src === 'string') c.focusOn = srcs[0].src;
+    if (srcs[0].src == null) dofOf().auto = true; /* (sharp where it aims, until the first key that says otherwise) */
     srcs.forEach((k, i) => { if (i && k.src !== srcs[i - 1].src) c.pulls.push({ from: srcs[i - 1].src, to: k.src, t: srcs[i - 1].t, d: r4(k.t - srcs[i - 1].t) }); }); linkPulls(c);
   }
   /* a preset move (the Move tab's): from the camera as it is now, over the whole shot; a mounted camera stays mounted */
@@ -1245,9 +1246,10 @@ export function createEngine(host) {
         if (k.focus_on != null) fsrc = { item: find(k.focus_on, 'item to focus on') };
         else if (k.focus != null) fsrc = { m: fin(k.focus) && k.focus > 0 ? r4(clamp(k.focus, 0.1, REACH)) : bad('focus is the distance in metres.') };
         const t = Math.round(k.t * fps) / fps;
-        if (fsrc) { pose.fd = focusAt(pose, fsrc, t); srcs.push({ t, src: fsrc.item ? fsrc.item.id : fsrc.m }); } /* else the aim's distance: focus on what it aims at */
+        if (fsrc) pose.fd = focusAt(pose, fsrc, t); srcs.push({ t, src: !fsrc ? null : fsrc.item ? fsrc.item.id : fsrc.m }); /* else the aim's distance: focus on what it aims at */
         return { t, ...pose };
       });
+      list.forEach((k, i) => { const b = list[i - 1]; if (i && srcs[i].src && srcs[i].src === srcs[i - 1].src && JSON.stringify([k.p, k.tg, k.f, k.roll]) === JSON.stringify([b.p, b.tg, b.f, b.roll])) k.fd = b.fd; }); /* (a wait stays one, also when somebody walks up during it) */
       for (let i = 1; i < list.length; i++) if (list[i].t - list[i - 1].t < 0.5 / fps) bad('Two keys share the time ' + fmt(list[i].t) + ' s.');
       const notes = offNotes(subj);
       if (!fsrc && R.focus) R.focus.keep();

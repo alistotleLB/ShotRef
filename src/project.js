@@ -84,7 +84,7 @@ const has = (ids, v) => v != null && v !== '' && ids.has(String(v));
 const str = (v, d) => (typeof v === 'string' && v ? v : d);
 
 /* the shot camera (also used for each shot's saved camera): fills and repairs everything, drops references to objects that are gone */
-function cleanCamera(c, defaults, ids) {
+function cleanCamera(c, defaults, ids, fps = 30) {
   const dc = defaults.camera || {};
   const dcb = dc.base || { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 };
   const cb = isObj(c.base) ? c.base : {};
@@ -112,7 +112,7 @@ function cleanCamera(c, defaults, ids) {
     lookAtId: has(ids, c.lookAtId) ? String(c.lookAtId) : null,
     follow: c.follow === true,
   };
-  cleanFocus(out, v => has(ids, v), inTime); /* who is sharp: focusOn, pulls, fds (focus.js) */
+  cleanFocus(out, v => has(ids, v), inTime, fps, TIME_MAX); /* who is sharp: focusOn, pulls, fds (focus.js) */
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
   /* where on it: kept only with a kept mount and one of the known spots; null is the older free ride (a file from before spots) */
   if ('mount' in c || 'mountSpot' in c) out.mountSpot = out.mount && MOUNT_SPOT_NAMES.includes(c.mountSpot) ? c.mountSpot : null;
@@ -248,7 +248,7 @@ export function normalizeProject(raw, defaults = {}) {
   }
 
   /* camera */
-  st.camera = cleanCamera(src.camera, defaults, ids);
+  st.camera = cleanCamera(src.camera, defaults, ids, st.settings.fps);
 
   /* project name */
   if ('meta' in src) st.meta = isObj(src.meta) ? { ...src.meta, id: str(src.meta.id, uid()), name: typeof src.meta.name === 'string' ? src.meta.name : '' } : { id: uid(), name: '' };
@@ -258,7 +258,7 @@ export function normalizeProject(raw, defaults = {}) {
     const sid = new Set();
     st.shots = (Array.isArray(src.shots) ? src.shots : []).filter(x => isObj(x) && isObj(x.camera)).map(x => {
       let id = str(x.id, uid()); while (sid.has(id)) id = uid(); sid.add(id);
-      return { ...cleanOwn(x), id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5),
+      return { ...cleanOwn(x), id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids, st.settings.fps), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5),
         plate: cleanPlate('plate' in x ? x.plate : src.plate) }; /* its own location photo (a file from before shots had their own: the project's) */
     });
   }
