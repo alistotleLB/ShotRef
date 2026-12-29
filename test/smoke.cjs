@@ -28215,3 +28215,123 @@ check('UX2 export: leaving Export or editing stops the pending check', async ({ 
   }
   noErrors(p);
 });
+
+/* UX review round 1: start and takes */
+const keyTaken = (p, key) => p.evaluate(() => { window.__taken = null; window.addEventListener('keydown', e => { if (!/^(Control|Meta|Shift|Alt)$/.test(e.key)) window.__taken = e.defaultPrevented; }, { once: false }); }).then(() => p.keyboard.press(key)).then(() => p.evaluate(() => window.__taken));
+check('UX2 review start 1: Ctrl+S, Ctrl+O and Ctrl+Z work in Only the picture; Delete still does nothing there', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); const n = await nObj(p);
+  await p.keyboard.press('v'); await settle(p, 200); ok(!await p.isVisible('#top'), 'set-up');
+  ok(await keyTaken(p, 'Control+s') === true, 'Ctrl+S went to the browser'); await downloads(p).wait('.shotref');
+  await p.keyboard.press('Delete'); ok(await nObj(p) === n, 'Delete removed something nobody sees');
+  await p.keyboard.press('Control+z'); ok(await nObj(p) === n - 1, 'Ctrl+Z'); await p.keyboard.press('Control+y'); ok(await nObj(p) === n, 'Ctrl+Y');
+  ok(!await p.isVisible('#top'), 'a shortcut left Only the picture'); ok(await keyTaken(p, 'Control+o') === true, 'Ctrl+O went to the browser');
+  await p.keyboard.press('Escape'); await p.keyboard.press('v'); await p.evaluate(() => window.__shotref.select(window.__shotref.state.objects[0].id)); await p.keyboard.press('Control+d'); ok(await nObj(p) === n, 'Ctrl+D copied something nobody sees');
+  await p.evaluate(() => window.__shotref.saveProject(false)); await settle(p, 400); ok(await p.evaluate(() => { const t = document.querySelector('#toast'); return t.classList.contains('show') && getComputedStyle(t).visibility === 'visible'; }), 'the message about the save is hidden');
+  noErrors(p);
+});
+check('UX2 review start 2: saving the untouched example puts it in Recent projects and the autosave', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  await p.evaluate(() => window.__shotref.saveProject(false)); await recentNow(p); await settle(p, 900);
+  ok((await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'the saved example is not a Recent project');
+  ok(await p.evaluate(() => window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'the saved example is not autosaved');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state.objects.length >= 150, null, { timeout: 8000 }).catch(() => { throw new Error('a reload lost the saved example'); });
+  noPageErrors(p);
+});
+check('UX2 review start 3: an imported model says it moves in one piece, a built-in horse and a person do not', async ({ open }) => {
+  const p = await open(); await openFile(p, 'Horse.shotref', tplProject()); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].name = 'Horse'; S.changed(true, true); S.select('m1'); }); await settle(p, 300);
+  ok(/one piece/.test(await p.textContent('#props')), 'the imported horse has no advice');
+  for (const type of ['animal', 'person']) {
+    await p.evaluate(t => { const S = window.__shotref, o = S.addObject(t); o.real = { does: 'jumps' }; S.changed(true, true); S.select(o.id); }, type); await settle(p, 300);
+    ok(await p.isVisible('[data-role=does]') && !/one piece/.test(await p.textContent('#props')), type + ' moves its legs');
+  }
+  noErrors(p);
+});
+check('UX2 review start 4: edits thrown away for the example do not come back at the next start; an undo brings them back and they are kept', async ({ freshContext }) => {
+  for (const undo of [false, true]) {
+    const p = await desktopPage(freshContext); await settle(p, 600); await p.evaluate(() => { const S = window.__shotref; S.addObject('box').name = 'Thrown away'; S.changed(true); }); await settle(p, 900);
+    await p.evaluate(() => { window.__shotref.openDemo(); }); await waitOpen(p, 'mConfirm'); await p.click('#cfAlt'); await demoPlaying(p); await settle(p, 900);
+    if (undo) { await p.evaluate(() => window.__shotref.undo()); await settle(p, 900); }
+    await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1500);
+    const r = [await isOpen(p, 'mConfirm'), await p.evaluate(() => window.__shotref.state.objects.some(o => o.name === 'Thrown away'))];
+    ok(r.every(x => x === undo), (undo ? 'the undone project was lost ' : 'the thrown away edits came back ') + r); noPageErrors(p);
+  }
+});
+check('UX2 review start 6 and 7: shots made apart with one name are compared together, and Use is one undo step', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.changed(true, true); });
+  await addShotUI(p); await p.evaluate(() => { const S = window.__shotref; S.state.shots[1].name = 'لقطة 🎬'; S.switchShot(S.state.shots[0].id); }); /* both takes have these two */
+  const [t1, t2] = await p.evaluate(() => { const S = window.__shotref, a = (S.newTake(true), S.state.takes[0].id), b = S.state.takeId, add = d => { S.newShot(false); S.state.shots.find(s => s.id === S.state.shotId).name = 'Shot 2'; S.state.settings.duration = d; S.changed(true, true); S.switchShot(S.state.shots[0].id); }; add(1); S.switchTake(a); add(1); return [a, b]; });
+  await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA'); const list = () => p.$$eval('#cmpShot option', l => l.map(o => o.textContent));
+  ok((await list()).join('|') === 'Shot 1|Shot 2|لقطة 🎬' || (await list()).slice().sort().join('|') === ['Shot 1', 'Shot 2', 'لقطة 🎬'].sort().join('|'), 'the list: ' + await list());
+  await p.selectOption('#cmpShot', { label: 'Shot 2' }); await p.waitForSelector('#cmpUseA'); ok(await p.isVisible('#cmpImgA') && await p.isVisible('#cmpImgB'), 'one side lacks Shot 2');
+  /* the takes the other way round: the same shot stays picked */
+  const ids = await p.evaluate(() => [document.querySelector('#cmpA').value, document.querySelector('#cmpB').value]); await p.selectOption('#cmpA', ids[1]); await p.waitForSelector('#cmpUseA'); await p.selectOption('#cmpB', ids[0]); await p.waitForSelector('#cmpUseA');
+  ok(await p.evaluate(() => document.querySelector('#cmpShot').selectedOptions[0].textContent) === 'Shot 2' && await p.isVisible('#cmpImgA') && await p.isVisible('#cmpImgB'), 'another shot after changing sides');
+  const now = () => p.evaluate(() => { const S = window.__shotref; return [S.state.takeId, S.state.shotId && S.state.shots.find(s => s.id === S.state.shotId).name, S.history.at]; });
+  const was = await now(); ok(was[0] === t1 && was[1] === 'Shot 1', 'set-up ' + was);
+  await p.click(ids[1] === t2 ? '#cmpUseA' : '#cmpUseB'); await settle(p, 300); const used = await now();
+  ok(used[0] === t2 && used[1] === 'Shot 2' && used[2] === was[2] + 1, 'Use: ' + JSON.stringify([was, used]));
+  await p.evaluate(() => window.__shotref.undo()); ok(JSON.stringify(await now()) === JSON.stringify(was), 'one undo: ' + await now());
+  await p.evaluate(() => window.__shotref.redo()); ok(JSON.stringify(await now()) === JSON.stringify(used), 'redo: ' + await now());
+  /* two shots of one name in the same take: the one the other take lacks says whose it is */
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.state.shots.find(s => s.id === S.state.shotId).name = 'Shot 2'; S.changed(true, true); });
+  await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA'); ok((await list()).filter(x => x === 'Shot 2').length === 1 && (await list()).includes('Shot 2 (Take 2)'), 'two entries look the same: ' + await list());
+  noErrors(p);
+}, { timeout: 60000 });
+check('UX2 review start 8: Back to start and out again leaves the example as it was, and picking it again asks nothing', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  for (const out of ['Escape', '×']) {
+    await p.click('#backStart'); await waitOpen(p, 'mStart'); if (out === 'Escape') await p.keyboard.press('Escape'); else await p.click('#mStart .x'); await settle(p, 400);
+    ok(!await isOpen(p, 'mStart') && !await p.evaluate(() => window.__shotref.tour.active()) && await nObj(p) >= 150, out + ' started the guide over the example');
+  }
+  await p.click('#backStart'); await p.click('#stDemo'); await settle(p, 300); ok(!await isOpen(p, 'mConfirm'), 'asked about an untouched example'); await demoPlaying(p);
+  ok(await p.inputValue('#projName') === 'Car chase example', 'its name: ' + await p.inputValue('#projName'));
+  /* changed: it asks, and calls it what the button said */
+  await dirtyEdit(p); await p.click('#backStart'); await p.click('#stDemo'); await waitOpen(p, 'mConfirm'); ok(/example/.test(await p.textContent('#cfText')), await p.textContent('#cfText')); await p.keyboard.press('Escape'); ok(await nObj(p) > 150, 'lost the change');
+  noPageErrors(p);
+});
+check('UX2 review start 9: words typed in the untouched example are autosaved while they are typed', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p); await p.click('#bPlay');
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'person').id); }); await settle(p, 300);
+  await p.locator('.lookbox').first().fill('محقق متعب 🕵️'); await settle(p, 900);
+  ok(await p.evaluate(() => document.activeElement.classList.contains('lookbox') && window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'not autosaved before the box is left'); noPageErrors(p);
+});
+check('UX2 review start 10: Keep the proportions stays off after undo and redo, and is on again in another project', async ({ open }) => {
+  const p = await open(); await openFile(p, 'A.shotref', tplProject()); await p.evaluate(() => window.__shotref.select('m1')); const keep = p.getByLabel('Keep the proportions'), w = p.getByLabel('Width in metres', { exact: true });
+  await w.waitFor(); await keep.uncheck(); await w.fill('3'); await w.press('Enter'); await settle(p, 200);
+  for (const way of ['undo', 'redo']) { await p.evaluate(k => { window.__shotref[k](); window.__shotref.select('m1'); }, way); await settle(p, 300); ok(!await keep.isChecked(), 'ticked again after ' + way); }
+  await openFile(p, 'B.shotref', tplProject()); await p.evaluate(() => window.__shotref.select('m1')); await w.waitFor(); ok(await keep.isChecked(), 'another project took the choice over'); noErrors(p);
+});
+/* pictures inside models wait until __letGo(), so a model is still loading for as long as a check needs */
+const slowModels = p => p.evaluate(() => { const was = window.createImageBitmap; const gate = new Promise(r => { window.__letGo = r; }); window.createImageBitmap = async (...a) => { await gate; return was.apply(window, a); }; });
+const slowProject = n => { const x = JSON.parse(tplProject()); x.assets.a1.b64 = fs.readFileSync(path.join(__dirname, 'fixtures', 'texcube.glb')).toString('base64'); x.state.plate = null; delete x.assets.ph1; for (let i = 0; i < n; i++) x.state.objects.push({ id: 'p' + i, type: 'person', name: 'P' + i, color: '#3366aa', base: { p: [i % 10 * 2 - 9, 0, Math.floor(i / 10) * -2], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }); return JSON.stringify(x); };
+check('UX2 review start 11: a model that finishes loading during the automatic check starts it again; a real edit still stops it', async ({ open }) => {
+  for (const edit of [false, true]) {
+    const p = await open(); await slowModels(p); await openFile(p, 'Slow.shotref', slowProject(100));
+    await p.evaluate(edit => { document.querySelector('#bExport').click(); window.__cut = false; const o = new MutationObserver(() => { if (!document.querySelector('#xoCheck:disabled')) return; o.disconnect(); setTimeout(() => { window.__cut = !!document.querySelector('#xoCheck:disabled'); window.__letGo(); if (edit) { const S = window.__shotref; S.state.objects.find(x => x.id === 'p3').base.p[0] += 1; S.changed(true); } }, 60); }); o.observe(document.querySelector('#props'), { childList: true, subtree: true }); }, edit);
+    await p.waitForFunction(() => window.__cut); await p.waitForFunction(() => window.__shotref.modelParsed('a1')); await p.waitForSelector('#xoCheck:not(:disabled)', { timeout: 30000 }); await settle(p, 300);
+    const t = await p.textContent('#xoCheck'); ok(t === (edit ? 'Check for problems' : 'Check again'), (edit ? 'after an edit: ' : 'gave up: ') + t); ok(edit || await p.isHidden('#xoCheckOld'), 'the result is already old'); noErrors(p);
+  }
+}, { timeout: 90000 });
+check('UX2 review start 12: Go back to it asks nothing when only a model of the new scene finished loading', async ({ open }) => {
+  const p = await open(); await openFile(p, 'Slow.shotref', slowProject(0)); await p.waitForFunction(() => window.__shotref.modelParsed('a1')); const id = await p.evaluate(async () => (await window.__shotref.tpls.save('Slow cube')).rec.id);
+  const bay = JSON.stringify({ app: 'ShotRef', version: 2, state: { camera: { base: { p: [0, 1.6, 6], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [{ id: 'b1', type: 'box', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } }] }, assets: {} });
+  await openFile(p, 'Bay.shotref', bay); await settle(p, 900); await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 700); /* (the model must not come back with the autosave) */
+  await p.evaluate(() => window.__shotref.tpls.read()); await openFile(p, 'Bay.shotref', bay); await slowModels(p);
+  await fileCmd(p, 'new'); await p.click('[data-tv=mine]'); await p.dblclick('#startGrid .card[data-kind="my:' + id + '"]'); await settle(p, 500);
+  ok(await p.evaluate(() => !window.__shotref.modelParsed(window.__shotref.state.objects.find(o => o.type === 'model').asset)), 'set-up: it loaded too soon'); await p.evaluate(() => window.__letGo()); await settle(p, 900);
+  await p.click('#toast .tact'); await settle(p, 400); ok(!await isOpen(p, 'mConfirm') && await p.evaluate(() => window.__shotref.docInfo().name) === 'Bay.shotref', 'asked about changes nobody made'); noErrors(p);
+});
+check('UX2 review start 13: rain and snow leave the "Nothing moves yet" links; a pose at a moment ends them', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty')); if (!await p.isVisible('#tlBody')) await p.click('#bTracks');
+  for (const fall of ['rain', 'snow']) {
+    await p.evaluate(f => { const S = window.__shotref; S.state.settings.weather = { fall: f, amount: 0.5 }; S.changed(true, true); }, fall); await p.click('[data-step=build]'); await settle(p, 300); ok(await p.isVisible('#tlGuide'), 'no walk link in ' + fall);
+    await p.click('[data-step=frame]'); await settle(p, 300); ok(await p.isVisible('#frameGuide'), 'no camera link in ' + fall);
+  }
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 300); ok(!await p.isVisible('#tlGuide') && !await p.isVisible('#frameGuide'), 'they stayed with movement'); noErrors(p);
+});
+check('UX2 review start 14: New after an untouched Empty stage asks nothing on the web, and undo brings the stage back', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=t-walk]'); await settle(p, 400); ok(!await isOpen(p, 'mConfirm') && await nObj(p) > 0, 'asked about an empty stage');
+  await p.evaluate(() => window.__shotref.undo()); ok(await nObj(p) === 0, 'undo'); await dirtyEdit(p);
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400); ok(await isOpen(p, 'mConfirm') && await nObj(p) === 1, 'a stage with something on it must ask'); noErrors(p);
+});
