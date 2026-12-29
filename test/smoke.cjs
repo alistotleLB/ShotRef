@@ -28386,4 +28386,10 @@ check('UX2 review S18: what a long recorded move and a deleted person leave of t
     return out; });
   ok(r.one < 0.0045 && r.cut < 0.0045, 'kept: ' + JSON.stringify(r)); noErrors(p);
 });
+check('UX2 review A10, assistant: a shorter length from the assistant that fits the camera move into the shot takes the focus changes along; one that leaves the move alone leaves them alone', async ({ open }) => {
+  const p = await open(); await focusScene(p); const r = await p.evaluate(() => { const S = window.__shotref, c = () => S.state.camera, k = (t, x, more = {}) => ({ t, p: [x, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd: 6, ...more }), out = {};
+    for (const [n, ks] of [['plain', [k(0, 0), k(4, 2)]], ['paced', [k(0, 0, { sp: 1 }), k(4, 2, { sp: 1 })]]]) { S.state.settings.duration = 5; delete c().pulls; c().keys = ks; S.focus.start('ann'); S.focus.pull(2, 'bo', 1); S.changed(true, true); const z = c().keys[c().keys.length - 1].t; S.ai.run('set_scene', { duration: 3 }); S.ai.finish(); out[n] = { z, last: c().keys[c().keys.length - 1].t, pull: c().pulls.map(q => [q.t, q.d]), end: S.state.settings.duration - 1 / S.state.settings.fps }; }
+    S.state.settings.duration = 5; c().keys = [k(0, 0), k(2, 2)]; S.focus.start('ann'); c().pulls = [{ from: 'ann', to: 'bo', t: 1, d: 1 }]; S.changed(true, true); S.ai.run('set_scene', { duration: 3 }); S.ai.finish(); out.alone = c().pulls.map(q => [q.t, q.d]); return out; });
+  for (const n of ['plain', 'paced']) { const q = r[n], f = q.last / q.z; ok(f < 0.8 && Math.abs(q.pull[0][0] - 2 * f) < 0.05 && Math.abs(q.pull[0][1] - f) < 0.09 && q.pull[0][0] + q.pull[0][1] <= q.end + 1e-6, n + ': ' + JSON.stringify(q)); } ok(JSON.stringify(r.alone) === '[[1,1]]', 'left alone: ' + JSON.stringify(r.alone)); noErrors(p);
+});
 /* ---- end of UX review round 1: focus and length ---- */
