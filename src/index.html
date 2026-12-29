@@ -86,6 +86,14 @@ aside{background:var(--panel);overflow:auto}
 .olh:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
 .olh ~ .ol{padding-left:27px}
 .olsep{height:1px;background:var(--line);margin:6px 8px 0}
+/* Keep the original workspace laid out underneath, including the paused playhead and panel scroll positions. */
+body.pictureOnly #app>:not(#vp),body.pictureOnly #vp>:not(#c,#camFrame,#lookView),body.pictureOnly #guides,body.pictureOnly #lookBar,body.pictureOnly #assistant,body.pictureOnly #tip,body.pictureOnly #toast{visibility:hidden!important}
+body.pictureOnly #vp{position:fixed;inset:0;z-index:40;grid-area:auto;background:#08090b}
+body.pictureOnly #vp *{pointer-events:none!important}
+body.pictureOnly #camFrame{border:0;box-shadow:none;outline:none}
+body.pictureOnly #lookImg{padding:0}
+body.pictureOnly #vp::after{content:'Only the picture  ·  Esc brings the panels back';position:absolute;z-index:9;bottom:22px;left:50%;transform:translateX(-50%);padding:9px 16px;background:rgba(15,16,19,.86);border-radius:6px;color:var(--ink);animation:pictureHint 4s forwards;pointer-events:none}
+@keyframes pictureHint{0%,85%{opacity:1}100%{opacity:0;visibility:hidden}}
 #vp{grid-area:vp;position:relative;overflow:hidden;background:#0e0f11}
 #c{position:absolute;inset:0;width:100%;height:100%;display:block;outline:none}
 .ov{position:absolute;pointer-events:none}
@@ -373,6 +381,14 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 .stylechips{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
 .stylechips button{display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:4px;font-size:12px}
 .stylechips .sw{height:22px;border-radius:4px}
+#timeRail{display:none}
+#app:not(.still) #tl.closed #timeRail,#app.exportStep:not(.still) #timeRail{display:block}
+#timeRail{appearance:none;flex:none;height:24px;width:calc(100% - 24px);margin:0 12px;padding:0;background:none;cursor:ew-resize;touch-action:none}
+#timeRail::-moz-range-track{height:5px;border-radius:4px;background:var(--line2)}
+#timeRail::-moz-range-progress{height:5px;border-radius:4px;background:var(--acc)}
+#timeRail::-moz-range-thumb{width:12px;height:12px;border:3px solid var(--acc);border-radius:50%;background:white}
+#timeRail::-webkit-slider-runnable-track{height:5px;border-radius:4px;background:linear-gradient(to right,var(--acc) var(--played,0%),var(--line2) var(--played,0%))}
+#timeRail::-webkit-slider-thumb{appearance:none;width:18px;height:18px;border-radius:50%;border:3px solid var(--acc);background:white;margin-top:-6.5px}
 #tlBar{display:flex;align-items:center;gap:16px;padding:5px 10px;border-bottom:1px solid var(--line)}
 .tlc{display:flex;align-items:center;gap:8px}
 #tlBar label{display:flex;align-items:center;gap:5px;color:var(--mute)}
@@ -635,23 +651,20 @@ button.link:hover{background:none;color:var(--ink)}
 .startgrid .pic{width:100%;aspect-ratio:16/9;border-radius:6px;background:var(--bg);overflow:hidden;display:flex;align-items:center;justify-content:center;margin-bottom:3px;flex:none}
 .startgrid .pic img{width:100%;height:100%;object-fit:cover;display:block}
 .startgrid .pic{position:relative}
-/* the Templates window: a list on the left, the cards (they scroll), a strip about the picked one. On the first run only the cards show */
-#mStart .dlg{width:min(1120px,94vw)}
+/* One grid for New and first launch. Only personal templates need the management strip. */
+#mStart .dlg{width:min(1120px,94vw);max-height:94vh}
 .tplside,.tplstrip{display:none}
-#mStart.pick .dlg{display:flex;flex-direction:column;overflow:hidden;max-height:94vh}
-#mStart.pick .tplbody{display:grid;grid-template-columns:128px minmax(0,1fr);gap:12px;margin-top:10px;flex:0 1 432px;min-height:120px}
-#mStart.pick .startgrid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr));align-content:start;overflow:auto;scrollbar-gutter:stable;margin:0 -8px 0 0;padding:3px 8px 3px 3px}
-#mStart.pick .startgrid .card b{padding:0 1px}
-#mStart.pick .tplside{display:flex;flex-direction:column;gap:2px;padding-right:10px;border-right:1px solid var(--line)}
-.tplside button{background:none;text-align:left;color:var(--ink2);padding:7px 8px}
-.tplside button:hover{background:var(--panel2);color:var(--ink)}
-.tplside hr{width:100%;border:0;border-top:1px solid var(--line);margin:8px 0}
-.tplside #stHelp{margin-top:auto}
-.startgrid .mine{position:absolute;left:5px;top:5px;z-index:1;padding:1px 7px;border-radius:9px;background:rgba(14,15,18,.86);color:var(--ink);font-size:12px;line-height:17px}
+#mStart.pick .tplside{display:flex;flex-wrap:wrap;gap:8px;margin:3px 0 14px}
+.tplside #stHelp{margin-left:auto}
+#mStart.mine .startgrid{overflow:auto;align-content:start;height:min(390px,46vh);padding:4px}
+#backStart:not([hidden])~.brand{display:none}
+#backStart{color:var(--acc)}
+#tlGuide{margin:5px 0 0 190px;color:var(--ink2);font-size:12px}
+#shotSide #frameGuide{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;font-size:12px}
 .startgrid .none{grid-column:1/-1;max-width:430px;margin:56px auto 0;text-align:center;color:var(--ink2);line-height:1.5}
 .startgrid .none b{display:block;font-size:14px;color:var(--ink);margin-bottom:4px}
 .startgrid .card b{overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-#mStart.pick .tplstrip{display:flex;align-items:center;gap:10px;flex:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);min-height:70px}
+#mStart.mine .tplstrip{display:flex;align-items:center;gap:10px;flex:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);min-height:70px}
 .tplstrip>*{flex:none}
 .tplstrip .pic{width:100px;height:56px;border-radius:6px;overflow:hidden;background:var(--bg);display:flex;align-items:center;justify-content:center}
 .tplstrip .pic img{width:100%;height:100%;object-fit:cover;display:block}
@@ -680,7 +693,19 @@ body.simple #bUnkey:disabled{visibility:hidden} /* Simple: only where there is a
 #projName{background:transparent;border:1px solid transparent;color:#e9ebee;font-weight:600;width:140px;padding:4px 6px;border-radius:5px;flex:0 1 140px;text-overflow:ellipsis}
 #bTake{color:var(--ink2);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cmpgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px}
-.cmpgrid figure{margin:0}
+.cmpgrid figure{margin:0;min-width:0}
+#mCompare select,#cmpScrub{min-width:0}
+#mCompare label[for=cmpShot]{width:auto;flex:none}
+#cmpShot{max-width:26%}
+#cmpUseA,#cmpUseB,.cmpgrid figcaption,#bTake{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cmpUseA,#cmpUseB{max-width:24%}
+.cmpgrid img[hidden]{display:none}
+.cmpgrid img[hidden]+figcaption{white-space:normal;overflow-wrap:anywhere;margin:12% 8%;text-align:center}
+#ctxMenu .newChoice{width:268px;white-space:normal;overflow-wrap:anywhere}
+#ctxMenu .newChoice small{display:block;font-size:12px;font-weight:400;color:var(--mute);margin-top:3px}
+#ctxMenu button>span{min-width:0;overflow-wrap:anywhere}
+#toast,#cmpMsg{overflow-wrap:anywhere}
+#toast .tact{max-width:90%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .cmpgrid img{box-sizing:content-box;width:calc(100% - 2px);display:block;object-fit:contain;border-radius:6px;background:var(--bg);border:1px solid var(--line2)}
 .cmpgrid figcaption{font-size:13px;color:var(--mute);margin-top:4px}
 #projName::placeholder{color:var(--mute);font-weight:400}
@@ -1248,6 +1273,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 <div id="app">
   <header id="top">
     <div class="topL">
+      <button id="backStart" hidden>Back to start</button>
       <div class="brand" title="ShotRef"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><span class="name">Shot<span class="r">Ref</span></span> <small>Camera moves for AI video</small></div>
       <input id="projName" type="text" placeholder="Untitled scene" aria-label="Project name" title="Rename" spellcheck="false" maxlength="80" autocomplete="off">
       <button id="bTake" class="menubtn" aria-haspopup="menu" title="Takes: alternative versions of this scene you can switch between and compare">Take 1</button>
@@ -1350,9 +1376,10 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
         <button data-v="top" title="Overhead floor-plan view for blocking (T)">Top</button>
         <button data-v="camera" title="Look through the shot camera (C)">Camera</button>
       </div>
+        <button id="bOnly" class="icon" title="Only the picture (V)" aria-label="Only the picture"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
         <button id="bSplit" class="icon" aria-pressed="false" aria-label="Split view: editor and camera side by side" title="Split view: editor and camera side by side"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/></svg></button>
       </div>
-      <div id="shotSide"></div>
+      <div id="shotSide"><button id="frameGuide" class="link" hidden></button></div>
     </div>
     <div id="stillMoment" role="group" aria-label="Moment"><span class="lbl">Moment</span><input type="range" id="momentRange" min="0" max="119" step="1" value="0" aria-label="Moment"><span id="momentTxt"></span></div>
     <div id="strip" class="empty" role="group" aria-label="Film strip">
@@ -1362,6 +1389,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
       <p id="stripEmpty" class="note">Pictures you take appear here.</p>
       <button id="stripAll" title="Every picture as a PNG, plus the prompts, in one zip" hidden>Save all</button>
     </div>
+    <input type="range" min="0" max="1" step="1" value="0" id="timeRail" aria-label="Playhead">
     <div id="tlBar">
       <div class="tlc">
       <div class="tp">
@@ -1391,6 +1419,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div id="tlBody">
       <div class="tlr" id="tlRuler"><div class="lab" style="cursor:default;color:var(--mute)">Tracks</div><div class="lane" id="rulerLane"></div></div>
       <div id="tlRows"></div>
+      <div id="tlGuide" hidden>Nothing moves yet. <button class="link" id="walkGuide"></button></div>
       <div id="tlHead"></div>
       <div id="keyBox" class="ov"></div>
     </div>
@@ -1439,13 +1468,13 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 <div id="mCompare" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mCompareT"><div class="dlg" style="width:min(940px,96vw)">
   <button class="x" data-close aria-label="Close">×</button>
   <h2 id="mCompareT">Compare takes</h2>
-  <div class="row" style="gap:10px;margin-top:8px"><select id="cmpA" class="grow" aria-label="Left take"></select><span class="note" style="margin:0">vs</span><select id="cmpB" class="grow" aria-label="Right take"></select><button id="cmpGo" class="primary">Render</button><button id="cmpCancel" hidden>Cancel</button></div>
+  <div class="row" style="gap:10px;margin-top:8px"><label for="cmpShot">Shot</label><select id="cmpShot"></select><select id="cmpA" class="grow" aria-label="Left take"></select><span class="note" style="margin:0">vs</span><select id="cmpB" class="grow" aria-label="Right take"></select><button id="cmpGo" hidden>Try again</button><button id="cmpCancel" hidden>Cancel</button></div>
   <p class="note" id="cmpMsg" role="status"></p>
   <div id="cmpView" hidden>
     <div class="cmpgrid"><figure><img id="cmpImgA" alt="Left take"><figcaption id="cmpLA"></figcaption></figure><figure><img id="cmpImgB" alt="Right take"><figcaption id="cmpLB"></figcaption></figure></div>
-    <div class="row" style="gap:8px;margin-top:8px"><button id="cmpPlay" aria-label="Play or pause">❚❚</button><input id="cmpScrub" type="range" min="0" max="1" step="0.001" class="grow" aria-label="Position in the shot"><button id="cmpUseB" title="Switch the scene to the right-hand take">Use right take</button></div>
+    <div class="row" style="gap:8px;margin-top:8px"><button id="cmpPlay" aria-label="Play or pause">❚❚</button><input id="cmpScrub" type="range" min="0" max="1" step="0.001" class="grow" aria-label="Position in the shot"><button id="cmpUseA"></button><button id="cmpUseB"></button></div>
   </div>
-  <p class="note">Plays each take side by side.</p>
+
 </div></div>
 
 <div id="mSheet" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mSheetT"><div class="dlg" style="width:min(900px,96vw)">
@@ -1465,12 +1494,12 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div id="helpQuick" role="tabpanel" aria-labelledby="htTour" hidden>
   <div class="btns" id="helpTour" style="margin:10px 0 4px;justify-content:flex-start;align-items:center;flex-wrap:wrap"><span class="note" id="helpTourLead" style="margin:0 4px 0 0"></span><button id="helpTourQuick"></button><button id="helpTourHands"></button></div>
   <ol class="steps">
-    <li><b>Start.</b> Pick a template (File, then New), or add people and props from the Add tab: click a tile, then click the floor.</li>
-    <li><b>Block it.</b> Drag people and props across the floor. Drag the orange ring to turn them.</li>
+    <li><b>Start.</b> Choose File, then New for templates and Show me how. Or add people and props from the Add tab: click a tile, then click the floor.</li>
+    <li><b>Block it.</b> Drag people and props across the floor. Drag the orange ring to turn them. Type a prop’s width, depth or height in metres. Untick Keep the proportions to change one side.</li>
     <li><b>Move people.</b> Select a person, pick Walk… in the box under the picture, then say where to.</li>
-    <li><b>Right-click anything</b> to see what you can do with it.</li>
+    <li><b>Right-click anything</b> to see what you can do with it. Choose + New for a shot (another angle) or take (another try). Right-click + New to rename the first take.</li>
     <li><b>Frame the shot.</b> Go to step 2 Frame. Drag to look around, scroll to move in or out.</li>
-    <li><b>Make the move.</b> Pick Camera…, then Move… in the box under the picture. Or press Set start, reframe, press Set end.</li>
+    <li><b>Make the move.</b> Pick Camera…, then Move… in the box under the picture. Or press Set start, reframe, press Set end. Drag the time bar when Tracks is closed. Press V for Only the picture and Esc to return.</li>
     <li><b>Export.</b> In step 3, click <b>Export for AI</b> for one zip with the current shot’s video, prompt, first and last frames and any Real look photos the prompt names. For just the video, click Save beside Video. Change sets the size, frame rate and style.</li>
   </ol>
   <p class="note">Autosaved <span data-where>in this browser</span>. Use <b>Save</b> for a file you can reopen anywhere.</p>
@@ -1478,6 +1507,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div id="helpKeys" role="tabpanel" aria-labelledby="htKeys" hidden>
   <div class="help-grid">
     <div><span class="kbd">Space</span></div><div>Play / pause</div>
+    <div><span class="kbd">V</span></div><div>Only the picture. Press Esc or V to bring the panels back.</div>
     <div><span class="kbd">1</span> <span class="kbd">2</span> <span class="kbd">3</span></div><div>Step 1 Build · step 2 Frame (camera view) · step 3 Export</div>
     <div><span class="kbd">C</span> · <span class="kbd">T</span></div><div>Camera view · Top view</div>
     <div><span class="kbd">R</span></div><div>Record a camera move from the view you are in (press again to stop). While recording, the mouse and W A S D Q E steer the camera.</div>
@@ -1519,13 +1549,13 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div class="startsteps" id="startSteps" hidden></div>
   <p class="startpick" id="startPick" hidden></p>
   <div class="tplbody">
-    <div class="tplside" id="tplSide" role="group" aria-label="Which templates"><button data-tv="all">All</button><button data-tv="built">Built-in</button><button data-tv="mine">My templates</button><hr><button id="tplAdd">Add from a file…</button><button id="stHelp">Quick start</button></div>
+    <div class="tplside" id="tplSide" role="group" aria-label="Which templates"><button data-tv="built">Built-in</button><button data-tv="mine">My templates</button><button id="tplAdd">Add from a file…</button><button id="stHelp">Show me how</button><button id="tplOpen">Open a project</button></div>
     <div class="startgrid" id="startGrid"></div>
   </div>
   <div class="tplstrip" id="tplStrip"><div class="pic" id="tplPic" aria-hidden="true"></div>
     <div class="what"><b id="tplTitle"></b><input type="text" id="tplName" aria-label="Template name" maxlength="60" spellcheck="false"><p id="tplNote"></p></div>
     <button id="tplFile">Save as file…</button><button id="tplDel" class="danger">Delete</button><button id="tplGo" class="primary">Start from this</button></div>
-  <div class="startlinks" id="stFirst" style="display:none"><button type="button" class="link" id="stDemo"></button><span aria-hidden="true">·</span><button type="button" class="link" id="stOpen"></button></div>
+  <div class="startlinks" id="stFirst" style="display:none"><button type="button" class="link" id="stGuide"></button><span aria-hidden="true">·</span><button type="button" class="link" id="stDemo"></button><span aria-hidden="true">·</span><button type="button" class="link" id="stOpen"></button></div>
 </div></div>
 
 <!-- File > Save as template… -->

@@ -16,7 +16,10 @@ export const TOUR_COPY = {
     title: 'Make a reference clip for your AI video',
     line: 'Block the shot. Move the camera. Guide the AI.',
     pick: 'Pick a starting point:',
-    demo: 'Watch a 30-second demo first',
+    demo: 'Look around in an example (car chase)',
+    guide: 'Show me how, step by step',
+    walk: 'Show me how to make someone walk',
+    move: 'Show me how to move the camera',
     open: 'Open a project',
     // the row of the three steps under the heading (first run only), as on the step pills
     steps: ['Build', 'Frame', 'Export'],
@@ -101,7 +104,7 @@ export const TOUR_COPY = {
     },
     'b-timeline': {
       title: 'The timeline',
-      text: 'Play the shot here. Your shots are in the row above. In Build and Frame, open Tracks to drag the playhead and see keyframes as diamonds.',
+      text: 'Each diamond is a moment you set. Drag one to change when it happens.',
     },
     'b-file': {
       title: 'The File menu',
@@ -185,11 +188,11 @@ export const TOUR_COPY = {
     },
     'h-shots': {
       title: 'Shots',
-      text: 'Your shots appear in this row, and + New shot adds another camera setup.',
+      text: 'Choose + New, then New shot for another angle on the same action.',
     },
     'h-take': {
       title: 'Takes',
-      text: 'Take saves an alternative version of the whole scene. Switch between takes to compare ideas.',
+      text: 'Choose + New, then New take for another try at the whole scene. The Take menu appears above when you have two.',
     },
     'h-gear': {
       title: 'Advanced mode',

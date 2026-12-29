@@ -10,6 +10,11 @@ The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the revi
 - **Export** (22, idea 2). Check the shot and play it with the editing tools tucked away. Export for AI puts the current video, prompt, first and last frames and any Real look photos named in the prompt in one zip. You can also save individual parts or export every shot as a separate video.
 - **Contact sheets** (23, 50). Make a sheet with just one shot or picture. Long titles and shot names wrap to two lines. Hover over a shortened shot name below the picture to read it in full.
 - **File names** (51). Clay, Depth and Normals exports include the style in their names.
+- **Start and New scene** (47–49, idea 7). Pick from the same cards in both windows. The car chase example has a way back and stays out of autosave and Recent projects until edited. Start fresh from a saved file without a question and use Go back to it to return. Empty tracks and Frame link to short guides.
+- **Shots and takes** (25, 45, idea 9). Choose + New for another camera angle or another take. Compare the same shot on both sides and use the take you prefer. If a take lacks that shot, the comparison says so.
+- **Tour** (46). Each step reveals the controls it describes. Ending or skipping restores your workspace.
+- **Size and Real look** (24, 52). Type width, depth or height in metres for one prop or several. Keep the proportions starts on. What it does uses a relevant example or stays blank.
+- **Playback** (ideas 4 and 8). Drag the time bar with Tracks closed. Press V for Only the picture and Esc to return. The automatic Export check gives time back to playback and clicks between batches and stops on edits or leaving Export.
 
 ## 1.21.0 (2026-12-29)
 

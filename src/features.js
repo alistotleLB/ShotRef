@@ -24,7 +24,17 @@ export function hasFeature(name) {
 }
 
 const NO_NET = 'claude.ai lets the page use no network.';
+/* These controls share the same page code and need no new preload or file permission. */
+const sharedControls = [
+  ['start', 'New scene, example, guides and return to the previous saved scene'],
+  ['takes', 'Shots, takes and a shared shot for comparison'],
+  ['tour', 'Open the controls for each tour step and restore the workspace'],
+  ['metres', 'Prop dimensions in metres, Keep the proportions and Real look examples'],
+  ['view', 'Closed-track time bar and Only the picture'],
+  ['shot-check', 'Background shot check in Export'],
+];
 export const WHERE = [
+  ...sharedControls.map(([id, name]) => ({ id, name, desktop: true, web: true, claude: true, has: () => true, uses: [], bridge: [] })),
   { id: 'assistant', name: 'AI assistant with your own API key', desktop: true, web: true, claude: false, why: { claude: NO_NET }, has: () => platform.ai.available(), uses: ['ai'], bridge: ['ai'] },
   { id: 'connector', name: 'Building from the Claude desktop app', desktop: true, web: false, claude: false, why: { web: 'The Claude app can only reach a program on the computer, not a browser tab.', claude: NO_NET }, has: () => platform.connector.available(), uses: ['connector'], bridge: ['link'] },
   { id: 'polypizza', name: 'Find a model: Poly Pizza', desktop: true, web: false, claude: false, why: { web: 'ShotRef\'s own Poly Pizza key can\'t be put in a public page.', claude: NO_NET }, has: () => platform.models.available(), uses: ['models'], bridge: ['models'] },
