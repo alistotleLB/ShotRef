@@ -14,7 +14,7 @@ import { NATURAL_MAX } from './motion.js';
 import { normalizeKitList } from './kits.js';
 import { cleanReal, cleanOwn } from './look.js';
 import { goodWay } from './campath.js';
-import { cleanFocus } from './focus.js';
+import { cleanFocus, timedFocus } from './focus.js';
 export const LAG_MAX = 2; /* operator lag, per shot camera */
 
 export const FORMAT_VERSION = 2;
@@ -113,6 +113,7 @@ function cleanCamera(c, defaults, ids, fps = 30) {
     follow: c.follow === true,
   };
   cleanFocus(out, v => has(ids, v), inTime, fps, TIME_MAX); /* who is sharp: focusOn, pulls, fds (focus.js) */
+  if ('cutEnd' in out && (out.cutEnd !== true)) delete out.cutEnd; /* the shot's end was cut off on purpose: also a key one frame past it is hidden, not rounding */
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
   /* where on it: kept only with a kept mount and one of the known spots; null is the older free ride (a file from before spots) */
   if ('mount' in c || 'mountSpot' in c) out.mountSpot = out.mount && MOUNT_SPOT_NAMES.includes(c.mountSpot) ? c.mountSpot : null;
@@ -120,12 +121,12 @@ function cleanCamera(c, defaults, ids, fps = 30) {
 }
 
 /* Still mode's own framing on a shot whose camera has a move (stillCams[shot id, or '_' without a shots list]): one pose with what it rides on, looks at and
-   keeps sharp (focusOn), and its own blur (dof). Kept only for shots that are there and have keys, and only with those fields: focus changes over time (pulls, fds) are never a picture's */
+   keeps sharp (focusOn), and its own blur (dof). Kept only for shots that are there and have keys (or focus changes over time), and only with those fields: focus changes over time (pulls, fds) are never a picture's */
 function cleanStillCams(l, st, defaults, ids) {
   const cams = new Map(st.shots && st.shots.length ? st.shots.map(s => [s.id, s.camera]) : [['_', st.camera]]), out = [];
   if (st.shotId && cams.has(st.shotId)) cams.set(st.shotId, st.camera);
   for (const [k, v] of isObj(l) ? Object.entries(l) : []) {
-    if (!isObj(v) || !Array.isArray(v.p) || !Array.isArray(v.tg) || !cams.has(k) || !cams.get(k).keys.length) continue;
+    if (!isObj(v) || !Array.isArray(v.p) || !Array.isArray(v.tg) || !cams.has(k) || !(cams.get(k).keys.length || timedFocus(cams.get(k)))) continue;
     const shot = cams.get(k).dof, dof = { ...(isObj(v.dof) ? v.dof : shot), ...(!isObj(v.dof) && typeof v.auto === 'boolean' ? { auto: v.auto } : {}) };
     const c = cleanCamera({ base: { p: v.p, tg: v.tg, f: v.f, roll: v.roll, fd: v.fd }, lookAtId: v.lookAtId, follow: v.follow, mount: v.mount, mountSpot: v.mountSpot, focusOn: v.focusOn, dof }, defaults, ids), b = c.base;
     out.push([k, { p: b.p, tg: b.tg, f: b.f, roll: b.roll, fd: b.fd, lookAtId: c.lookAtId, follow: c.follow && !!c.lookAtId, mount: c.mount, mountSpot: c.mountSpot, dof: c.dof, ...(typeof c.focusOn === 'string' ? { focusOn: c.focusOn } : {}) }]);
