@@ -36,6 +36,11 @@ export const firstSharp = c => (c.pulls && c.pulls.length && c.pulls[0].from != 
 export const pullAt = (c, t) => (c.pulls || []).reduce((n, p, i) => (t > p.t + 1e-6 ? i : n), -1);
 export const sharpAt = (c, t) => { const i = pullAt(c, t); return i < 0 ? firstSharp(c) : c.pulls[i].to; };
 
+/* is a pull under way at t? (then what is sharp is a distance between the two, not the one it goes to) */
+export const pulling = (c, t) => (c.pulls || []).some(p => t > p.t && t < p.t + p.d);
+/* does the focus of this camera change over time by its own fields: a pull, or a kept distance that is in use */
+export const timedFocus = c => !!c && ((Array.isArray(c.pulls) && c.pulls.length > 0) || (!c.focusOn && !(c.dof && c.dof.auto) && Array.isArray(c.fds) && c.fds.some(k => Math.abs(k.fd - c.fds[0].fd) > 0.01)));
+
 /* in time order, each from what the one before went to; one that goes nowhere is left out. focusOn is always who is sharp first */
 export function linkPulls(c) {
   if (!Array.isArray(c.pulls)) return;
