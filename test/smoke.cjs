@@ -29230,4 +29230,13 @@ check('UX2 round 2 takes S14: New asks before it replaces an empty stage with a 
   }
   await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); S.addObject('box'); S.changed(true, true); S.state.objects.length = 0; S.changed(true, true); }); ok(!await pick(), 'a bare stage asked'); ok(await nObj(p) > 0, 'nothing opened'); noErrors(p);
 });
+check('UX2 round 2 sizes A17: the assistant cannot stretch an animal out of shape either; one number still makes it bigger, and a box still stretches', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, run = items => { let x; try { x = JSON.stringify(S.ai.run('change_items', { items })); } catch (e) { x = String(e && e.message || e); } S.ai.finish(); return x; }, of = t => S.state.objects.find(o => o.type === t);
+    S.addObject('animal', null, false, [2, 0, 0]); S.changed(true, true); const a = of('animal'), was = a.base.s.slice(), said = run([{ id: a.id, scale: [1, 3, 1] }]), after = of('animal').base.s.slice();
+    run([{ id: a.id, scale: 2 }]); const big = of('animal').base.s.slice(); run([{ id: of('box').id, scale: [1, 3, 1] }]); return { was, said, after, big, box: of('box').base.s };
+  });
+  ok(JSON.stringify(r.after) === JSON.stringify(r.was) && /one number/.test(r.said), 'refused: ' + r.said + ' ' + r.after); ok(r.big.join() === '2,2,2' && r.box.join() === '1,3,1', r.big + ' / ' + r.box); noErrors(p);
+});
 /* ==== end of UX review round 2: people, sizes, takes ==== */

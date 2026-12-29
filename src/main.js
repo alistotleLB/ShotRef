@@ -16916,7 +16916,7 @@ const aiEngineCore = createEngine({
   plan: aiPlan, /* look_from_above: the set drawn from above */
   LENS: [LENS_MIN, LENS_MAX], LAG_MAX, NATURAL_MAX,
   /* edits that move a mount spot or a car's seats take the camera on that spot and the riders with them (as the panel's controls do) */
-  reseatSpot, seatsOf, reseatRiders,
+  reseatSpot, oneShape, seatsOf, reseatRiders,
   /* a vehicle's kind (VEHICLE_KINDS): switchKind moves the riders and the dashcam with the seats, no undo step or message */
   VEHICLE_KINDS, vehicleKind, switchKind, setWheelSide, TREE_KINDS, treeKind, ANIMAL_KINDS, animalKind, ANIMAL_POSES, setAnimalPose, /* (switchKind does a tree's and an animal's kind too) */
   animalPace: (o, pose) => beastPace(o, pose === 'run' ? 'run' : 'walk'),

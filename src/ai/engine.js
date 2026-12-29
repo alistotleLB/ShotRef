@@ -128,7 +128,7 @@ export function createEngine(host) {
   function applyLook(o, it, fresh = false) { /* fresh: a new item (add_items), whose name is made free instead of refused */
     const person = o.type === 'person';
     if (it.color != null) { if (!okColor(it.color)) bad('color must be #rrggbb.'); o.color = it.color.trim().toLowerCase(); }
-    if (it.scale != null) { const sc = scaleOf(it.scale); reseat(o, () => { o.base.s = sc; for (const k of o.keys) k.s = sc.slice(); }); }
+    if (it.scale != null) { const sc = scaleOf(it.scale); if (host.oneShape && host.oneShape(o) && Math.max(...sc) - Math.min(...sc) > 1e-3) bad(o.type === 'animal' ? 'An animal keeps its shape: give scale as one number.' : 'The licence of this model allows no changes to its shape: give scale as one number.'); reseat(o, () => { o.base.s = sc; for (const k of o.keys) k.s = sc.slice(); }); }
     if (person) {
       if (it.body != null) {
         const b = own(host.BODIES, it.body); if (!b) bad('body must be man, woman or child.');
