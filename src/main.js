@@ -100,7 +100,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * topInit, skyTex                top view framed once: setView, frameEditorView; flat sky gradient (fog colour and the backdrop where the dome is hidden): applyEnv
  * edFramePending                 frame the editor view on the next drawn frame that shows the editor (boot, replaceProject): frameEditorSoon, frame
  * starterPicJob                  the Start window's picture run (a newer one stops the old): fillStarterPics (the pictures: the const starterPics)
- * startView, startSel             the Templates window: which list shows ('all' | 'built' | 'mine') and the picked card: openStarters, drawStarters, pickStarter
+ * startView, startSel             the Templates window: which list shows ('built' | 'mine') and the picked card: openStarters, drawStarters, pickStarter
  * myTpls, myTplsRead, tplRev,    the person's own templates, their first read, a count that rises when the list changes, whether the stored ones could not be
  *   tplsUnread                   read: the My templates section (tplsChanged)
  * tplNamesIn, tplRenaming        the save box knows the names in use; the last change of a name, waited for: openSaveTemplate, renamePicked
@@ -221,14 +221,22 @@ const expOn = () => pref('experimental') === true;
 /* the "What do you want to do?" box (Settings > View, on by default): its page part and pale figure; askBoxOn() and the rest are after aiEngine */
 const ask = { ui: null, grp: null, mat: null, deep: null, line: null, route: null, made: null, cur: null, kept: null, play: null, figs: [], fades: [], fade: 1, hid: null, over: false, calm: 0, trials: 0, names: new Set(), hot: null, eye: null, dirty: false }, ASK_PIP_TOP = 58, ASK_W = 770, ASK_FOOT = 156, ASK_LIST = () => (innerHeight >= 760 ? 312 : 276);
 const setMoves = pl => !!(pl && pl.parallax && expOn()); /* the shot camera films the photo as a set */
-let toastTimer;
+let toastTimer, returnToFile = null;
 /* the toast always shows at the top centre (CSS), above dialogs, so it is never hidden by one */
 /* Three kinds of message. 'info' is the quiet default, 'ok' (green tick) says a save, export or copy finished, 'bad' (red edge) says
    something failed or the user has to act: it stays 8 s or until clicked. 'warn' (orange triangle) says it was done, but with a result they may not want. Info and ok stay as long as they take to read; a longer ms from the caller wins. */
 /* actions: buttons after the words (UX 1.13: "Woman 1 deleted [Undo]", "Picture 1 added [Save]", "Saved … [Show in folder]"), each
    { label, fn, title? }; a click runs it and closes the message. A message with buttons stays at least 6 s and while the pointer is on it. */
 function toast(msg, ms, kind = 'info', actions = null) {
-  const t = $('#toast'), text = String(msg), acts = exporting ? [] : (Array.isArray(actions) ? actions : actions ? [actions] : []).filter(Boolean); /* no buttons over the export lock */
+  const t = $('#toast'), text = String(msg);
+  /* Keep the way back through short edit messages, for instance “Box 1 added”. */
+  if (returnToFile && actions !== returnToFile.action) {
+    const r = returnToFile;
+    if (!actions && !exporting && kind === 'info' && t.classList.contains('show') && r.doc === platform.getDoc() && performance.now() < r.until && histId.includes(r.id)) {
+      actions = { label: 'Go back to ' + r.name, fn: r.action.fn };
+    } else returnToFile = null;
+  }
+  const acts = exporting ? [] : (Array.isArray(actions) ? actions : actions ? [actions] : []).filter(Boolean); /* no buttons over the export lock */
   t.className = 'show' + (kind === 'ok' || kind === 'bad' || kind === 'warn' ? ' ' + kind : '') + (acts.length ? ' act' : '');
   t.replaceChildren(text, ...acts.map(a => h('button', { class: 'tact' + (a.main ? ' main' : ''), title: a.title || null, onclick: e => { e.stopPropagation(); clearTimeout(toastTimer); t.classList.remove('show'); a.fn(); } }, a.label))); /* one change: a watcher sees the words and buttons together */
   try { placeToast(); } catch (e) { /* a message while the page is still starting: it stays at the top */ }
@@ -1059,6 +1067,7 @@ function pushHistory() {
   if (hist.length > 100) { hist.shift(); histDoc.shift(); histId.shift(); }
   hi = hist.length - 1;
   if (snapLive > snapPruneAt || (cut && snapLive > 0)) pruneSnapPool();
+  if (!practicing) recentDoc.untouched = false;
   platform.setDirty(true);
   autosave();
 }
@@ -1076,9 +1085,10 @@ function tidyStillCams() {
   const keep = Object.entries(l).filter(([k]) => cams.has(k) && cams.get(k).keys.length); if (keep.length === Object.keys(l).length) return;
   if (keep.length) state.stillCams = Object.fromEntries(keep); else delete state.stillCams;
 }
-function changed(commit, props = false) { editRev++; const went = followSeats(), late = followExits(); sealSeats(); if (commit && went && went.length) late.push(wentWith(went)); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { tidyStillCams(); videoCam(settleLine); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
+function changed(commit, props = false) { editRev++; const went = followSeats(), late = followExits(); sealSeats(); if (commit && seatGo.held.length) late.unshift(wentWith(went || [], seatGo.held)); else if (commit && went && went.length) late.push(wentWith(went)); if (late.length && commit && editRev >= 0) { lateNote = late[0]; clearTimeout(lateTimer); lateTimer = setTimeout(() => { if (lateNote) toast(lateNote, 6000, 'info', undoAct()); lateNote = null; }, 0); } uiDirty = true; if (props) propsDirty = true; if (commit) { tidyStillCams(); videoCam(settleLine); groundDirty = true; settleSpot(); pushHistory(); markRecentDirty(); syncProjectTiles(); } } /* a real edit: things settle once it is over */
 /* "Man 1 turned with Chair 1." */
-function wentWith(l) { const x = l[0].x, turned = l.every(e => dist3(e.p.p, e.q.p) < 0.01); return (l.length > 1 ? l.length + ' people' : l[0].o.name) + (turned ? ' turned with ' : ' moved with ') + (l.every(e => e.x === x) ? x.name : 'their seats') + '.'; }
+function wentWith(l, held = []) { /* held: the locked ones, who stay (their seat goes alone) */
+  if (held.length) return (l.length ? wentWith(l) + ' ' : '') + (held.length > 1 ? held.length + ' people are' : held[0].name + ' is') + ' locked, so they stayed where they were.'; const x = l[0].x, turned = l.every(e => dist3(e.p.p, e.q.p) < 0.01); return (l.length > 1 ? l.length + ' people' : l[0].o.name) + (turned ? ' turned with ' : ' moved with ') + (l.every(e => e.x === x) ? x.name : 'their seats') + '.'; }
 function sealSeats() { for (const o of o_seal) seatGo.set.set(o.id, seatSig(o)); o_seal.clear(); }
 const undoSpot = k => { const p = k.p.map(r4), tg = k.tg.map(r4); return [JSON.stringify(p), JSON.stringify([p, tg, k.f, k.roll])]; }; /* (rounded as a laid path is) */
 /* what stop n is known by, and its number after the path changed: the same one, or with more or fewer stops found by where it stands and looks (of several, the one nearest in number); -1: gone */
@@ -1123,8 +1133,8 @@ function endModes() { if (rec) cancelRecord(); else if (placing) cancelPlacing()
 /* a step into another project or take ends an answer under way first, like opening one: what it built so far becomes a step of the project
    and take it was built in (so this undo then takes that back, and the next one crosses) */
 const crossing = to => { if (to >= 0 && to < hist.length && (histDoc[to] !== histDoc[hi] || (aiAnswering() && !aiSameTake(JSON.parse(hist[to]).takeId, state.takeId)))) aiInterrupt(); };
-function undo() { if (pathMode && pathMode.cam && (pathMode.pts.length || view === 'camera') && !exporting) { removePathPoint(); return; } /* drawing the camera path: the last stop */ if (exporting || endModes()) return; crossing(hi - 1); if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); if (cross) claimRow(); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
-function redo() { if (exporting || endModes()) return; crossing(hi + 1); if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); if (cross) claimRow(); syncTopUI(); platform.setDirty(true); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
+function undo() { if (pathMode && pathMode.cam && (pathMode.pts.length || view === 'camera') && !exporting) { removePathPoint(); return; } /* drawing the camera path: the last stop */ if (exporting || endModes()) return; crossing(hi - 1); if (hi > 0) { stopLooking(); const cross = histDoc[hi - 1] !== histDoc[hi]; if (cross) leaveDoc(histDoc[hi]); hi--; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); if (cross) claimRow(); syncTopUI(); platform.setDirty(!recentDoc.untouched); autosave(); markRecentDirty(); toast(changeLabel('Undo', hist[hi], hist[hi + 1], histDoc[hi] !== histDoc[hi + 1])); } }
+function redo() { if (exporting || endModes()) return; crossing(hi + 1); if (hi < hist.length - 1) { stopLooking(); const cross = histDoc[hi] !== histDoc[hi + 1]; if (cross) leaveDoc(histDoc[hi]); hi++; if (cross) docDrafts(histDoc[hi]); restore(hist[hi], cross ? docNotesOf(histDoc[hi]) : undefined); platform.restoreDoc(histDoc[hi]); if (cross) claimRow(); syncTopUI(); platform.setDirty(!recentDoc.untouched); autosave(); markRecentDirty(); toast(changeLabel('Redo', hist[hi - 1], hist[hi], histDoc[hi - 1] !== histDoc[hi])); } }
 /* ---- autosave ----
    The scene { state, assets: {}, assetIds: [...], v: 2, dirty } and its photos and models go to IndexedDB (db 'shotref', store 'assets':
    the scene under '#autosave', each file under its asset id). Older builds kept the scene in localStorage 'shotref.autosave', which
@@ -1407,7 +1417,7 @@ let autosaveWaiting = false;
 /* final: the page is closing. An IndexedDB write started now may never finish, so the scene also goes to localStorage at once
    when IndexedDB has not confirmed the newest one (a copy there wins at the next start); one too big for it relies on IndexedDB. */
 function writeAutosave(final = false) {
-  if (practicing || discarding) return; /* the practice stage is never stored; the real scene's last autosave is what a reload reopens */
+  if (practicing || discarding || recentDoc.untouched) return; /* the practice stage is never stored; the real scene's last autosave is what a reload reopens */
   if (autosaveOff || swapping || !pref('autosave')) return;
   if (!autosaveReady) { autosaveWaiting = true; return; }
   if (idb.ok === null) { idbOpen().then(() => writeAutosave()); return; } /* still opening: decide when known */
@@ -2508,7 +2518,7 @@ const BUILD = {
       if (!src) { file.ok = false; return; }
       g.remove(ph); ph.geometry.dispose();
       const hgt = fitModel(g, src, modelHeight(o), modelFront(o)); file.ok = true;
-      const v = views.get(o.id); if (v && g.parent === v.group) { /* (turned or changed while it loaded: another build of it stands there now, with its own load) */ v.aimY = hgt * 0.6; v.pending = false; if (!groundMigrate.has(o.id)) groundDirty = true; applyPaint(v, getObj(o.id) || o); } /* real bounds now: rest it (a new import) */
+      const v = views.get(o.id); if (v && g.parent === v.group) { /* (turned or changed while it loaded: another build of it stands there now, with its own load) */ v.aimY = hgt * 0.6; v.pending = false; if (selIds.includes(o.id)) propsDirty = true; if (!groundMigrate.has(o.id)) groundDirty = true; applyPaint(v, getObj(o.id) || o); } /* real bounds now: rest it (a new import) */
       editRev++; requestRender();
     }).catch(err => { file.ok = false; console.error(err); toast(err && err.friendly || 'Could not read that model file', 4500, 'bad'); });
     return res;
@@ -3657,13 +3667,17 @@ function boardMoved(o, l, t) { /* false: there is something else there, before t
   l.k.t = l.a.t = t; o.keys = o.keys.filter(k => k === l.k || (!l.by.includes(k) && Math.abs(k.t - t) > 0.5 / state.settings.fps)).sort((a, b) => a.t - b.t); setActs(o, o.acts.filter(a => a === l.a || Math.abs(a.t - t) > 0.5 / state.settings.fps)); walkRound(o, o.keys.indexOf(l.k)); return true;
 }
 /* the sitting down that key k's arrival leads to (UX review 7): within half a second of it, or on the very seat they walked to. Null: they do something else first, or go on walking.
-   to(t): it goes with the arrival, now at t, as long after it as before; false: what comes next is in the way */
+   to(t): it goes with the arrival, now at t, as long after it as before; false: what they do before or after it is in the way. fit(t): how far a drag to t can go
+   (up to the action on either side, so their order never changes; stopped: 1, it did stop there; 2, at the point of the path before it), with the corners on the way in proportion */
 function sitAfter(o, k) {
   if (!o || o.type !== 'person' || !o.acts || k.in || k.out) return null; const i = o.keys.indexOf(k), t0 = k.t, b = o.keys[i - 1], n = o.keys[i + 1], far = (p, q) => Math.hypot(p[0] - q[0], p[2] - q[2]);
   if (!b || far(b.p, k.p) < 0.05) return null; const j = o.acts.findIndex(a => a.t > t0 - 0.06), a = o.acts[j]; if (!a || a.start || !sitPose(a.pose) || (n && far(n.p, k.p) > 0.05 && a.t > t0 + 0.06 && n.t < a.t)) return null;
   if (j && sitPose(o.acts[j - 1].pose)) return null; if (a.t > t0 + 0.5 + 1e-6 && !(a.at && a.at.p && far(a.at.p, k.p) < 1.3)) return null;
-  const was = a.t, next = Math.min(Infinity, ...o.acts.slice(j + 1).map(x => x.t), ...o.keys.filter(q => q.t > Math.max(t0, was) + 0.02 && far(q.p, k.p) > 0.05).map(q => q.t));
-  return { a, to: t => { a.t = clamp(snapT(was + t - t0), 1 / state.settings.fps, lastT()); editRev++; return a.t < next - 0.1; } };
+  const was = a.t, next = Math.min(Infinity, ...o.acts.slice(j + 1).map(x => x.t), ...o.keys.filter(q => q.t > Math.max(t0, was) + 0.02 && far(q.p, k.p) > 0.05).map(q => q.t)), before = o.acts.slice(0, j), prev = () => Math.max(-Infinity, ...before.map(x => x.t)), f = 1 / state.settings.fps;
+  let s = i - 1; while (s > 0 && o.keys[s].by) s--; const t1 = o.keys[s].t, by = o.keys.slice(s + 1, i).map(q => ({ q, t: q.t })), least = Math.min(...by.map((c, n) => (n + 1 < by.length ? by[n + 1].t : t0) - c.t), t0 - t1, by.length ? by[0].t - t1 : Infinity);
+  const link = { a, stopped: 0, to: t => { a.t = clamp(snapT(was + t - t0), f, lastT()); editRev++; return Math.abs(a.t - was) < f / 2 || (a.t > prev() + 0.1 - 1e-6 && a.t < next - 0.1 + 1e-6); },
+    fit: t => { const lo = Math.min(t0, Math.ceil((prev() + 0.1 + t0 - was) / f - 1e-3) * f), hi = Math.max(t0, Math.floor((next - 0.1 + t0 - was) / f + 1e-3) * f); const at = Math.min(t0, t1 + Math.max(0.1, 1.1 * f * (t0 - t1) / Math.max(1e-6, least))); /* (a frame for every corner) */ link.stopped = t < lo - f / 2 || t > hi + f / 2 ? 1 : t < at - f / 2 ? 2 : 0; t = snapT(clamp(t, Math.max(lo, at), hi)); for (const c of by) c.q.t = r4(t1 + (c.t - t1) * (t - t1) / (t0 - t1)); return t; } };
+  return link;
 }
 const SAT_ALONG = 'Sitting down moved with the arrival.', noRoom = o => 'There is no room for it there: ' + o.name + ' has something else to do then.';
 /* the seats they were to take in vehicles that are gone (a test on the id): they walk there and stand */
@@ -3746,33 +3760,54 @@ function actSpot(o, a, t) {
 /* ---- a chair, a sofa or a bed (UX review 41, 42) ----
    Whoever sits on one goes with it when it is turned or moved, however that is done (dragged, the ring, a field, the box, the assistant): their place is
    worked out again from the last undo step, so a drag can go back and forth. Somebody who was changed themselves in the same step keeps that. */
-const seatGo = { id: null, was: null, set: new Map() }, seatSig = q => JSON.stringify([q.base, q.keys, q.acts || null, q.opts.goals || null, q.opts.seated || null, q.parent || null]);
+const seatGo = { id: null, was: null, set: new Map(), held: [] }, seatSig = q => JSON.stringify([q.base, q.keys, q.acts || null, q.opts.goals || null, q.opts.seated || null, q.parent || null]);
 const seatStill = x => !!SEATS[x.type] && x.keys.length < 2 && !onTheMove(x), seatPose = x => x.keys[0] || x.base;
+/* an item's place in the world, when neither it nor anything it is attached to moves, else null; get: finds an item by its id (now, or in the last undo step) */
+const fixedFrame = w => (w ? { p: new THREE.Vector3().fromArray(w.p), q: eulerQ(w.r) } : null);
+function fixedPose(o, get, n = 0) { if (!o || n > 20 || o.keys.length > 1) return null; if (!o.parent) return seatPose(o); const up = fixedPose(get(o.parent), get, n + 1); return up && toWorldPose(o, seatPose(o), 0, fixedFrame(up)); }
+const seatWas = id => seatGo.was.get(id), wrapDeg = v => r4((((v + 180) % 360) + 360) % 360 - 180);
+const movedNow = x => { const b = x && seatGo.was && seatGo.take === (state.takeId || null) && seatWas(x.id); return !!b && JSON.stringify([b.base, b.keys]) !== JSON.stringify([x.base, x.keys]); };
+/* how a seat's move from p to q (in the world, turned by dy) carries a sitter o, whose keys are in the frame of what they are attached to themselves:
+   { mv (their place), turn }; null when they go along without it (attached to the same thing), or when what they are attached to moves in the shot */
+function seatCarry(o, b, { p, q, dy }) {
+  const A = b.parent ? fixedPose(seatWas(b.parent), seatWas) : null, B = o.parent ? fixedPose(getObj(o.parent), getObj) : null; if ((b.parent && !A) || (o.parent && !B)) return null;
+  const F = fixedFrame(A), G = fixedFrame(B), c = Math.cos(dy * D2R), s = Math.sin(dy * D2R), at = v => ({ p: v, r: [0, 0, 0], s: [1, 1, 1] }), world = v => toWorldPose(o, at(v), 0, F).p;
+  const mv = v => { const w = world(v), a = w[0] - p.p[0], d = w[2] - p.p[2]; return toLocalPose(o, at([q.p[0] + a * c + d * s, w[1] + q.p[1] - p.p[1], q.p[2] - a * s + d * c]), 0, G).p.map(r4); }, turn = A && B ? wrapDeg(dy - B.r[1] + A.r[1]) : dy, v0 = toLocalPose(o, at(p.p), 0, F).p;
+  return o.parent && Math.abs(turn) < 0.01 && dist3(mv(v0), v0) < 1e-3 ? null : { mv, turn, world };
+}
 function followSeats() {
-  const sits = state.objects.filter(q => q.type === 'person' && (q.opts.seated || (q.acts || []).some(a => a.at))); if (!sits.length || hi < 0 || !hist[hi] || histDoc[hi] !== platform.getDoc()) return null;
+  seatGo.held = []; const sits = state.objects.filter(q => q.type === 'person' && (q.opts.seated || (q.acts || []).some(a => a.at))); if (!sits.length || hi < 0 || !hist[hi] || histDoc[hi] !== platform.getDoc()) return null;
   if (seatGo.id !== histId[hi]) { seatGo.id = histId[hi]; seatGo.set.clear(); const st = parseStep(hist[hi]); seatGo.take = st.takeId || null; seatGo.was = new Map(st.objects.map(o => [o.id, o])); }
-  if (seatGo.take !== (state.takeId || null)) return null; const done = [], turns = new Map();
-  for (const x of state.objects) { const b = SEATS[x.type] && seatStill(x) && seatGo.was.get(x.id); if (!b || b.type !== x.type || b.keys.length > 1 || (b.parent || null) !== (x.parent || null)) continue; const p = seatPose(b), q = seatPose(x), dy = r4(q.r[1] - p.r[1]); if (dy || dist3(p.p, q.p) > 1e-4) turns.set(x.id, { x, p, q, dy }); }
+  if (seatGo.take !== (state.takeId || null)) return null; const done = [], turns = [];
+  for (const x of state.objects) {
+    const b = SEATS[x.type] && seatStill(x) && seatWas(x.id); if (!b || b.type !== x.type) continue; const p = fixedPose(b, seatWas), q = p && fixedPose(x, getObj); if (!q) continue;
+    const hung = !!(x.parent || b.parent), dy = hung ? wrapDeg(q.r[1] - p.r[1]) : r4(q.r[1] - p.r[1]), eps = hung ? 1e-3 : 1e-4; if (Math.abs(dy) >= eps || dist3(p.p, q.p) > eps) turns.push({ x, p, q, dy }); /* (attaching it rounds its place: that is no move) */
+  }
   for (const o of sits) {
     const b = seatGo.was.get(o.id); if (!b) continue; const now = seatSig(o), was = seatSig(b), ours = seatGo.set.get(o.id) === now; if (now !== was && !ours) continue;
-    const mine = [...turns.values()].filter(({ x, p }) => (x.parent || null) === (o.parent || null) && (b.opts.seated === x.id || (b.acts || []).some(a => satOn(a, x, p)))); if (!mine.length && !ours) continue;
+    const mine = turns.filter(e => b.opts.seated === e.x.id || (b.acts || []).some(a => a.at && (!a.at.on || a.at.on === e.x.id))).map(e => ({ ...e, ...seatCarry(o, b, e) })).filter(({ x, p, mv, world }) => mv && (b.opts.seated === x.id || (b.acts || []).some(a => satOn(a, x, p, world)))); if (!mine.length && !ours) continue;
+    if (o.locked) { if (mine.length) seatGo.held.push(o); continue; } /* a locked person stays, whatever their seat does */
     o.base = clone(b.base); o.keys = clone(b.keys); if (b.acts) o.acts = clone(b.acts); if (b.opts.goals) o.opts.goals = clone(b.opts.goals);
-    for (const { x, p, q, dy } of mine) {
-      const c = Math.cos(dy * D2R), s = Math.sin(dy * D2R), mv = v => { const a = v[0] - p.p[0], d = v[2] - p.p[2]; return [r4(q.p[0] + a * c + d * s), r4(v[1] + q.p[1] - p.p[1]), r4(q.p[2] - a * s + d * c)]; }, go = k => { k.p = mv(k.p); k.r = [k.r[0], r4(k.r[1] + dy), k.r[2]]; };
+    const put = new Set(), ends = []; /* put: what has been moved, each thing once, however much they do in that seat; ends: the actions whose walk ends there */
+    for (const { x, p, mv, turn, world } of mine) {
+      const go = (k, y = null) => { if (put.has(k)) return; put.add(k); k.p = mv(k.p); if (y != null) k.p[1] = y; k.r = [k.r[0], r4(k.r[1] + turn), k.r[2]]; };
       if (b.opts.seated === x.id) { const at = b.base.p; for (const k of o.keys) { if (dist3(k.p, at) > 0.02) break; go(k); } go(o.base); }
-      for (const a of o.acts || []) if (satOn(a, x, p)) {
-        const seat = a.at.p.slice(), m = o.keys.findLastIndex(k => k.t < a.t + 0.06); a.at.p = mv(a.at.p); a.at.yaw = r4(a.at.yaw + dy);
-        if (m > 0 && Math.hypot(o.keys[m].p[0] - seat[0], o.keys[m].p[2] - seat[2]) < 1.8) { const at = o.keys[m].p.slice(), y = o.keys[m].p[1]; for (const g of o.opts.goals || []) if (askAtGoal(g, o.keys[m])) { const n = mv(at); g.p = [n[0], n[2]]; } for (let i = m; i < o.keys.length && dist3(o.keys[i].p, at) < 0.05; i++) { go(o.keys[i]); o.keys[i].p[1] = y; } for (let i = m - 1; i > 0 && dist3(o.keys[i].p, at) < 0.05; i--) { go(o.keys[i]); o.keys[i].p[1] = y; } walkFront(o, a, false); } /* (the walk ends in front of it, where it is now) */
+      for (const a of o.acts || []) if (!put.has(a) && satOn(a, x, p, world)) {
+        const seat = a.at.p.slice(), m = o.keys.findLastIndex(k => k.t < a.t + 0.06), k = o.keys[m]; put.add(a); a.at.p = mv(a.at.p); a.at.yaw = r4(a.at.yaw + turn);
+        if (m < 1 || put.has(k) || Math.hypot(k.p[0] - seat[0], k.p[2] - seat[2]) >= 1.8) continue; const at = k.p.slice(), y = at[1]; ends.push(a); /* (the walk ends in front of it, where it is now) */
+        for (const g of o.opts.goals || []) if (!put.has(g) && askAtGoal(g, k)) { put.add(g); const n = mv(at); g.p = [n[0], n[2]]; }
+        for (let i = m; i < o.keys.length && dist3(o.keys[i].p, at) < 0.05; i++) go(o.keys[i], y); for (let i = m - 1; i > 0 && dist3(o.keys[i].p, at) < 0.05; i--) go(o.keys[i], y);
       }
     }
+    for (const a of ends) walkFront(o, a, false);
     if (mine.length) done.push({ o, ...mine[0] }); seatGo.set.set(o.id, null); o_seal.add(o);
   }
   return done;
 }
 const o_seal = new Set(); /* (their place is noted once the rest of the edit has settled) */
-/* was this action's seat the one of x, when x stood at pose p? (at.on: older files don't say, so by its place) */
-function satOn(a, x, p) {
-  if (!a.at || !sitPose(a.pose)) return false; if (a.at.on) return a.at.on === x.id; const c = Math.cos(p.r[1] * D2R), s = Math.sin(p.r[1] * D2R), u = a.at.p[0] - p.p[0], v = a.at.p[2] - p.p[2];
+/* was this action's seat the one of x, when x stood at pose p in the world? (at.on: older files don't say, so by its place; world: that place in the world) */
+function satOn(a, x, p, world) {
+  if (!a.at || !sitPose(a.pose)) return false; if (a.at.on) return a.at.on === x.id; const c = Math.cos(p.r[1] * D2R), s = Math.sin(p.r[1] * D2R), w = world(a.at.p), u = w[0] - p.p[0], v = w[2] - p.p[2];
   return seatsOf(x).some(q => Math.hypot(u * c - v * s - q.x * p.s[0], u * s + v * c - q.z * p.s[2]) < 0.3);
 }
 const seatWallsOf = new WeakMap(); /* a still seat's obstacles, kept while it stays as it is (the box's search asks about every person and every chair) */
@@ -3789,8 +3824,10 @@ function seatWay(o, x, w, from, t) {
     for (const F of seatWalls(q, top - 0.05, t)) all.push({ q, F }); }
   const own = all.filter(e => e.q === x), rest = all.filter(e => e.q !== x), clear = (p, l, r) => !l.some(e => ROUTE.inside(p, ROUTE.grow(e.F, r))); let p = null; if (!own.length) return null;
   for (const da of [0, 40, -40, 80, -80]) { const y = (w.yaw + da) * D2R; for (let d = 0.35; d < 1.3 && !p; d += 0.05) { const c = [w.x + Math.sin(y) * d, w.z + Math.cos(y) * d]; if (clear(c, own, rad + 0.03)) { if (clear(c, rest, rad * 0.6)) p = c; break; } } if (p) break; }
-  if (!p) return null; const R = all.map(e => { const r = [rad + 0.15, rad, rad * 0.5, 0.01].find(r => !ROUTE.inside(from, ROUTE.grow(e.F, r)) && !ROUTE.inside(p, ROUTE.grow(e.F, r))); return ROUTE.grow(e.F, r == null ? 0.01 : r); });
-  const way = ROUTE.route(from, p, R), via = way.pts.slice(1, -1); return { p: p.map(r4), via, d: wayLong([from, ...via, p]), round: via.length > 0 && way.around.some(i => all[i].q === x) };
+  if (!p) return null; let way; /* (first with room to spare, then a gap they just fit through) */
+  for (const most of [rad + 0.15, rad]) { way = ROUTE.route(from, p, all.map(e => { const r = [rad + 0.15, rad, rad * 0.5, 0.01].find(r => r <= most && !ROUTE.inside(from, ROUTE.grow(e.F, r)) && !ROUTE.inside(p, ROUTE.grow(e.F, r))); return ROUTE.grow(e.F, r == null ? 0.01 : r); })); if (!way.blocked) break; }
+  if (way.blocked || own.some(e => !ROUTE.inside(from, e.F) && way.pts.some((q, n) => n && ROUTE.crosses(way.pts[n - 1], q, e.F)))) return null; /* no clear way round: whoever asks keeps the way they had */
+  const via = way.pts.slice(1, -1); return { p: p.map(r4), via, d: wayLong([from, ...via, p]), round: via.length > 0 && way.around.some(i => all[i].q === x) };
 }
 /* a walk that ends at a chair, and then Sit: they come round to the front of it, never through its back. say: tell the person */
 function walkFront(o, a, say = true) {
@@ -3813,15 +3850,16 @@ function followExits() {
   for (const o of state.objects) {
     if (o.type === 'person' && o.acts) keepGestures(o);
     keepSizes(o); if (!o.acts || !o.keys.some(k => k.out || k.in)) continue;
+    const stays = (s, k, x) => { if (Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) > 0.002 && movedNow(x) && !late.some(l => l.startsWith(o.name + ' is locked'))) late.push(o.name + ' is locked, so their walk stayed as it was.'); }; /* (a locked person's keys never change: only the vehicle moves) */
     for (const k of o.keys.slice()) { const m = o.keys.indexOf(k); if (m < 0) continue;
       if (k.in) {
-        const a = o.acts.find(a => a.at && a.at.seat && Math.abs(a.t - k.t) < 0.03), B = a && boardOf(o, a), s = B && onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0); if (!s || Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) <= 0.002) { if (s) { let i = m - 1; while (i >= 0 && o.keys[i].by) i--; if (i >= 0 && !o.keys[i].out && goesThrough(o, i, m, B.x, k.t)) walkRound(o, m); } continue; } /* (a corner deleted, or the start moved) */
+        const a = o.acts.find(a => a.at && a.at.seat && Math.abs(a.t - k.t) < 0.03), B = a && boardOf(o, a), s = B && onBoard(o, B.x, a.t, [B.plan.spot.x, 0, B.plan.spot.z], 0); if (o.locked) { if (s) stays(s, k, B.x); continue; } if (!s || Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) <= 0.002) { if (s) { let i = m - 1; while (i >= 0 && o.keys[i].by) i--; if (i >= 0 && !o.keys[i].out && goesThrough(o, i, m, B.x, k.t)) walkRound(o, m); } continue; } /* (a corner deleted, or the start moved) */
         for (const g of o.opts.goals || []) if (Math.hypot(k.p[0] - g.p[0], k.p[2] - g.p[1]) < 0.05) g.p = [r4(s.p[0]), r4(s.p[2])]; /* (opts.goals: Words still says where they walk to) */ const at = k.p.slice(); k.p[0] = r4(s.p[0]); k.p[2] = r4(s.p[2]); for (let i = m + 1; i < o.keys.length && !o.keys[i].out && Math.hypot(o.keys[i].p[0] - at[0], o.keys[i].p[2] - at[2]) < 0.05; i++) { o.keys[i].p[0] = k.p[0]; o.keys[i].p[2] = k.p[2]; } /* (standing there until they get out) */
         walkRound(o, m); const n = o.keys.indexOf(k), b = n && o.keys[n - 1], v = b ? Math.hypot(k.p[0] - b.p[0], k.p[2] - b.p[2]) / Math.max(0.04, k.t - b.t) : 0; if (v > (gaitKind(poseAt(o, k.t - 0.05)) === 'run' ? 7 : 2.6)) late.push(o.name + ' can\u2019t get to ' + B.x.name + ' in time now.');
         continue;
       }
       if (!k.out) continue; let j = o.acts.length - 1; while (j >= 0 && !(o.acts[j].at && o.acts[j].t < k.t - 0.02)) j--;
-      const n = j >= 0 && o.acts[j + 1], s = n && n.t < k.t + 0.02 ? seatLeft(o, o.acts[j], leftAt(o, j)) : null; if (!s) continue;
+      const n = j >= 0 && o.acts[j + 1], s = n && n.t < k.t + 0.02 ? seatLeft(o, o.acts[j], leftAt(o, j)) : null; if (!s) continue; if (o.locked) { stays(s, k, getObj(o.acts[j].at.on)); continue; }
       if (Math.hypot(s.p[0] - k.p[0], s.p[2] - k.p[2]) > 0.002) { const was = k.p.slice(); for (const q of o.keys.slice(m, m + 2)) if (q === k || Math.hypot(q.p[0] - was[0], q.p[2] - was[2]) < 0.002) { q.p[0] = r4(s.p[0]); q.p[2] = r4(s.p[2]); }
         const x = getObj(o.acts[j].at.on); let i = m; while (i + 1 < o.keys.length && Math.hypot(o.keys[i + 1].p[0] - k.p[0], o.keys[i + 1].p[2] - k.p[2]) < 0.002) i++; let e = i + 1; while (e < o.keys.length && o.keys[e].by) e++; if (x && e < o.keys.length && goesThrough(o, i, e, x, o.keys[i].t)) cornerKeys(o, i, e, x, o.keys[i].t); /* out on the other side: round it from there */
       } /* (the wait while they get out goes with it) */
@@ -5704,6 +5742,18 @@ function renderShotInto(rd, r, H) {
 function place(el, r) { el.style.left = r.x + 'px'; el.style.top = r.y + 'px'; el.style.width = r.w + 'px'; el.style.height = r.h + 'px'; }
 /* test/perf hooks (see __shotref.renderStats) */
 let drawCount = 0, lastDraw = 0, lastAsync = 0, rebuilds = 0;
+/* Only the picture is a drawing mode. Keep the workspace view, pane, selection, tracks and tool choices intact. */
+let pictureOnly = false, pictureFocus = null;
+function onlyPicture(on) {
+  if (on === pictureOnly) return;
+  if (on && (exporting || rec || placing || pathMode || dragActive || tourActive() || openModals().length)) return;
+  pictureOnly = on;
+  if (on) { pictureFocus = document.activeElement; tipHide(); hideMenu(); flyKeys.clear(); }
+  document.body.classList.toggle('pictureOnly', on);
+  if (on) { canvas.focus({ preventScroll: true }); $('#toast').classList.remove('show'); } /* (a new message, such as "Saved", does show) */
+  else { if (pictureFocus?.isConnected) pictureFocus.focus({ preventScroll: true }); pictureFocus = null; }
+  requestRender();
+}
 function draw() {
   drawCount++; lastDraw = performance.now();
   const w = vpEl.clientWidth, hh = vpEl.clientHeight;
@@ -5711,6 +5761,13 @@ function draw() {
   if (!w || !hh) return;
   renderer.setScissorTest(false);
   const pip = $('#pipFrame'), cf = $('#camFrame'), sl = $('#splitLine'), sp = splitOn(), R = viewRects(w, hh);
+  if (pictureOnly) {
+    const ar = arOf(state.settings.aspect), pw = Math.round(Math.min(w, hh * ar)), ph = Math.round(Math.min(hh, w / ar));
+    const shot = { x: Math.round((w - pw) / 2), y: Math.round((hh - ph) / 2), w: pw, h: ph };
+    renderer.setViewport(0, 0, w, hh); renderer.setClearColor(0x08090b, 1); renderer.clear();
+    askShot(() => renderShotInto(renderer, shot, hh)); place(cf, shot); cf.style.display = 'block';
+    return;
+  }
   putStyle(sl, 'display', sp ? 'block' : 'none');
   if (view === 'camera') {
     renderer.setViewport(0, 0, w, hh); renderer.setClearColor(0x0e0f11, 1); renderer.clear();
@@ -7021,6 +7078,7 @@ function select(id, mode) {
   if (paintPick && paintPick !== id) endPaintPick();
   if (paintOpen && paintOpen.id !== id) paintOpen = null;
   if (paintHi && paintHi.id !== id) setPaintHi(null);
+  if (id !== 'export') { autoScan = null; stoppedScan = null; }
   selected = id; updateGizmo(); uiDirty = true; propsDirty = true; pathRev = -1;
 }
 /* after undo, delete, open: forget ids that are gone and keep `selected` and `selIds` in step */
@@ -7079,7 +7137,7 @@ function numField(label, get, set, o = {}) {
   lab.addEventListener('pointermove', e => { if (!down) return; const dx = e.clientX - sx; if (Math.abs(dx) > 2) moved = true; if (moved) { const v = clamp(sv + dx * step * (e.shiftKey ? 0.1 : 1), min, max); set(+v.toFixed(dec + 1), false); show(); } });
   const up = e => { if (!down) return; down = false; try { lab.releasePointerCapture(e.pointerId); } catch (_) { } if (moved) set(+get(), true); };
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) lab.addEventListener(ev, up);
-  inp.addEventListener('change', () => { const v = parseFloat(inp.value); if (isFinite(v)) set(clamp(v, min, max), true); show(); });
+  inp.addEventListener('change', () => { const v = o.metres ? Number(inp.value.trim().replace(',', '.')) : parseFloat(inp.value); if (isFinite(v)) set(clamp(v, min, max), true); show(); });
   inp.addEventListener('blur', show); /* text that isn't a number goes back to the value */
   inp.addEventListener('keydown', e => {
     if (e.key !== 'Tab') e.stopPropagation(); /* Tab must reach the dialog focus trap */
@@ -7121,18 +7179,68 @@ function expert(used, row, undo = null, word = 'Reset') {
   if (r.querySelector('.vec')) { b.classList.remove('quiet'); return h('div', null, r, h('div', { class: 'btns' }, b)); } /* three boxes fill the line */
   r.append(b); return r;
 }
-/* an item's size: a slider that multiplies (as far left as right doubles or halves the same), and a box for any exact size. The slider
-   covers SIZE_LO to SIZE_HI with 1 in the middle; a typed size may go past its ends, where the knob waits */
-const SIZE_LO = 0.05, SIZE_HI = 20, BIGGEST = 250;
-function sizeRow(get, set) {
-  const r = h('input', { type: 'range', min: Math.log(SIZE_LO).toFixed(2), max: Math.log(SIZE_HI).toFixed(2), step: 0.01, class: 'grow', 'aria-label': 'Size' });
-  const val = () => { const x = Math.abs(+r.value) < 0.025 ? 1 : Math.exp(+r.value); return +clamp(x, SIZE_LO, SIZE_HI).toPrecision(3); }; /* it settles on 1 */
-  const show = () => { const v = +get(); if (document.activeElement !== r) r.value = Math.log(Math.max(1e-6, v)); r.setAttribute('aria-valuetext', v.toFixed(2) + ' times'); };
-  r.addEventListener('input', () => set(val(), false)); r.addEventListener('change', () => set(val(), true));
-  show(); live.push(show);
-  const box = numField('\u00d7', get, set, { step: 0.01, min: 0.01, max: 1000, dec: 2 }); box.classList.add('nfSize'); box.querySelector('input').setAttribute('aria-label', 'Size, as a number');
-  const row = h('div', { class: 'row' }, h('label', null, 'Size'), r, box); row.dataset.role = 'size';
-  return row;
+/* Measure the model once in the item's own axes, before its turn and scale. Child transforms (including
+   a model's chosen front) count. No world-space bounding box or temporary changes to the live scene. */
+const BIGGEST = 250;
+const canMeasure = o => !['person', 'road', 'wall', 'mark'].includes(o.type);
+function modelMetres(o) {
+  const v = views.get(o.id); if (!v || v.pending) return null;
+  const box = new THREE.Box3(), part = new THREE.Box3();
+  function include(node, parent) {
+    if (node.matrixAutoUpdate) node.updateMatrix();
+    const m = new THREE.Matrix4().multiplyMatrices(parent, node.matrix);
+    if (node.isMesh && node.geometry) {
+      const g = node.geometry;
+      if (!g.boundingBox) g.computeBoundingBox();
+      if (g.boundingBox) box.union(part.copy(g.boundingBox).applyMatrix4(m));
+    }
+    for (const child of node.children) include(child, m);
+  }
+  for (const child of v.group.children) include(child, new THREE.Matrix4());
+  const size = box.getSize(new THREE.Vector3()).toArray();
+  return size.every(Number.isFinite) && Math.max(...size) > 0 ? size : null;
+}
+const stretchSize = new Set(); /* ids of the items with Keep the proportions off (undo makes new objects): a panel choice for this project, never saved */
+function metreRows(objects) {
+  const items = objects.filter(canMeasure).map(o => ({ o, unit: modelMetres(o) })).filter(x => x.unit);
+  if (!items.length) return [];
+  const active = items.filter(({ o }) => !o.locked), ref = active[0] || items[0];
+  const canStretch = active.length && active.every(({ o }) => o.type !== 'animal' && !paintLocked(o));
+  let keep = !canStretch || active.some(({ o }) => !stretchSize.has(o.id));
+  const length = ({ o, unit }, i) => unit[i] * Math.abs(evalObj(o, T).s[i]);
+  const resize = i => (v, commit) => {
+    if (!Number.isFinite(v) || v <= 0 || exporting) return;
+    let held = false, written = false;
+    for (const { o, unit } of active) {
+      if (o.locked || o !== getObj(o.id) || !selIds.includes(o.id) || unit[i] < 1e-8) continue;
+      const cur = clone(evalObj(o, T)), size = cur.s.map((x, j) => Math.abs(x) * unit[j]);
+      const cap = keep && size[i] ? BIGGEST * size[i] / Math.max(...size) : BIGGEST;
+      const target = Math.min(cap, Math.max(0.01, v));
+      if (target < v) held = true;
+      if (keep && size[i]) {
+        const factor = Math.max(target / size[i], 0.0001 / Math.min(...cur.s.map(x => Math.abs(x) || 1)));
+        cur.s = cur.s.map(x => x * factor);
+      } else cur.s[i] = (cur.s[i] < 0 ? -1 : 1) * Math.max(0.0001, target / unit[i]);
+      const write = () => writeObj(o, cur, false);
+      if (o.keys.length) write(); else reseatSpot(o, write);
+      written = true;
+    }
+    if (written && commit) changed(true, true);
+    if (held && commit) toast('That’s as big as it goes: ' + BIGGEST + ' m.', 3000);
+  };
+  const fields = [0, 2, 1].map(i => {
+    const label = ['Width', 'Height', 'Depth'][i];
+    const f = numField(label[0], () => length(ref, i), resize(i), { step: 0.01, min: 0, metres: true });
+    const input = f.querySelector('input'); input.setAttribute('aria-label', label + ' in metres');
+    if (!active.length || active.some(x => x.unit[i] < 1e-8)) { input.disabled = true; f.querySelector('span').style.pointerEvents = 'none'; }
+    return f;
+  });
+  const tick = check('Keep the proportions', () => keep, on => {
+    keep = on; for (const { o } of active) if (on) stretchSize.delete(o.id); else stretchSize.add(o.id);
+  });
+  tick.querySelector('input').disabled = !canStretch;
+  return [h('div', { class: 'row', 'data-role': 'size' }, h('label', null, 'Size, m'), h('div', { class: 'vec' }, fields)), tick,
+    objects.length > 1 ? h('small', { class: 'note' }, 'Showing ' + ref.o.name + '. A size applies to each unlocked prop.') : null];
 }
 function colorRow(label, get, set) {
   const c = h('input', { type: 'color', value: get() });
@@ -7877,7 +7985,7 @@ function propsMulti(p) {
     h('p', { class: 'note' }, 'Drag any of them to move them all. The orange ring turns them together. Shift-click adds or removes items.'));
   p.append(sc);
   const allLocked = list.every(o => o.locked), people = list.filter(o => o.type === 'person');
-  p.append(sec('Arrange',
+  p.append(sec('Arrange', ...metreRows(list),
     h('div', { class: 'btns' },
       whole ? h('button', { onclick: ungroupSel }, 'Ungroup') : h('button', { onclick: groupSel, title: 'Keep these together: clicking one selects them all (Ctrl+G)' }, 'Group'),
       h('button', { onclick: () => lockObjs(list, !allLocked), title: 'Ctrl+L' }, allLocked ? 'Unlock' : 'Lock')),
@@ -7893,17 +8001,6 @@ function propsObject(p, o) {
   const setPart = (part) => (v, cm) => { const cur = clone(tr()); cur[part] = v; put(cur, cm); };
   /* Size: an item with no move of its own re-seats a camera on its spot (a keyed size is left to settleSpot) */
   const sizeTo = (cur, cm) => { if (o.keys.length) { put(cur, cm); return; } reseatSpot(o, () => writeObj(o, cur, false)); if (cm) changed(true); };
-  /* every axis by the same amount, so the shape stays; an item stops at BIGGEST metres (past that the views can't show it whole) */
-  const setSize = (v, cm) => {
-    const cur = clone(tr()), was = cur.s[0] || 1, vw = views.get(o.id); let held = false;
-    if (v > was && vw && !vw.pending && vw.group.scale.x) {
-      const d = new THREE.Box3().setFromObject(vw.group).getSize(new THREE.Vector3()), most = Math.max(was, BIGGEST * vw.group.scale.x / (Math.max(d.x, d.y, d.z) || 1));
-      if (v > most) { v = most; held = true; }
-    }
-    const k = Math.max(v / was, 1e-4 / Math.min(...cur.s.map(x => Math.abs(x) || 1)));
-    cur.s = cur.s.map(x => x * k); sizeTo(cur, cm);
-    if (held && cm) toast('That\u2019s as big as it goes: ' + BIGGEST + ' m.', 3000);
-  };
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
   name.addEventListener('change', () => { o.name = name.value.trim() || o.name; changed(true, true); });
   name.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') name.blur(); });
@@ -8046,7 +8143,7 @@ function propsObject(p, o) {
   p.insertBefore(sec('Placement',
     slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; put(cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
     roadRow,
-    ...(wall || [sizeRow(() => tr().s[0], setSize)]),
+    ...(wall || metreRows([o])),
     grounded ? null : slider('Lift', () => tr().p[1], (v, cm) => { const cur = clone(tr()); cur.p[1] = v; put(cur, cm); }, { min: 0, max: 5, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
     simple ? null : vecRow('Position', () => tr().p, setPart('p'), { step: 0.02, lockY: grounded ? 'Height is set by the floor or the surface underneath. Tick "Can float" to set it yourself.' : null }),
     wall ? expert(() => posesOf(o).some(k => Math.abs(Math.abs(k.s[2]) - 1) > 0.01), () => side('Thickness', 2, 1, 0.02, 0.01), () => { for (const k of [o.base, ...o.keys]) k.s[2] = 1; }) : null,
@@ -8104,6 +8201,7 @@ function renderTimeline() {
     if (maj) tk.append(h('span', null, (Math.round(t * 100) / 100) + 's'));
     lane.append(tk);
   }
+  $('#tlGuide').hidden = anyKeys(); /* (rain and snow are not a movement of their own) */
   const rows = $('#tlRows'), fid = focusedRowId(rows); rows.innerHTML = '';
   endKeyBox(false); $('#keyBox').style.display = 'none'; /* a box being drawn ends with the rows it was drawn over */
   keySel = keySel.filter(s => keyOf(s.id, s.t)); /* a picked key that is gone (undone, deleted, retimed) drops out */
@@ -8253,7 +8351,7 @@ function keyDrag(d, id, k, laneEl) {
       if (ev.pointerId !== e.pointerId || !live()) return; if (ev.isTrusted && !ev.buttons) { up({ type: 'pointerup', pointerId: e.pointerId }); return; } /* (let go where the page didn't hear it) */ if (moved === 'no') return; if (Math.abs(ev.clientX - sx) > 3) { if (!moved && own && own.locked) { toast(LOCKED_KEYS, 4000, 'bad'); moved = 'no'; return; } if (!moved) clearKeySel(); moved = true; } /* (refused once is refused until it is let go) */
       if (!moved) return;
       if (cut) { if (cut.to(timeAt(ev.clientX))) { const L = lastT(); for (const x of $$('#tlRows .dia')) if (cut.keys.includes(x._k)) x.style.left = (x._k.t / L * 100) + '%'; setTime(k.t, false); } return; }
-      let nt = snapT(timeAt(ev.clientX)); if (sec) nt = clamp(nt, snapT(sec.t0 + f1), snapT(sec.t1 - f1)); /* (a lens mark stays on the way) */ if (nt === k.t && gone) return; gone = true;
+      let nt = snapT(timeAt(ev.clientX)); if (sec) nt = clamp(nt, snapT(sec.t0 + f1), snapT(sec.t1 - f1)); /* (a lens mark stays on the way) */ if (link && link.fit) nt = link.fit(nt); if (nt === k.t && gone) return; gone = true;
       k.t = nt; { const q = dia(); if (q) q.style.left = (nt / lastT() * 100) + '%'; } editRev++; if (link && link.to) { link.to(nt); const q = [...$$('#tlRows .act')].find(x => x._a === link.a); if (q) q.style.left = (link.a.t / lastT() * 100) + '%'; }
       const was = isCam ? keys.slice() : null; keys.sort((a, b) => a.t - b.t); if (was && was.some((q, i) => q !== keys[i])) turned = true;
       setTime(nt, false);
@@ -8269,7 +8367,7 @@ function keyDrag(d, id, k, laneEl) {
         if (q) { for (let i = q.i0; i <= q.i1; i++) for (const f of ['f', 'roll', 'fd']) if (k[f] !== undefined) side[i][f] = k[f]; keys.splice(keys.indexOf(k), 1);  } /* a mark let go on a stop, or while the camera waits there: the stop takes its lens */
         else for (const x of dup) keys.splice(keys.indexOf(x), 1);
         if (isCam) { editRev++; keepCuts(keys, firsts); if (turned) aimAhead(keys); heldWays.set(state.camera, held); keepTimes(state.camera); } /* the times are what was changed: the speeds follow them, whatever the order is now */
-        changed(true, true); if (link && link.to) toast(SAT_ALONG, null, 'info', [undoAct()]); if (isCam && lineTool && !key) { const n = k.on ? -1 : lineStopOf(keys.indexOf(k)); if (n >= 0) pickStop(n, k.t); else lineSel = -1; }
+        if (own && own.type === 'animal') newPace(own, k); changed(true, true); if (link && link.to) toast(link.stopped === 1 ? 'It stops there: ' + own.name + ' has something else to do then.' : link.stopped ? 'It stops at the point before it on the path.' : SAT_ALONG, null, 'info', [undoAct()]); if (isCam && lineTool && !key) { const n = k.on ? -1 : lineStopOf(keys.indexOf(k)); if (n >= 0) pickStop(n, k.t); else lineSel = -1; }
       } else if (isCam && k.on) { lineSel = -1; setTime(k.t); if (selected !== id) select(id); keySel = [{ id, t: k.t }]; paintKeySel(); requestRender(); } /* a lens mark: Delete takes it out */
       else if (isCam && lineTool && lineStopOf(keys.indexOf(k)) >= 0) pickStop(lineStopOf(keys.indexOf(k)), k.t); /* the marker, the number on the line and the picture are one stop: Delete takes out the one clicked last */
       else { clearKeySel(); setTime(k.t); if (selected !== id) select(id); }
@@ -8510,6 +8608,14 @@ function tickUI() {
     syncReplace(); }
   if (camUI) { const en = camEnds(); $('#cbStart').classList.toggle('on', en.s); $('#cbEnd').classList.toggle('on', en.e); putText($('#cbStart'), (en.s ? '✓ ' : '') + 'Set start'); putText($('#cbEnd'), (en.e ? '✓ ' : '') + 'Set end'); $('#cbRec').classList.toggle('on', !!rec); }
   const L = lastT(), W = laneW();
+  const rail = $('#timeRail'), fps = state.settings.fps;
+  const end = Math.round(L * fps), frame = Math.round(T * fps);
+  if (rail._end !== end || rail._frame !== frame || rail._fps !== fps) {
+    rail._end = end; rail._frame = frame; rail._fps = fps;
+    rail.max = end; rail.value = frame;
+    rail.style.setProperty('--played', (L ? 100 * T / L : 0) + '%');
+    rail.setAttribute('aria-valuetext', fmtTime(T));
+  }
   putStyle($('#tlHead'), 'left', (168 + T / L * W) + 'px');
   putText($('#tcode'), fmtTime(T));
   if (isStill()) { /* the Moment slider shows only for a set that changes over time */
@@ -8570,6 +8676,7 @@ function tickUI() {
   $('#bUndo').disabled = hi <= 0; $('#bRedo').disabled = hi >= hist.length - 1;
   undoTitles();
   const step = currentStep();
+  $('#frameGuide').hidden = step !== 'frame' || isStill() || anyKeys();
   $$('#stepSeg button').forEach(b => { const on = b.dataset.step === step; if (b.classList.contains('on') !== on) b.classList.toggle('on', on); });
   syncTracks();
   askTick();
@@ -8632,7 +8739,7 @@ function showMenu(x, y, items, opener = null) {
     else if (it.head) m.append(h('div', { class: 'head' }, it.head));
     else if (it.note) m.append(h('div', { class: 'mnote' }, it.note)); /* a quiet line under a heading (the Take menu's) */
     else m.append(h('button', { role: it.check !== undefined ? 'menuitemcheckbox' : 'menuitem', 'aria-checked': it.check !== undefined ? String(!!it.check) : null, 'data-cmd': it.id, class: it.danger ? 'danger' : '', disabled: !!it.disabled, onclick: () => { hideMenu(true); it.fn(); } },
-      h('span', null, it.check !== undefined ? h('span', { class: 'ck' }, it.check ? '\u2713' : '') : null, it.label), it.key ? h('kbd', null, it.key) : null));
+      it.detail ? h('span', { class: 'newChoice' }, h('b', null, it.label), h('small', null, it.detail)) : h('span', null, it.check !== undefined ? h('span', { class: 'ck' }, it.check ? '\u2713' : '') : null, it.label), it.key ? h('kbd', null, it.key) : null));
   }
   m.style.display = 'block';
   const r = m.getBoundingClientRect();
@@ -9378,7 +9485,7 @@ const walkPace = o => o.opts.pathAuto ? defaultPace(o) : pathSpeedOf(o);
 /* Walk or Run picked for somebody who isn't on their way at the playhead: the box asks where to, as its own tile does (UX review 10), so nobody steps on
    the spot by accident. False: nothing to ask (already walking then, a Still picture, a locked person, the box is off) */
 function walkWhere(o, m) {
-  if (isStill() || o.locked || !askBoxOn() || (askMoves(o) && askLegs(o).some(g => T < g.t1 - 1e-6))) return false;
+  if (isStill() || o.locked || !askBoxOn() || (askMoves(o) && askLegs(o).some(g => T > g.t0 - 1e-6 && T < g.t1 - 1e-6))) return false; /* (waiting for a later walk is not on their way) */
   ask.ui.open(['#' + o.id, m]); return true;
 }
 /* a person's walk: their keys, when they move. { t0, t1 } (seconds) or null; t0 is when they set off (the last key still at the first
@@ -9775,6 +9882,7 @@ function setAnimalPose(o, pose, from = 0, whole = true) {
   if (rest && from > 0.5 * f) { setActs(o, [...(o.acts || []).filter(a => Math.abs(a.t - from) > 0.5 * f), { t: from, pose }]); return ''; }
   if (whole && (rest || !animalMoves(o))) delete o.acts;
   o.opts.pose = pose; const w = travelOf(o); if (!w || (pose !== 'walk' && pose !== 'run')) return '';
+  for (const g of o.opts.goals || []) g.go = pose; /* (Words says the gait that was picked last) */
   delete o.opts.pathSpeed; const eps = 1 / state.settings.fps, K = o.keys.filter(k => k.t >= w.t0 - 1e-6 && k.t <= w.t1 + 1e-6), pace = defaultPace(o), parts = K.slice(1).map((k, i) => { const go = Math.hypot(k.p[0] - K[i].p[0], k.p[2] - K[i].p[2]) > 1e-3; return { go, d: go ? Math.max(eps, animalWay(o, { t0: K[i].t, t1: k.t }) / pace) : k.t - K[i].t }; });
   const sum = go => parts.reduce((a, q) => a + (q.go === go ? q.d : 0), 0), moves = sum(true), stops = sum(false), room = Math.max(0.1, lastT() - w.t0), least = Math.min(moves, room * 0.5), stopK = stops > 0 ? Math.min(1, Math.max(0, room - least) / stops) : 1, goK = Math.min(1, (room - stops * stopK) / moves);
   const was = w.t1; let t = w.t0; const times = parts.map(q => (t += q.d * (q.go ? goK : stopK))); K.slice(1).forEach((k, i) => { k.t = r4(times[i]); }); for (const k of o.keys) if (k.t > was + 1e-6 && !K.includes(k)) k.t = r4(k.t + t - was);
@@ -10593,29 +10701,28 @@ function fillStarterPics(slots) {
   requestAnimationFrame(step);
 }
 /* firstLaunch: the start screen of a fresh install (UX 1.13: the only thing on the first run): the purpose heading, the starter cards,
-   the demo and Open as links. Picking a card or closing it (×, Esc) starts the 3-step guide; the demo and Open do not. */
-let startFirst = false;
-function openStarters(firstLaunch = false) {
-  if (practicing) return endPracticeFirst(() => openStarters(firstLaunch));
+   links for the guide, the example and Open. Picking a card or closing it (×, Esc) starts the guide. */
+let startFirst = false, startBack = false; /* startBack: opened by Back to start, so closing it goes back to the example, not on to the guide */
+function openStarters(firstLaunch = false, back = false) {
+  if (practicing) return endPracticeFirst(() => openStarters(firstLaunch, back));
   const S = TOUR_COPY.start;
-  startFirst = !!firstLaunch; startView = 'all'; startSel = null;
+  startFirst = !!firstLaunch; startBack = back; startView = 'built'; startSel = null;
   $('#mStart').classList.toggle('pick', !firstLaunch);
-  $('#startHead').style.display = firstLaunch ? '' : 'none';
-  $('#mStartT').textContent = firstLaunch ? S.title : 'Templates';
-  $('#mStartP').textContent = firstLaunch ? S.line : 'Pick a template to start from. You can change everything in it.';
+  $('#startHead').style.display = '';
+  $('#mStartT').textContent = firstLaunch ? S.title : 'New scene';
+  $('#mStartP').textContent = firstLaunch ? S.line : 'Everything in it can be changed.';
   $('#startPick').textContent = S.pick; $('#startPick').hidden = !firstLaunch; $('#startSteps').hidden = !firstLaunch;
   $('#stFirst').style.display = firstLaunch ? '' : 'none';
   drawStarters();
-  openModal('mStart');
+  openModal('mStart'); $('#startGrid .card')?.focus();
   if (!firstLaunch) readMyTemplates(); /* (already read, unless the start of the app was quicker) */
 }
-/* The window's cards. On the first run a click starts from the card (firstLaunch: startFirst). Otherwise (design C, Ali, 2026-12-22: "This is
-   not something a person does often") the list on the left says which ones show (startView), a click picks one (startSel) and the strip
-   below says what it is, with Start from this; a double-click, or Enter on the picked card, starts from it at once. */
-let startView = 'all', startSel = null;
-const startShown = () => [...(startFirst || startView === 'built' ? [] : myTpls.map(t => [MY + t.id, t.name, t.about || ''])), ...(!startFirst && startView === 'mine' ? [] : STARTERS)];
+/* Built-ins start with one click. Personal templates retain rename, save and delete. */
+let startView = 'built', startSel = null;
+const startShown = () => startView === 'mine' ? myTpls.map(t => [MY + t.id, t.name, t.about || '']) : STARTERS;
 function drawStarters(focus = false) { /* focus: put the keyboard on the picked card */
   const g = $('#startGrid'), first = startFirst, list = startShown(), slots = [], top = g.scrollTop; stopClip(); g.innerHTML = '';
+  $('#mStart').classList.toggle('mine', startView === 'mine');
   if (!first && !list.some(x => x[0] === startSel)) startSel = list.length ? list[0][0] : null;
   for (const [k, t, d] of list) {
     /* the picture's place is kept by a plain block of the same shape, so nothing jumps when it arrives; Empty stage shows a "+" */
@@ -10623,13 +10730,12 @@ function drawStarters(focus = false) { /* focus: put the keyboard on the picked 
     if (k === 'empty') slot.innerHTML = EMPTY_PIC;
     else if (starterPics.has(k)) showStarterPic(slot, starterPics.get(k));
     else slots.push([k, slot]);
-    if (isMine(k) && startView === 'all') slot.append(h('span', { class: 'mine' }, 'Mine'));
-    g.append(h('button', { class: 'card', 'data-kind': k, title: d || (t.length > 24 ? t : null),
+    g.append(h('button', { class: 'card', 'data-kind': k, title: isMine(k) || k === 'empty' ? d || (t.length > 24 ? t : null) : [starterFacts(k), d].filter(Boolean).join(' · '),
       onpointerenter: e => playClip(e.currentTarget, k), onpointerleave: e => { if (clipPlay && clipPlay.card === e.currentTarget) stopClip(); },
       onfocus: e => playClip(e.currentTarget, k), onblur: e => { if (clipPlay && clipPlay.card === e.currentTarget) stopClip(); },
-      ondblclick: () => { if (!first) startPicked(k); },
+      ondblclick: () => { if (isMine(k)) startPicked(k); },
       onclick: e => {
-        if (first) { startFirst = false; closeModal(g); loadStarter(k); startGuide(k); return; } /* the scene is our sample, not the user's work: no replace question; the guide starts after the set is in, not on closing */
+        if (first || !isMine(k)) { if (e.detail) guardStarterClick(e); startPicked(k); return; }
         if (!e.detail && startSel === k) startPicked(k); else pickStarter(k); /* (no detail: pressed with the keyboard) */
       } }, slot, h('b', null, t)));
   }
@@ -10662,12 +10768,57 @@ function pickStarter(k) {
   const words = [t && t.visit ? TPL_VISIT_ONE : '', k === 'empty' ? '' : starterFacts(k), row[2]].filter(Boolean).join(' \u00b7 ');
   $('#tplNote').textContent = words; $('#tplNote').title = words;
 }
-function startPicked(k = startSel) { if (!k) return; closeModal($('#startGrid')); startFrom(k); }
-/* a starter set in place of the scene, after asking when there is something to lose */
-function startFrom(k) {
-  if (platform.kind === 'desktop' && unsavedWork()) guardUnsaved(n => loadStarter(k, n));
-  else if (state.objects.length || state.plate) confirmBox('Replace the current scene?', 'Start from "' + setName(k) + '". You can undo this with Ctrl+Z.', () => loadStarter(k), 'Replace scene');
-  else loadStarter(k);
+/* A second click at the old card must not dismiss a question or land in the new scene. */
+function guardStarterClick(first) {
+  const events = ['pointerdown', 'pointerup', 'click', 'dblclick'];
+  const block = e => {
+    if (Math.hypot(e.clientX - first.clientX, e.clientY - first.clientY) <= 5) {
+      e.preventDefault(); e.stopImmediatePropagation();
+    }
+  };
+  for (const type of events) window.addEventListener(type, block, true);
+  setTimeout(() => { for (const type of events) window.removeEventListener(type, block, true); }, 400);
+}
+function startPicked(k = startSel) {
+  if (!k || $('#mStart').classList.contains('hidden')) return;
+  const first = startFirst; startFirst = false; closeModal($('#startGrid'));
+  startFrom(k, first);
+}
+function startFrom(k, first = false) {
+  const go = n => {
+    const name = !unsavedWork() && platform.currentName(), prev = { id: histId[hi], still: isStill(), at: T };
+    if (!loadStarter(k, n)) return;
+    if (first) startGuide(k, true);
+    if (name) offerPrevious(name, prev);
+  };
+  if (!unsavedWork()) go();
+  else if (platform.kind === 'desktop') guardUnsaved(go);
+  else if (!state.objects.length && !state.plate && ![state.shots, state.takes].some(l => l && l.length > 1) && !(state.frames || []).length) { stepNow(); go(); } /* an empty stage: nothing to ask about, and undo brings it back */
+  else confirmBox('Replace the current scene?', 'Start from "' + setName(k) + '". You can undo this with Ctrl+Z.', () => { stepNow(); go(); }, 'Replace scene');
+}
+/* The previous undo step holds the exact saved copy, assets and file link even without disk or storage permission. */
+function offerPrevious(name, { id, still, at }) {
+  const doc = platform.getDoc(), dirty = platform.dirtyRev();
+  const back = () => {
+    if (platform.getDoc() !== doc || exporting || practicing) return;
+    stepNow();
+    const ix = histId.indexOf(id); if (ix < 0) return;
+    if (tourHandle) tourHandle.end('external');
+    openSeq = askOpen(); stopLooking(); setPlaying(false); recentFlush(); leaveDoc(doc);
+    hi = ix; const prev = histDoc[hi]; docDrafts(prev); platform.restoreDoc(prev);
+    if (still) state.still = true; else delete state.still;
+    restore(hist[hi], docNotesOf(prev)); claimRow(); platform.setDirty(false);
+    setTime(at); tracksAuto = anyKeys(); frameEditorSoon(); syncTopUI(); autosave();
+  };
+  const action = { label: 'Go back to it', fn: () => {
+    returnToFile = null;
+    if (doc !== platform.getDoc() || exporting || practicing || !histId.includes(id)) return;
+    if (dirty === platform.dirtyRev() && /* (not editRev: a model that finishes loading counts it up) */ !placing && !pathMode && !rec && hist[hi] === snapshot()) back();
+    else if (platform.kind === 'desktop' && unsavedWork()) guardUnsaved(back);
+    else confirmBox('Go back to ' + name + '?', 'This replaces the new scene and your changes.', back, 'Go back');
+  } };
+  returnToFile = { action, name, id, doc, until: performance.now() + 8000 };
+  toast('New scene started. ' + name + ' is saved.', 8000, 'info', action);
 }
 /* Builds a new state with the scene helpers (they work on the global `state`), then puts the old one back. */
 function buildState(fill) {
@@ -10679,6 +10830,7 @@ function buildState(fill) {
    On any error the previous scene is put back and the error is rethrown. */
 let floatQuiet = false; /* a starter set or New project made these items itself: no "Can float" message for them */
 function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = false, n = askOpen()) { /* fresh: an opened file starts its own undo history (nothing before it can be undone into) */
+  onlyPicture(false);
   openSeq = Math.max(openSeq, n); /* an older Open still being read is not for this scene (askOpen) */
   aiInterrupt(); aiPizza.tidy(); /* models the assistant downloaded that the project being left doesn't use */
   leaveDoc(platform.getDoc()); /* this project's notes, for an undo back into it */
@@ -10698,7 +10850,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   try {
     for (const [id, a] of Object.entries(newAssets)) if (assets[id] && assets[id].b64 !== (a && a.b64)) dropMade(id);
     assets = { ...assets, ...newAssets }; picAssetRev++;
-    recentDoc = newRecentDoc(); state = newState; keepLost(); cleanTakes(); selected = null; selIds = []; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
+    recentDoc = newRecentDoc(); stretchSize.clear(); state = newState; keepLost(); cleanTakes(); selected = null; selIds = []; stillEdit = null; shotEditId = null; setTime(0); followReset(); migrateAll();
     platform.startDoc(); /* Open, New and starters are a new document: Save must not reuse the previous file */
     restore(snapshot()); pushHistory(); frameEditorSoon(); tracksAuto = anyKeys();
     if (fresh) { hist = [hist[hi]]; histDoc = [platform.getDoc()]; histId = [histId[hi]]; hi = 0; docNotes.clear(); uiDirty = true; } /* only this document's step stays */
@@ -10720,6 +10872,7 @@ function loadStarter(kind, n) {
   platform.newProject();
   if (currentStep() !== 'build') goStep('build'); /* a new scene is built first, whichever step was showing */
   if (sel) { select(sel); }
+  return true;
 }
 /* ---- the car chase demo: samples/street-chase.shotref, put in the page by build.mjs (__DEMO__). Gear menu and the first-run window. ---- */
 const DEMO = typeof __DEMO__ !== 'undefined' ? __DEMO__ : null;
@@ -10730,20 +10883,23 @@ let firstRunRev = -1; /* editRev when the first-run window appeared: the scene i
    file opens, as a new untitled document with no unsaved mark, in the camera view; it plays once the new scene has been drawn. */
 function openDemo(opts = { firstRun: false }) {
   const firstRun = !!(opts && opts.firstRun) && !launchFile && editRev === firstRunRev; /* otherwise the scene is not ours any more: ask like the gear menu */
+  const word = opts && opts.firstRun ? 'example' : 'demo'; /* as the button they pressed says it */
   if (practicing) return endPracticeFirst(() => openDemo(opts));
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
   const go = n => {
     try {
       const d = normalizeProject(JSON.parse(JSON.stringify(DEMO)), projectDefaults());
-      d.state.meta = { ...(d.state.meta || {}), id: uid(), name: TOUR_COPY.menu.demo }; /* its own Recent projects entry, named "Car chase demo" */
+      d.state.meta = { ...(d.state.meta || {}), id: uid(), name: word === 'example' ? 'Car chase example' : TOUR_COPY.menu.demo };
+      if (platform.kind === 'desktop' && platform.isDirty()) clearAutosave(); else flushAutosave(); /* (still unsaved here: "Don't save". The example is not autosaved over those edits, so they go now) */
       replaceProject(d.state, d.assets, undefined, false, false, n);
       platform.setCurrent(null, null); /* untitled and not unsaved: Save asks for a name */
     } catch (e) { console.error('ShotRef: could not open the demo', e); toast("The demo couldn't be opened.", null, 'bad'); return; }
+    recentDoc.example = recentDoc.untouched = true; syncTopUI();
     navView('camera'); setTime(0);
     demoQueued = true; requestRender();
   };
   if (!firstRun && platform.kind === 'desktop' && unsavedWork()) guardUnsaved(go);
-  else if (!firstRun && (state.objects.length || state.plate)) confirmBox('Replace the current scene?', 'Open the car chase demo. You can undo this with Ctrl+Z.', go, 'Replace scene');
+  else if (!firstRun && !(!unsavedWork() && recentDoc.untouched) /* (the example itself, untouched) */ && (state.objects.length || state.plate)) confirmBox('Replace the current scene?', 'Open the car chase ' + word + '. You can undo this with Ctrl+Z.', go, 'Replace scene');
   else go();
 }
 /* frame(), right after the first draw of the demo's scene */
@@ -11023,6 +11179,7 @@ async function doSaveProject(saveAs) {
   let data; try { data = projectText(); } catch (e) { console.error('ShotRef: the project is too big to write', e); toast('This project is too big to save. Delete a model or a photo you don\u2019t need, then save again.', 7000, 'bad'); return { ok: false, error: 'too big' }; }
   const r = await platform.saveProject(data, { saveAs: saveAs === true, name: projectFileName(), onWhy: (why, was) => toast(notSavedOver(why, was) + ' Choose where to save.', 10000) });
   const to = r.path || r.handle; const its = r.ok && from && to && from !== to && r.why !== 'gone' ? savedElsewhere(who, r, projectOf(meta)) : who; /* another file now: the one before keeps its entry in the recent list */
+  if (r.ok) who.untouched = its.untouched = false; /* an example they saved is theirs now */
   if (r.ok && platform.getDoc() !== doc) saveRecentNow({ who: its, left: its === who ? null : who, id, at, meta, text: data, name: r.path ? fileBase(r.name) : title, file: { name: r.name || title, ...(r.path ? { path: r.path } : {}), ...(typeof r.mtime === 'number' ? { mtime: r.mtime } : {}) }, handle: r.handle || null }); /* an undo went to another project meanwhile: the saved one is listed as it was saved */
   if (r.ok) { nameFromFile(); toast(r.why && r.name !== r.was ? 'Saved ' + r.name + '. ' + (r.why === 'gone' ? '' : r.was + ' was left as it is.') : savedWords(r, r.name || 'project'), r.why ? 6000 : null, 'ok'); sentDoc = r.sent ? doc : null; autosave(); saveRecentNow(); } /* the autosave records that nothing is unsaved now */
   else if (r.canceled) toast(r.why ? 'Not saved. ' + notSavedOver(r.why, r.was) : 'Save cancelled', r.why ? 7000 : null);
@@ -11380,7 +11537,7 @@ function modelHeight(o) {
   return typeof v === 'number' && isFinite(v) && v >= 0.05 && v <= 200 ? v : null;
 }
 /* a first guess at a downloaded model's real height from its name, else its Poly Pizza category (its own units are anyone's guess:
-   an office chair came in 30 m tall). The Size slider fixes a wrong guess. More specific words come first. */
+   an office chair came in 30 m tall). The Size fields fix a wrong guess. More specific words come first. */
 const SIZE_WORDS = [['police car', 1.5], ['fire truck', 3.2], ['street lamp', 5], ['streetlight', 5], ['street light', 5], ['traffic light', 3.5], ['traffic cone', 0.7], ['skyscraper', 80], ['armchair', 0.95],
   ['office chair', 1.15], ['chair', 1], ['stool', 0.75], ['sofa', 0.85], ['couch', 0.85], ['bench', 0.85], ['table', 0.75], ['desk', 0.75], ['bed', 0.6], ['wardrobe', 2], ['bookcase', 1.9], ['shelf', 1.8], ['fridge', 1.8],
   ['door', 2.1], ['window', 1.3], ['television', 0.6], ['tv', 0.6], ['laptop', 0.25], ['phone', 0.15], ['bottle', 0.3], ['mug', 0.1], ['cup', 0.1], ['plant', 0.8], ['bush', 1], ['tree', 6], ['palm', 7], ['rock', 0.8],
@@ -11466,14 +11623,15 @@ function setReal(o, part, commit) {
 }
 const LOOK_HINT = o => o.type === 'person' ? 'Tired detective, 50s, grey wool coat' : isBike(o) ? 'Old delivery bike, rusty, front basket' : isVehicle(o) ? 'Old taxi, dented door, dirty windows' : animalKind(o) ? { cat: 'Ginger tabby, white paws, red collar', dog: 'Old golden retriever, muddy paws', horse: 'Black stallion, long mane, worn saddle' }[animalKind(o)] : treeKind(o) ? 'Old olive tree, twisted trunk' : 'Dark oak, worn edges';
 function lookSection(o) {
+  const piano = o.type !== 'person' && /piano|بيانو/i.test(o.name);
   const url = lookPhoto(o) && assetURL(o.real.photo), pick = () => pickImport('#fLook', addLookPhoto, PLATE_FILTER, askLook(o.id));
-  const box = h('textarea', { class: 'lookbox', maxlength: REAL_MAX, spellcheck: 'false', placeholder: LOOK_HINT(o), 'aria-label': 'What ' + o.name + ' really looks like' });
+  const box = h('textarea', { class: 'lookbox', maxlength: REAL_MAX, spellcheck: 'false', placeholder: piano ? 'Black grand piano, high gloss' : LOOK_HINT(o), 'aria-label': 'What ' + o.name + ' really looks like' });
   box.value = (o.real && o.real.text) || '';
   box.addEventListener('input', () => { const x = getObj(o.id); if (x) { setReal(x, { text: box.value }, false); typed(); } });
   box.addEventListener('change', () => { const x = getObj(o.id); if (x) setReal(x, { text: box.value.trim() }, true); });
   box.addEventListener('keydown', e => e.stopPropagation());
   /* what it does, for what ShotRef can't move by itself (an imported or custom model), and for anything that has it already */
-  const doesBox = o.type === 'model' || o.type === 'kit' || (o.real && o.real.does) ? h('input', { type: 'text', class: 'grow', 'data-role': 'does', maxlength: DOES_MAX, spellcheck: 'false', placeholder: o.type === 'person' ? 'climbs a ladder' : 'gallops with its ears back', 'aria-label': 'What ' + o.name + ' does' }) : null;
+  const doesBox = o.type === 'model' || o.type === 'kit' || (o.real && o.real.does) ? h('input', { type: 'text', class: 'grow', 'data-role': 'does', maxlength: DOES_MAX, spellcheck: 'false', placeholder: o.type === 'person' ? 'climbs a ladder' : piano ? 'the lid opens slowly' : '', 'aria-label': 'What ' + o.name + ' does' }) : null;
   if (doesBox) {
     doesBox.value = (o.real && o.real.does) || '';
     doesBox.addEventListener('input', () => { const x = getObj(o.id); if (x) { setReal(x, { does: doesBox.value }, false); typed(); } });
@@ -11485,7 +11643,7 @@ function lookSection(o) {
     url ? h('button', { class: 'lookx', title: 'Remove the photo', 'aria-label': 'Remove the photo', onclick: () => { const x = getObj(o.id); if (x) setReal(x, { photo: null }, true); } }, '\u00d7') : null);
   const s = sec('Real look', h('div', { class: 'lookrow' }, photo, box), doesBox ? h('div', { class: 'row', style: 'margin-top:8px' }, h('label', null, 'What it does'), doesBox) : null,
     hasLook(o) && shotLooks().unclear.has(o.id) ? h('p', { class: 'note keep' }, o.type === 'person' ? 'Someone else in this shot looks the same. Give one of them another top colour, so the AI model can tell them apart.' : 'Something else in this shot looks the same. ' + (hasOneColour(o) ? 'Give one of them another colour, so the AI model can tell them apart.' : 'The AI model may mix them up.')) : null,
-    h('p', { class: 'note keep' }, (url ? 'The words go' : 'Goes') + ' into the prompt of every shot that shows ' + (o.type === 'person' ? 'them' : 'it') + '.' + (url ? ' Export lists the photo to upload with it.' : '') + (doesBox && o.type !== 'person' && !isVehicle(o) ? ' ShotRef moves it in one piece, so say here what its legs or wings do.' : '')));
+    h('p', { class: 'note keep' }, (url ? 'The words go' : 'Goes') + ' into the prompt of every shot that shows ' + (o.type === 'person' ? 'them' : 'it') + '.' + (url ? ' Export lists the photo to upload with it.' : '') + (doesBox && o.type !== 'person' && !isVehicle(o) && !animalKind(o) ? ' ShotRef moves it in one piece, so say here what moves on it.' : '')));
   if (hasLook(o) || (o.real && o.real.does)) s.dataset.inuse = '1'; else if (STILL_TYPES.includes(o.type)) s.dataset.fold = '1';
   return s;
 }
@@ -11690,8 +11848,14 @@ function renderShotBar() {
     });
     chips.append(chip);
   }
-  bar.append(h('button', { class: 'shotchip add', onclick: () => newShot(false), title: 'A new camera setup on the same scene and action, starting from the current framing' }, '+ New shot'));
-  const side = $('#shotSide'); side.innerHTML = '';
+  const add = h('button', { class: 'shotchip add', 'aria-haspopup': 'menu', title: 'New shot or take. Right-click for take options, including Rename.' }, '+ New');
+  bar.append(add);
+  menuButton(add, () => [
+    { id: 'newshot', label: 'New shot', detail: 'Another angle on the same action', fn: () => newShot(false) },
+    { id: 'newtake', label: 'New take', detail: 'Another try at the whole scene. This one stays as ' + activeTakeName(), fn: () => newTake(true) }
+  ], true);
+  add.oncontextmenu = e => { e.preventDefault(); showMenu(e.clientX, e.clientY, takeMenuItems(), add); };
+  const side = $('#shotSide'); side.replaceChildren($('#frameGuide'));
   side.append(h('button', { id: 'bSheet', onclick: makeContactSheet, title: 'First and last frame of every shot on one page' }, 'Contact sheet'));
   const active = $('.on', chips);
   if (active) chips.scrollLeft = Math.max(0, active.getBoundingClientRect().right - chips.getBoundingClientRect().right + 2);
@@ -12200,7 +12364,7 @@ const currentPrompt = () => { const x = shotOwn().ownPrompt; return x ? x.text :
 /* the scene says something else now than when they edited the prompt */
 const promptOld = () => { const x = shotOwn().ownPrompt; return !!x && (x.from !== promptText() || (!!x.photos && uploadImages().map(q => q.id).join() !== shotLooks().images.map(q => q.id).join())); };
 /* words being typed are kept as they come (unsaved mark, autosave); the undo step comes when the box is left */
-const typed = () => { if (!practicing) { platform.setDirty(true); autosave(); } };
+const typed = () => { if (!practicing) { recentDoc.untouched = false; platform.setDirty(true); autosave(); } };
 /* Copy prompt (Export panel and the finished window): the clipboard, else the prompt in `box`, shown and selected, so Ctrl+C copies it */
 async function copyPromptText(text, box) {
   const done = () => toast('Prompt copied. Paste it next to the reference clip.', null, 'ok');
@@ -12306,9 +12470,9 @@ function checkKey() {
   return checkKeyMemo.key;
 }
 const nameOf = id => (getObj(id) || { name: 'Something' }).name;
-function scanForPanel(owner, folded) {
+function scanForPanel(owner, folded, result) {
   try {
-    const r = aiScanShot(Infinity), list = r.map(f => ({ key: f.key, t: f.peak, w: sayFinding({ ...f, whole: f.t1 - f.t > 0.9 * lastT() }, nameOf) })).filter(f => f.w);
+    const r = result || aiScanShot(Infinity), list = r.map(f => ({ key: f.key, t: f.peak, w: sayFinding({ ...f, whole: f.t1 - f.t > 0.9 * lastT() }, nameOf) })).filter(f => f.w);
     shotCheck = { owner, key: checkKey(), list, every: r.every, step: r.step, samples: r.samples, pics: new Map(), open: null, all: false, fine: false, folded };
   } catch (e) { console.error(e); shotCheck = null; toast('The check stopped because of an error. Try again.', 4000, 'bad'); }
 }
@@ -12333,17 +12497,43 @@ function checkPic(c, f) {
   }
   return url;
 }
+/* The automatic check can span many frames. A panel redraw (scrub, play, pause) takes over the
+   existing job. Leaving the shot drops it without running its cleanup on a different scene. */
+let autoScan = null, stoppedScan = null;
+function queueShotScan(owner, waiting) {
+  if (autoScan && autoScan.owner === owner) { autoScan.waiting = waiting; return; }
+  const job = autoScan = { owner, waiting, rev: editRev, step: histId[hi] }, scan = aiScanShotNow(Infinity, true);
+  function batch() {
+    if (autoScan !== job) return;
+    const row = job.waiting;
+    /* a model that finished loading counts up editRev too: nobody changed anything, so the check starts again with its real size */
+    if (editRev !== job.rev && histId[hi] === job.step && snapshot() === hist[hi]) { autoScan = null; queueShotScan(owner, row); return; }
+    if (row.isConnected && selected === 'export' && owner === checkOwner() && editRev === job.rev && !exporting && !rec && !isStill()) {
+      const preview = aiPreview; aiPreview = null;
+      try {
+        const next = scan.next();
+        if (!next.done) { setTimeout(batch, 0); return; }
+        scanForPanel(owner, true, next.value);
+      } catch (e) {
+        console.error(e); toast('The check stopped because of an error. Try again.', 4000, 'bad');
+      } finally {
+        aiPreview = preview;
+        if (preview) { prepRenderCam(T); requestRender(); }
+      }
+    }
+    if (job.rev !== editRev && owner === checkOwner()) stoppedScan = owner;
+    autoScan = null;
+    if (row.isConnected) row.replaceWith(checkSection(false));
+  }
+  setTimeout(batch, 40);
+}
 function checkSection(auto = true) {
   const owner = checkOwner(), c = shotCheck && shotCheck.owner === owner ? shotCheck : null, again = () => { propsDirty = true; requestRender(); };
   const section = (...kids) => h('div', { id: 'xoScan', role: 'group', 'aria-label': 'Check my shot' }, ...kids);
   /* First visit to this shot: let the panel paint, then replace only this row. Keep focus and any prompt edit. */
-  if (checkBusy || (!c && auto && !exporting && !rec)) {
+  if (checkBusy || (!c && auto && stoppedScan !== owner && !exporting && !rec)) {
     const waiting = section(h('button', { id: 'xoCheck', class: 'quiet', disabled: '' }, 'Checking…'));
-    if (!checkBusy) setTimeout(() => {
-      if (!waiting.isConnected || owner !== checkOwner()) return;
-      if (!exporting && !rec) scanForPanel(owner, true);
-      waiting.replaceWith(checkSection(false));
-    }, 40);
+    if (!checkBusy) queueShotScan(owner, waiting);
     return waiting;
   }
   const btn = h('button', { id: 'xoCheck', class: 'quiet', onclick: runShotCheck }, c ? 'Check again' : 'Check for problems');
@@ -12735,7 +12925,7 @@ function loadScene(ns, from = null) { /* the callers end an answer under way fir
 }
 /* a take edit that is not a scene edit: nothing to settle or move */
 function takeChanged() { editRev++; uiDirty = true; propsDirty = true; pushHistory(); markRecentDirty(); syncTopUI(); requestRender(); }
-function switchTake(id) {
+function switchTake(id, shot = null) { /* shot (compareKey): the one to open it on, in the same undo step */
   if (exporting || rec || id === '_') return false;
   const t0 = hasTakes() && id !== state.takeId ? state.takes.find(x => x.id === id) : null;
   if (!t0 || !takeReadable(t0)) return false;
@@ -12745,7 +12935,8 @@ function switchTake(id) {
   let ns; try { ns = takeState(t.snap); } catch (e) { console.error('ShotRef: could not open the take', e); toast("That take couldn't be opened.", null, 'bad'); return false; }
   const from = activeTake(), text = takeSceneJSON();
   from.snap = text; t.snap = null; state.takeId = id;
-  loadScene(ns); pushHistory(); markRecentDirty(); syncTopUI();
+  loadScene(ns); const s = shot && state.shots?.find(x => compareKey(x) === shot); if (s && s.id !== state.shotId) { syncShot(); loadShot(s); }
+  pushHistory(); markRecentDirty(); syncTopUI();
   toast(t.name);
   return true;
 }
@@ -12764,7 +12955,9 @@ function newTake(go) {
   state.takes.push(t);
   if (go) { from.snap = text; state.takeId = t.id; } /* the scene on screen is already the copy */
   takeChanged();
-  toast(go ? 'Now on ' + t.name + ', a copy of ' + from.name + '.' : t.name + ' added, a copy of ' + from.name + '. Pick it from the Take menu.', 4500);
+  if (go) toast(t.name + ' is ready. Change what you like; ' + from.name + ' stays as it is.', 8000, 'info',
+    { label: 'Compare with ' + from.name, fn: () => { if (state.takeId === t.id && state.takes.includes(from)) openCompare(from.id); } });
+  else toast(t.name + ' added, a copy of ' + from.name + '. Pick it from the Take menu.', 4500);
 }
 function deleteTake(id) {
   if (exporting || rec) return;
@@ -12792,6 +12985,9 @@ function renameTake() {
   closeModal($('#nmInput'));
   if (!v || !t || v === t.name) return;
   t.name = v; takeChanged();
+}
+function syncTakeButton() {
+  const b = $('#bTake'); b.hidden = !hasTakes() || state.takes.length < 2; b.textContent = activeTakeName();
 }
 function takeMenuItems() {
   const real = hasTakes(), list = real ? state.takes : [{ id: '_', name: 'Take 1' }], act = real ? activeTake().id : '_', bad = list.filter(t => real && !takeReadable(t)), good = list.length - bad.length;
@@ -12867,17 +13063,18 @@ function optEnd(kind) {
 }
 
 /* ---- compare takes ----
-   Each take plays its own current shot from its own start to its end, side by side. The frames are made one by one with the export
+   Both takes play the chosen shot from its own start to its end, side by side. The frames are made one by one with the export
    renderer while the page is locked, and kept as JPEG data: URLs (no blob: URLs). The scene on screen is put back afterwards, even after an error. */
 let cmp = null, cmpBusy = false, cmpStop = false, swapping = false; /* swapping: another take's scene is on screen for a moment, so nothing may be autosaved */
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-function openCompare() {
+function openCompare(left) {
   if (practicing) return endPracticeFirst(openCompare);
   if (!exportFree()) return;
   const ok2 = hasTakes() ? state.takes.filter(takeReadable) : [];
-  if (ok2.length < 2) { toast('Make a second take first: Take menu → New take', null, 'bad'); return; }
+  if (ok2.length < 2) { toast('Make a second take first with + New → New take', null, 'bad'); return; }
   for (const sel of [$('#cmpA'), $('#cmpB')]) { sel.innerHTML = ''; for (const t of ok2) sel.append(h('option', { value: t.id }, t.name)); }
-  $('#cmpA').value = state.takeId; $('#cmpB').value = ok2.find(t => t.id !== state.takeId).id;
+  $('#cmpA').value = left || state.takeId; $('#cmpB').value = left ? state.takeId : ok2.find(t => t.id !== state.takeId).id;
+  $('#cmpShot').replaceChildren(); cmpRows = [];
   $('#cmpView').hidden = true; $('#cmpMsg').textContent = ''; cmp = null;
   openModal('mCompare'); renderCompare();
 }
@@ -12885,20 +13082,47 @@ function openCompare() {
 const compareScene = (t, keep) => withProjectKits(takeState(t.snap), undefined, keep.kits);
 /* the shape of the room each take gets, the same for both: the taller one's, but never upright (two upright takes would not fit the window) */
 const cmpBox = ars => Math.max(1, Math.min(...ars));
+/* A shot keeps its id across copies and reordering. The implicit first shot becomes root when a list is made. */
+const compareKey = s => !s || s.root ? '_' : s.id;
+const compareShots = st => st.shots?.length ? st.shots : [{ id: '_', name: 'Shot 1' }];
+/* the shots of both takes, one row for each: the same shot (its id), else one made in each take under the same name. `at`: its key in each
+   take (null: that take lacks it). A name two rows share says which take it is from. */
+function compareRows(scenes, names) {
+  const [a, b] = scenes.map(compareShots), rows = a.map(s => ({ name: s.name, at: [compareKey(s), null] })), left = [];
+  for (const s of b) { const r = rows.find(r => r.at[0] === compareKey(s)); if (r) r.at[1] = compareKey(s); else left.push(s); }
+  for (const s of left) { const r = rows.find(r => r.at[1] === null && r.name === s.name); if (r) r.at[1] = compareKey(s); else rows.push({ name: s.name, at: [null, compareKey(s)] }); }
+  for (const r of rows) { const i = r.at.indexOf(null); r.label = i >= 0 && rows.some(x => x !== r && x.name === r.name) ? r.name + ' (' + names[1 - i] + ')' : r.name; }
+  return rows;
+}
+let cmpRows = []; /* what the Shot choice of Compare takes lists */
+const cmpRow = () => cmpRows[$('#cmpShot').value];
+function comparePair(ids) {
+  const sel = $('#cmpShot'), was = cmpRow() ? cmpRow().at : [compareKey(activeShot())], of = ids.map(id => state.takes.find(x => x.id === id));
+  const scenes = of.map(t => t.id === state.takeId ? stateForSave() : compareScene(t, state));
+  cmpRows = compareRows(scenes, of.map(t => t.name));
+  sel.replaceChildren(...cmpRows.map((r, i) => h('option', { value: String(i) }, r.label)));
+  sel.value = String(Math.max(0, cmpRows.findIndex(r => r.at.some(k => k !== null && was.includes(k)))));
+  return scenes.map((st, i) => {
+    const s = compareShots(st).find(s => compareKey(s) === cmpRow().at[i]);
+    if (!s) return null;
+    if (s.id === '_' || st.shotId === s.id) return st;
+    return { ...st, shotId: s.id, camera: clone(s.camera), plate: shotPlate(s, st.plate), settings: { ...st.settings, duration: s.duration } };
+  });
+}
 async function renderCompare() {
   if (exporting || cmpBusy) return;
   cmpBusy = true; cmp = null; $('#cmpView').hidden = true; $('#cmpMsg').textContent = 'Rendering…';
   const ids = [$('#cmpA').value, $('#cmpB').value], keep = { state, T, selected, selIds: selIds.slice() }, out = {};
-  setPlaying(false); flushAutosave(); cmpStop = false; $('#cmpCancel').hidden = false;
+  setPlaying(false); flushAutosave(); cmpStop = false; $('#cmpCancel').hidden = false; $('#cmpGo').hidden = true;
   const fps = 10, even = x => Math.max(2, Math.round(x / 2) * 2);
   let failed = false;
   try {
     await whileLocked(async () => {
       try {
-        const box = cmpBox(ids.map(id => { const t = keep.state.takes.find(x => x.id === id) || activeTake(); return arOf((t.id === keep.state.takeId ? keep.state : takeState(t.snap)).settings.aspect); }));
-        for (const id of ids) {
-          const t = keep.state.takes.find(x => x.id === id) || activeTake();
-          const ns = t.id === keep.state.takeId ? keep.state : compareScene(t, keep.state);
+        const pair = comparePair(ids), box = cmpBox(pair.filter(Boolean).map(st => arOf(st.settings.aspect)));
+        for (const [i, id] of ids.entries()) {
+          const t = keep.state.takes.find(x => x.id === id), ns = pair[i];
+          if (!ns) { out[id] = { name: t.name, frames: [], len: 0, box }; continue; }
           if (ns !== keep.state) { ns.takes = keep.state.takes; ns.takeId = keep.state.takeId; }
           if (cmpStop) throw new Error('cancelled');
           swapping = true; state = ns; syncScene(); applyEnv(); ensurePlate(); editRev++;
@@ -12919,12 +13143,18 @@ async function renderCompare() {
       }
     });
   } catch (e) { if (!cmpStop) console.error('ShotRef: could not render the takes', e); failed = true; }
-  cmpBusy = false; $('#cmpCancel').hidden = true; autosave();
+  cmpBusy = false; $('#cmpCancel').hidden = true; $('#cmpGo').hidden = !failed; autosave();
   if (cmpStop && failed) { $('#cmpMsg').textContent = 'Cancelled.'; return; }
   if (failed) { $('#cmpMsg').textContent = 'Could not render the takes. Try again, or close other programs and try once more.'; return; }
   $('#cmpMsg').textContent = '';
-  cmp = { A: out[ids[0]], B: out[ids[1]], idB: ids[1], u: 0, playing: true, last: performance.now() };
-  $('#cmpLA').textContent = `${cmp.A.name} · ${cmp.A.shot} · ${cmp.A.move}`; $('#cmpLB').textContent = `${cmp.B.name} · ${cmp.B.shot} · ${cmp.B.move}`;
+  cmp = { A: out[ids[0]], B: out[ids[1]], ids, at: cmpRow().at, u: 0, playing: true, last: performance.now() };
+  for (const side of ['A', 'B']) {
+    const x = cmp[side], b = $('#cmpUse' + side), label = $('#cmpL' + side);
+    b.disabled = $('#cmpImg' + side).hidden = !x.frames.length;
+    b.textContent = 'Use ' + x.name; b.title = b.textContent;
+    label.textContent = x.frames.length ? x.name + ' · ' + x.shot : x.name + ' doesn’t have ' + cmpRow().name + '.';
+    label.title = label.textContent;
+  }
   $('#cmpImgA').style.aspectRatio = $('#cmpImgB').style.aspectRatio = String(cmp.A.box);
   $('#cmpView').hidden = false; showCompareFrame(); requestAnimationFrame(compareTick);
 }
@@ -12932,8 +13162,8 @@ function showCompareFrame() {
   if (!cmp) return;
   const pick = x => x.frames[Math.min(x.frames.length - 1, Math.round(cmp.u * (x.frames.length - 1)))];
   const a = pick(cmp.A), b = pick(cmp.B);
-  if ($('#cmpImgA').src !== a) $('#cmpImgA').src = a;
-  if ($('#cmpImgB').src !== b) $('#cmpImgB').src = b;
+  if (a && $('#cmpImgA').src !== a) $('#cmpImgA').src = a;
+  if (b && $('#cmpImgB').src !== b) $('#cmpImgB').src = b;
   $('#cmpScrub').value = cmp.u; $('#cmpPlay').textContent = cmp.playing ? '❚❚' : '▶';
 }
 function compareTick(now) {
@@ -12946,11 +13176,17 @@ function wireTakes() {
   menuButton($('#bTake'), takeMenuItems);
   $('#nmOk').onclick = renameTake;
   $('#nmInput').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') renameTake(); else if (e.key === 'Escape') closeModal($('#nmInput')); });
-  $('#cmpGo').onclick = renderCompare;
+  $('#cmpA').onchange = $('#cmpB').onchange = $('#cmpShot').onchange = $('#cmpGo').onclick = renderCompare;
   $('#cmpCancel').onclick = () => { cmpStop = true; };
   $('#cmpPlay').onclick = () => { if (cmp) { cmp.playing = !cmp.playing; cmp.last = performance.now(); showCompareFrame(); } };
   $('#cmpScrub').addEventListener('input', e => { if (cmp) { cmp.u = +e.target.value; cmp.playing = false; showCompareFrame(); } });
-  $('#cmpUseB').onclick = () => { if (!cmp || exporting) return; const id = cmp.idB; closeModal($('#cmpUseB')); switchTake(id); };
+  for (const [i, side] of ['A', 'B'].entries()) $('#cmpUse' + side).onclick = e => {
+    if (!cmp || exporting || !cmp[side].frames.length) return;
+    const { ids, at } = cmp; closeModal(e.currentTarget);
+    if (ids[i] !== state.takeId) { switchTake(ids[i], at[i]); return; } /* the take and its shot: one undo step */
+    const s = state.shots?.find(x => compareKey(x) === at[i]);
+    if (s && s.id !== state.shotId) switchShot(s.id);
+  };
 }
 
 /* ============================== still mode and the film strip ============================== */
@@ -14096,7 +14332,7 @@ function enterPractice(force) {
   syncFold(); /* leftFold is set (it starts null): the fold the user had comes back with the scene */
   practicing = {
     state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), hi, doc: platform.getDoc(),
-    view, lastWorkView, layout, leftFold, leftTab: lt ? lt.dataset.lt : 'add', stillEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
+    view, lastWorkView, layout, leftFold, tracksMode, leftTab: lt ? lt.dataset.lt : 'add', stillEdit, shotEditId, snapHold, groundDirty, groundMigrate: [...groundMigrate],
     ed: { p: edCam.position.clone(), tg: edControls.target.clone() },
     top: { init: topInit, p: topCam.position.clone(), zoom: topCam.zoom, tg: topControls.target.clone() },
   };
@@ -14120,6 +14356,7 @@ function leavePractice() {
   try { if (placing) cancelPlacing(); if (pathMode) cancelPath(); if (rec) cancelRecord(); } catch (e) { console.error('ShotRef: could not cancel the practice edit', e); }
   focusPick = false; paintPick = null; paintOpen = null; paintHi = null; canvas.style.cursor = ''; if (menuOpen()) hideMenu(); setPlaying(false);
   practicing = null; platform.hold(false);
+  tracksMode = p.tracksMode; syncTracks();
   state = p.state; assets = p.assets; picAssetRev++; selected = p.selected; selIds = p.selIds; stillEdit = p.stillEdit; shotEditId = p.shotEditId; setTime(p.T); followReset();
   hist = p.hist; histDoc = p.histDoc; histId = p.histId; hi = p.hi; snapHold = p.snapHold;
   groundDirty = p.groundDirty; groundMigrate.clear(); for (const id of p.groundMigrate) groundMigrate.add(id);
@@ -14172,7 +14409,7 @@ const BASIC_STOPS = [
   ['b-picture', '#vp'],
   ['b-view', '#viewGrp'],
   ['b-panel', '#right'],
-  ['b-timeline', '#tl'],
+  ['b-timeline', '#tlBody'],
   ['b-file', '#bFile'],
   ['b-gear', ['#bAdv', '#bMenu']],
   ['b-bye', null],
@@ -14189,9 +14426,19 @@ function tourText(c) {
   const key = solo ? 'textSolo' : 'text';
   return (!desk && c[key + 'Web']) || c[key];
 }
-const basicStops = () => BASIC_STOPS.filter(([id]) => !(id === 'b-file' && platform.kind === 'desktop')).map(([id, target, before]) => {
+const basicStops = (tracks = tracksMode) => BASIC_STOPS.filter(([id]) => !(id === 'b-file' && platform.kind === 'desktop')).map(([id, target, before]) => {
   const c = TOUR_COPY.basic[id];
-  return { id, target, before, title: (platform.kind === 'desktop' && c.titleDesk) || c.title, text: tourText(c) };
+  const show = () => {
+    tracksMode = id === 'b-timeline' ? 'open' : tracks;
+    if (['b-add', 'b-picture', 'b-view', 'b-panel', 'b-timeline'].includes(id)) {
+      if (view !== 'editor') setView('editor');
+      if (['camera', 'target', 'export'].includes(selected)) select(null);
+      leftFold = false; syncFold(); askSettings();
+    }
+    if (before) before();
+    syncTracks(); uiDirty = true; requestRender();
+  };
+  return { id, target, before: show, title: (platform.kind === 'desktop' && c.titleDesk) || c.title, text: tourText(c) };
 });
 /* The hands-on tour: each "try" stop waits for a change made through the real UI, on the practice stage (enterPractice). snap() records what its waitFor
    compares against when the stop begins, so something already true never skips a stop. before() puts the screen where the stop needs it (these view, step
@@ -14219,9 +14466,9 @@ function handsStops() {
     { ...copy('h-focus'), target: '#vp', keep: () => view === 'camera', snap: () => focusPicks, waitFor: n => focusPicks > n,
       before: () => { const id = needPerson(); camView(); select(id); if (!framed) { framed = true; if (!hasMove()) frameShot('medium', id); } } },
     { ...copy('h-play'), target: '#bPlay', before: () => { if (playing) setPlaying(false); }, snap: () => playing, waitFor: s => playing && !s },
-    { ...copy('h-key'), target: '#bKey', before: () => { if (playing) setPlaying(false); } },
+    { ...copy('h-key'), target: '#bKey', before: () => { tracksMode = 'open'; syncTracks(); uiDirty = true; if (playing) setPlaying(false); } },
     { ...copy('h-shots'), target: '#shotBar' },
-    { ...copy('h-take'), target: '#bTake' },
+    { ...copy('h-take'), target: '#shotBar .add' },
     { ...copy('h-gear'), target: '#bAdv' },
     { ...copy('h-export'), target: '#bExport', before: () => { if (currentStep() === 'export') goStep('build'); }, snap: currentStep, waitFor: s => currentStep() === 'export' && s !== 'export' },
   ];
@@ -14235,6 +14482,7 @@ function startTour(kind) {
   if (pointerOnly()) tourHandle.end('end');
   if (tourActive() || practicing) { toast(TOUR_COPY.ui.busy, null, 'bad'); return null; }
   /* the quick tour describes the Video screen: in Still mode it runs there and puts Still back when it ends (not after Open, New...: that project has its own mode) */
+  const screen = { selected, ids: selIds.slice(), keys: keySel.slice(), line: lineSel, tracksMode, view, lastWorkView, pane, exportFromSplit, scroll: $('#tlBody').scrollTop };
   const wasStill = kind !== 'hands' && isStill();
   if (wasStill) { tourStill = true; if (!setStill(false)) { tourStill = false; return null; } }
   if (kind === 'hands') {
@@ -14253,7 +14501,15 @@ function startTour(kind) {
     ui: TOUR_COPY.ui,
     onEnd: reason => {
       tourStill = false; /* cleared on every way the tour ends */
+      tracksMode = screen.tracksMode;
+      if (reason !== 'external' || foldNavs === navsWas) {
+        selected = screen.selected; selIds = screen.ids; sanitizeSel(); pane = screen.pane;
+        exportFromSplit = screen.exportFromSplit; setView(screen.view); lastWorkView = screen.lastWorkView;
+        keySel = screen.keys; lineSel = screen.line;
+      }
       if (wasStill && reason !== 'external') setStill(true);
+      syncTracks(); uiDirty = propsDirty = true; syncTopUI();
+      $('#tlBody').scrollTop = screen.scroll;
       setLeftTab(tab, false);
       if (reason !== 'external' || foldNavs === navsWas) { leftFold = foldWas; syncFold(); } /* an outside action that navigated decides the fold itself */
       setPref('tourBasicDone', true);
@@ -14264,7 +14520,7 @@ function startTour(kind) {
 }
 /* ---- the first-run guide (UX 1.13 item 10): three steps you do on your own scene, after the start screen. Each points at the real
    control and moves on once it is done; Skip ends it. It runs on the tour engine (interactive, like the hands-on tour) but on the real
-   scene, so nothing is set aside. Only on a fresh install: never after an update or over What's new (a dialog pauses it). ---- */
+   scene, so nothing is set aside. Automatic on a fresh install. Show me how also starts it on request. A dialog pauses it. ---- */
 function guideStops(ready) {
   const G = TOUR_COPY.guide, el = q => () => $(q);
   const onStep = k => currentStep() === k;
@@ -14287,8 +14543,8 @@ function guideStops(ready) {
   ];
 }
 /* kind: the starter that was picked; one of the templates is finished already (TEMPLATES in templates.js) */
-function startGuide(kind) {
-  if (tourActive() || practicing || launchFile) return null;
+function startGuide(kind, explicit = false) {
+  if (tourActive() || practicing || (!explicit && launchFile)) return null;
   const G = TOUR_COPY.guide, made = videoRuns, ready = TEMPLATES.some(t => t[0] === kind) && askTabsOn();
   clearTimeout(toastTimer); $('#toast').classList.remove('show'); /* the set's "ready" message would sit on the guide's first words */
   return runStops(guideStops(ready), { ui: { end: G.skip, next: TOUR_COPY.ui.next, skip: TOUR_COPY.ui.next, skipLast: TOUR_COPY.ui.finish, finish: TOUR_COPY.ui.finish, progress: TOUR_COPY.ui.progress }, interactive: true, words: true, box: ready, canKey: e => !!(e.target.closest && e.target.closest('#askBox')),
@@ -14361,9 +14617,17 @@ function wireTourDialogs() {
   $('#howList').replaceChildren(...W.rows.map(([k, label]) => h('div', { class: 'howrow' }, h('span', null, label), h('button', { 'data-how': k, onclick: () => showMe(k) }, W.show))));
   $('#howNote').textContent = W.note;
   $('#startSteps').replaceChildren(...S.steps.map((w, i) => h('span', null, h('b', null, String(i + 1)), w))); /* the step pills' numbers and words */
+  $('#stGuide').textContent = S.guide;
+  $('#walkGuide').textContent = S.walk; $('#walkGuide').onclick = () => showMe('walk');
+  $('#frameGuide').textContent = S.move; $('#frameGuide').onclick = () => showMe('move');
+  $('#stGuide').onclick = $('#stHelp').onclick = () => {
+    startFirst = false; closeModal($('#mStart')); if (tourHandle) tourHandle.end('end');
+    if (isStill()) setStill(false); goStep('build'); startGuide(null, true);
+  };
+  $('#backStart').onclick = () => { setPlaying(false); demoQueued = false; openStarters(true, true); };
   $('#stDemo').textContent = S.demo; $('#stOpen').textContent = S.open;
   $('#stDemo').onclick = () => { startFirst = false; closeModal($('#mStart')); openDemo({ firstRun: true }); }; /* the demo takes the guide's place */
-  $('#stOpen').onclick = () => { startFirst = false; closeModal($('#mStart')); openDialog(); };
+  $('#tplOpen').onclick = $('#stOpen').onclick = () => { startFirst = false; closeModal($('#mStart')); openDialog(); };
   applyHandsTourSwitch();
 }
 /* show or hide every way to start the hands-on tour */
@@ -14378,6 +14642,7 @@ let modalReturn = null;
 let modalUnder = null; /* what had the keyboard in the window a question opened over */
 const OVER_MODALS = ['mConfirm', 'mDelProj', 'mNews']; /* a question asked over another window: Esc closes only it */
 function openModal(id) {
+  if (pictureOnly) onlyPicture(false);
   const m = $('#' + id), ae = document.activeElement;
   if (!openModals().length && ae && ae !== document.body) modalReturn = ae; else if (openModals().length && OVER_MODALS.includes(id)) modalUnder = ae;
   m.classList.remove('hidden'); requestRender();
@@ -14400,7 +14665,7 @@ function closeModal(el) {
   if (m.id === 'mDelProj') { if (delJob && delJob.busy) return; delJob = null; } /* it is being deleted: the window closes when that is done */
   m.classList.add('hidden'); requestRender();
   if (m.id === 'mStart') dropClips(); /* the templates' frames and builds are let go */
-  if (m.id === 'mStart' && startFirst) { startFirst = false; setTimeout(startGuide, 0); } /* the first-run start screen closed with × or Esc */
+  if (m.id === 'mStart' && startFirst) { startFirst = false; if (!startBack) setTimeout(startGuide, 0); } /* the first-run start screen closed with × or Esc */
   if (OVER_MODALS.includes(m.id) && modalUnder) { const u = modalUnder; modalUnder = null; if (openModals().length && u.isConnected && u.getClientRects().length) u.focus(); }
   if (!openModals().length && modalReturn) { const r = modalReturn; modalReturn = null; if (r.isConnected && !r.closest('.modal')) r.focus(); }
 }
@@ -14997,7 +15262,7 @@ async function addPickedFile(file) {
   const was = [startSel, startView]; let r; try { r = await addTemplateFile(await readFile(file, 'text'), file.name); } catch (e) { console.error('ShotRef: could not read the template file', e); r = { ok: false }; }
   if (!r.ok) { toast(BAD_FILE, 4000, 'bad'); return; }
   const still = startSel === was[0] && startView === was[1]; /* picked something else while a heavy file was read: that stays picked */
-  if (still) { if (startView === 'built') startView = 'all'; startSel = MY + r.rec.id; }
+  if (still) { startView = 'mine'; startSel = MY + r.rec.id; }
   tplsChanged(still);
   if (r.stored) toast('Added "' + r.rec.name + '"', null, 'ok'); else toast('"' + r.rec.name + '" couldn\'t be stored here, so it goes when ShotRef closes. You still have its file.', 7000, 'bad');
 }
@@ -15472,9 +15737,9 @@ const AI_WHIP = [0.4, 0.8, 2.5]; /* a pan this short (s) is a whip; so is one up
 const AI_RANK = { camera: 0, overlap: 1, subject: 2, framing: 3, lead: 3, eyeline: 3, move: 4, cammove: 4, jump: 4, frame: 5, note: 5 };
 function aiScanShot(most = 20) { /* most: how many findings to give back */
   const pv = aiPreview; aiPreview = null; /* the shot as it is, never a pointed-at angle */
-  try { return aiScanShotNow(most); } finally { aiPreview = pv; if (pv) { prepRenderCam(T); requestRender(); } }
+  try { return aiScanShotNow(most).next().value; } finally { aiPreview = pv; if (pv) { prepRenderCam(T); requestRender(); } }
 }
-function aiScanShotNow(most) {
+function* aiScanShotNow(most, sliced = false) {
   const E = lastT(), fps = state.settings.fps || 30, frames = Math.max(1, Math.round(E * fps));
   const stride = Math.max(1, Math.ceil(frames / Math.max(240, Math.min(AI_SCAN_MAX, Math.floor(AI_SCAN_WORK / Math.max(20, state.objects.length))))));
   const n = Math.max(2, Math.ceil(frames / stride) + 1), dt = E / (n - 1) || 1 / fps, every = stride === 1;
@@ -15659,8 +15924,15 @@ function aiScanShotNow(most) {
   const riderS = new Map(riders.map(o => [o.id, { slide: 0 }])), riderCarry = new Map(riders.map(o => { const s = new Set(); for (let q = parentOf(o); q; q = parentOf(q)) s.add(q.id); return [o.id, s]; }));
   const kq = Math.max(1, Math.round(0.25 / dt)), kh = Math.max(1, Math.round(0.4 / dt)), hs = Math.max(1, Math.round(n / 16)), camP = [], camD = [], camW = [], rollA = [], carH = new Map(cars.map(o => [o.id, []]));
   const cutT = cutTimes(); let cutAt = -1; /* cuts inside the shot, and the sample the last one came at: the camera's speed and turns are never measured across one */
+  let until = performance.now() + 12;
   try {
     for (let i = 0; i < n; i++) {
+      if (sliced && i && performance.now() >= until) {
+        /* A click or a draw between batches must see the actual playhead, even if this job never resumes. */
+        applyAll(T); prepRenderCam(T); placeSun();
+        yield;
+        until = performance.now() + 12;
+      }
       const t = i * dt; applyAll(t, true); prepRenderCam(t);
       cam.copy(renderCam); cam.aspect = ar; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); inv.copy(cam.matrixWorldInverse);
       if (!sol) { sol = solids(); carS = sol.filter(s => isVehicle(s.o) && !s.o.parent); }
@@ -16416,7 +16688,7 @@ const aiMemory = {
   },
   put(about, notes) {
     if (about === 'person') { aiMem = { ...aiMem, notes }; aiMemory.savePerson(); }
-    else { if (notes.length) state.aiNotes = notes; else delete state.aiNotes; platform.setDirty(true); autosave(); markRecentDirty(); }
+    else { if (notes.length) state.aiNotes = notes; else delete state.aiNotes; recentDoc.untouched = false; platform.setDirty(true); autosave(); markRecentDirty(); }
     aiMemory.changed();
   },
   clean: t => String(t == null ? '' : t).trim().replace(/\s+/g, ' '),
@@ -16443,7 +16715,7 @@ const aiMemory = {
   remove(about, id) { const list = aiMemory.list(about), n = list.find(x => x.id === id); if (!n) return null; aiMemory.put(about, list.filter(x => x !== n)); return n; },
   find: (id, about) => { for (const a of about === 'project' ? ['project', 'person'] : ['person', 'project']) { const n = aiMemory.list(a).find(x => x.id === id); if (n) return { about: a, note: n }; } return null; },
   setOn(on) { aiMem = { ...aiMem, on: !!on }; aiMemory.savePerson(); aiMemory.changed(); },
-  clear() { aiMem = { ...aiMem, notes: [] }; aiMemory.savePerson(); if (state.aiNotes) { delete state.aiNotes; platform.setDirty(true); autosave(); markRecentDirty(); } aiMemory.changed(); },
+  clear() { aiMem = { ...aiMem, notes: [] }; aiMemory.savePerson(); if (state.aiNotes) { delete state.aiNotes; recentDoc.untouched = false; platform.setDirty(true); autosave(); markRecentDirty(); } aiMemory.changed(); },
   /* what the agent shows the model; null when memory is off or empty */
   text() {
     if (!aiMemory.on()) return null;
@@ -16535,10 +16807,10 @@ const aiEngineCore = createEngine({
       clearKeySel();
       const t = { id: uid(), name: nm || nextTakeName(), snap: null };
       state.takes.push(t); from.snap = text; state.takeId = t.id; /* the scene on screen is already the copy */
-      $('#bTake').textContent = activeTakeName(); /* now, not at the round's commit (syncTopUI would show the answer's shot while it stands in) */
+      syncTakeButton(); /* now, not at the round's commit (syncTopUI would show the answer's shot while it stands in) */
       return t;
     },
-    rename(t, nm) { t.name = nm; $('#bTake').textContent = activeTakeName(); },
+    rename(t, nm) { t.name = nm; syncTakeButton(); },
     /* typing a take switch would drop: a hand-edited Still prompt (a video prompt is saved with its shot), a shot name being typed (loadScene clears them, undo can't bring them back) */
     unsaved: () => shotEditId ? 'a shot name they are typing' : stillEdit != null && stillEdit.text.trim() ? 'the still prompt they edited by hand in Export' : null,
     open(t) {
@@ -16768,6 +17040,8 @@ function askWalk(o, s) { /* to an item or in a direction, from where they are at
 }
 /* where they were sent (opts.goals: the item, the direction or 'spot' for a place clicked on the floor, and the spot on the path), for the Words list: true only while a key of the path still stands there */
 const askAtGoal = (g, k) => Math.hypot(k.p[0] - g.p[0], k.p[2] - g.p[1]) < 0.05;
+/* an animal's key k was retimed: the legs it ends and starts have another pace, so Words says what its legs do now, not what was picked */
+function newPace(o, k) { for (let i = o.keys.indexOf(k), n = i; i >= 0 && n < o.keys.length; n++) { const l = (o.opts.goals || []).filter(g => askAtGoal(g, o.keys[n])); for (const g of l) delete g.go; if (n > i && l.length) return; } }
 /* a path as its legs: [{ t0, t1, on, dir }], cut where they stand still or reach something they were sent to; the last leg's on may be null */
 function askLegs(o) {
   const ks = o.keys, gs = (o.opts.goals || []).filter(g => g.dir || getObj(g.on)), legs = []; let from = ks[0].t;
@@ -17362,8 +17636,9 @@ function askRetime(l, t0, t1) {
   else {
     const legs = askLegs(o), P = legs.length > 1 ? legs[legs.length - 2].t1 : 0, L = l.at, G = o.keys[o.keys.length - 1].t, many = legs.length > 1, K = many && P < L - 0.01 ? P : o.keys[0].t; /* a wait before it takes up the change; without one, the legs before it do */
     const a = clamp(snapT(t0), many ? K + 0.2 : 0, end - 0.2), b = l.cut && Math.abs(t1 - l.t1) < 0.051 ? G : clamp(snapT(t1), a + 0.2, end); /* (its end is past the shot's: it stays there) */
-    const sit = sitAfter(o, o.keys[o.keys.length - 1]); if (sit && !sit.to(b)) { dragKept(o, sit, b, was, had); return; } sat = !!sit;
-    clearKeySel(); for (const x of o.acts || []) { if (x.start || (sit && x === sit.a)) continue; if (Math.abs(x.t - G) < 0.06) x.t = snapT(b); else if (L > 0.02 && Math.abs(x.t - L) < 0.06) x.t = snapT(a); } /* what sets them off and what they do on arriving move with it */
+    const sit = sitAfter(o, o.keys[o.keys.length - 1]); sat = !!sit;
+    for (const x of o.acts || []) { if (x.start || (sit && x === sit.a)) continue; if (Math.abs(x.t - G) < 0.06) x.t = snapT(b); else if (L > 0.02 && Math.abs(x.t - L) < 0.06) x.t = snapT(a); } /* what sets them off and what they do on arriving move with it */
+    if (sit && !sit.to(b)) { dragKept(o, sit, b, was, had); return; } clearKeySel();
     if (o.acts) setActs(o, o.acts.filter((x, i) => !o.acts.some((y, j) => j > i && Math.abs(y.t - x.t) < frame / 2)));
     resnapKeys(o.keys, t => (many && t <= K ? t : many && t <= L ? K + (t - K) * (a - K) / Math.max(0.01, L - K) : a + (t - L) * (b - a) / Math.max(0.01, G - L)));
   }
@@ -17630,7 +17905,7 @@ const RECENT_EVERY_MS = 180000; let RECENT_MAX_TEXT = 40e6; /* (tests lower it: 
 const recentOn = () => pref('recentOn') && idb.ok !== false;
 const recentBusy = () => !!practicing || exporting || swapping || cmpBusy || dragActive || playing || !!rec || !!placing || !!pathMode || gizmo.dragging || filesLoading();
 function markRecentDirty() {
-  if (!recentOn() || practicing) return;
+  if (!recentOn() || practicing || recentDoc.untouched) return;
   recentDirty = true;
   if (!recentTimer) recentTimer = setTimeout(recentTick, RECENT_EVERY_MS);
 }
@@ -17641,7 +17916,7 @@ function recentFlush() { if (recentDirty && recentOn() && !recentBusy()) saveRec
 /* saved: { who, left (whose entry it had before a Save as), id, at (when its save began), meta, text, name, file, handle }, a project whose save ended after an undo or an Open had left it: written as it was saved, whatever is on the screen
    (the list may have a newer copy of it already: that one stays, and gets the file) */
 async function saveRecentNow(saved = null) {
-  if (!recentOn() || discarding || (!saved && (practicing || exporting || swapping || cmpBusy || filesLoading()))) return false; /* (filesLoading: the copy kept now is whole, one written now would not be) */
+  if ((saved ? saved.who : recentDoc).untouched || !recentOn() || discarding || (!saved && (practicing || exporting || swapping || cmpBusy || filesLoading()))) return false; /* (filesLoading: the copy kept now is whole, one written now would not be) */
   if (!saved) { clearTimeout(recentTimer); recentTimer = null; recentDirty = false; }
   flushAutosave(); /* pending autosave first, and wait for its photo writes: recents must never crowd it out */
   let text = saved ? saved.text : null; if (!saved) try { text = projectText(); } catch (e) { /* bigger than any text can be */ }
@@ -17969,10 +18244,11 @@ const openProjectUI = () => platform.kind === 'desktop' ? openDialog() : openRec
 
 /* ============================== wiring ============================== */
 function syncTopUI() {
+  $('#backStart').hidden = !recentDoc.example || !!practicing;
   $('#inDur').value = state.settings.duration;
   $$('#lenSet [data-len]').forEach(b => b.classList.toggle('on', +b.dataset.len === state.settings.duration));
   const pn = $('#projName'); if (document.activeElement !== pn && !renaming) pn.value = sceneName();
-  $('#bTake').textContent = activeTakeName();
+  syncTakeButton();
   syncOptBar();
   $('#bLoop').classList.toggle('on', !!state.settings.loop);
   $('#bGrid').classList.toggle('on', !!state.settings.gridOn);
@@ -18034,7 +18310,6 @@ function wire() {
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
   $$('#viewSeg button').forEach(b => b.onclick = () => navView(b.dataset.v));
   wireTemplates(); wireDelProject();
-  $('#stHelp').onclick = () => { closeModal($('#stHelp')); openHelp('tour'); };
   $$('#helpTabs button').forEach(b => b.onclick = () => setHelpTab(b.dataset.ht));
   $('#cbCopy').onclick = copyOnScreen;
   $('#copySave').onclick = () => { closeModal($('#copySave')); if (copyBlob) savePreview(copyName || outName(momentWord(T)) + '.png', copyBlob); };
@@ -18076,6 +18351,14 @@ function wire() {
   $('#bPlay').onclick = () => { if (rec) return; /* a recording plays to its end or to R */ if (!playing && T >= lastT() - 1e-6) setTime(0); setPlaying(!playing); };
   /* the user touched something while the demo plays (a click, a key): it is just a project now, so its end says nothing */
   for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { demoWatching = false; }, true);
+  $('#bOnly').onclick = () => onlyPicture(true);
+  const rail = $('#timeRail');
+  rail.oninput = () => {
+    if (exporting || rec || isStill()) return;
+    if (playing) setPlaying(false);
+    setTime(clamp(+rail.value / state.settings.fps, 0, lastT()), false); requestRender();
+  };
+  rail.onchange = () => { if (!exporting && !rec && !isStill()) { propsDirty = true; requestRender(); } };
   $('#bStart').onclick = () => setTime(0);
   $('#bEnd').onclick = () => setTime(lastT());
   $('#bPrevKey').onclick = () => jumpKey(-1); $('#bNextKey').onclick = () => jumpKey(1);
@@ -18525,6 +18808,20 @@ function wire() {
 
   // keyboard
   window.addEventListener('keydown', e => {
+    if (pictureOnly && !openModals().length) {
+      const k = e.key.toLowerCase();
+      if (k === 'escape' || (k === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+        e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) onlyPicture(false); return;
+      }
+      if (e.ctrlKey || e.metaKey) { /* save, open, new, undo and copy work as always; what edits the hidden selection does nothing, as while looking at a picture */
+        if ('dagl'.includes(k)) { e.preventDefault(); e.stopImmediatePropagation(); } else if (k === 'k') onlyPicture(false); /* (the chat needs the panels) */
+        return;
+      }
+      if (!e.altKey && [' ', 'arrowleft', 'arrowright', ',', '.', 'end'].includes(k)) return;
+      e.stopImmediatePropagation(); if (k === 'tab') e.preventDefault();
+    }
+  }, true);
+  window.addEventListener('keydown', e => {
     if (exporting) { if (e.key === 'p' || e.key === 'P' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c')) toast('Wait for the export to finish.', null, 'bad'); return; }
     if (e.key === 'Tab' && trapTab(e)) return;
     if (isTyping()) return;
@@ -18541,6 +18838,9 @@ function wire() {
     }
     /* a stop, its height arrow, its aim or the line in hand: no view change, key, play or delete under it (T sent a stop that was being raised sideways). Shift, Alt, Ctrl and Esc stay */
     if (drag && (drag.kind === 'ck' || drag.kind === 'bend') && !e.ctrlKey && !e.metaKey && !/^(Shift|Control|Alt|Meta|Escape|F\d+)$/.test(e.key)) { e.preventDefault(); return; }
+    if (e.key.toLowerCase() === 'v' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+      e.preventDefault(); if (!e.repeat) onlyPicture(true); return;
+    }
     if (e.key === '/' && askBoxOn()) { e.preventDefault(); ask.ui.focus(); return; }
     /* a focused dropdown outside dialogs: the shortcut runs, but the browser's type-ahead must not change its choice */
     if (ae && ae.tagName === 'SELECT' && e.key.length === 1 && !e.ctrlKey && !e.metaKey) e.preventDefault();

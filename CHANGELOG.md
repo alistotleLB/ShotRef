@@ -8,7 +8,7 @@ The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the revi
 
 - **Shot length** (2, 40): with something moving in the shot, a new length asks "Add time at the end" or "Stretch everything", the same with several shots and in the box. Undo names it. What a shorter shot hides stays in step, and the prompt and Words leave it out.
 - **Sitting and talking** (1): somebody who sits stays in the seat while they talk, wave, point or phone. Words and the video prompt say so.
-- **Walks and seats** (7, 41, 42): a walk to a chair goes round to its front. Move the arrival and the sitting down moves along. Turn or move a chair, sofa or bed and whoever sits on it goes with it.
+- **Walks and seats** (7, 41, 42): a walk to a chair goes round to its front. Move the arrival and the sitting down moves along. Turn or move a chair, sofa or bed and whoever sits on it goes with it, also when it is attached to something that you move. A locked person stays, and the message says so.
 - **Walk and Run ask where to** (10, 38): from the Pose list too. Walking on the spot is in Advanced and in the menu of the dotted word, and Check my shot points it out.
 - **Animals** (39, 43): Sit, Stand and Lie down can start at any moment, without a jump. An animal told to run "runs" everywhere it is named.
 - **Export** (22, idea 2). Check the shot and play it with the editing tools tucked away. Export for AI puts the current video, prompt, first and last frames and any Real look photos named in the prompt in one zip. You can also save individual parts or export every shot as a separate video.
@@ -23,6 +23,11 @@ The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the revi
 - **Static and Stay still** (6, 9): the camera stops as it is at the playhead and no longer turns after anyone, and the Words say when a camera turns with someone.
 - **Camera moves in the panel** (11) are shown first; Do it applies them, and the message has Undo.
 - **Over the shoulder** (14): you choose whose face and whose shoulder, and the camera steps aside until the face is clear.
+- **Start and New scene** (47–49, idea 7). Pick from the same cards in both windows. The car chase example has a way back and stays out of autosave and Recent projects until edited. Start fresh from a saved file without a question and use Go back to it to return. Empty tracks and Frame link to short guides.
+- **Shots and takes** (25, 45, idea 9). Choose + New for another camera angle or another take. Compare the same shot on both sides and use the take you prefer. If a take lacks that shot, the comparison says so.
+- **Tour** (46). Each step reveals the controls it describes. Ending or skipping restores your workspace.
+- **Size and Real look** (24, 52). Type width, depth or height in metres for one prop or several. Keep the proportions starts on. What it does uses a relevant example or stays blank.
+- **Playback** (ideas 4 and 8). Drag the time bar with Tracks closed. Press V for Only the picture and Esc to return. The automatic Export check gives time back to playback and clicks between batches and stops on edits or leaving Export.
 
 ## 1.21.0 (2026-12-29)
 
