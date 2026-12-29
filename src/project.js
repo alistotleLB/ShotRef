@@ -119,19 +119,18 @@ function cleanCamera(c, defaults, ids) {
   return out;
 }
 
-/* Still mode's own framing on a shot whose camera has a move (stillCams[shot id, or '_' without a shots list]): one pose with what it rides on and looks at.
-   Kept only for shots that are there and have keys */
+/* Still mode's own framing on a shot whose camera has a move (stillCams[shot id, or '_' without a shots list]): one pose with what it rides on, looks at and
+   keeps sharp (focusOn), and its own blur (dof). Kept only for shots that are there and have keys, and only with those fields: focus changes over time (pulls, fds) are never a picture's */
 function cleanStillCams(l, st, defaults, ids) {
-  const cams = new Map(st.shots && st.shots.length ? st.shots.map(s => [s.id, s.camera]) : [['_', st.camera]]), out = {};
+  const cams = new Map(st.shots && st.shots.length ? st.shots.map(s => [s.id, s.camera]) : [['_', st.camera]]), out = [];
   if (st.shotId && cams.has(st.shotId)) cams.set(st.shotId, st.camera);
   for (const [k, v] of isObj(l) ? Object.entries(l) : []) {
     if (!isObj(v) || !Array.isArray(v.p) || !Array.isArray(v.tg) || !cams.has(k) || !cams.get(k).keys.length) continue;
-    const c = cleanCamera({ base: { p: v.p, tg: v.tg, f: v.f, roll: v.roll, fd: v.fd }, lookAtId: v.lookAtId, follow: v.follow, mount: v.mount, mountSpot: v.mountSpot, focusOn: v.focusOn }, defaults, ids), b = c.base;
-    out[k] = { ...v, p: b.p, tg: b.tg, f: b.f, roll: b.roll, fd: b.fd, lookAtId: c.lookAtId, follow: c.follow && !!c.lookAtId, mount: c.mount, mountSpot: c.mountSpot };
-    if (typeof c.focusOn === 'string') out[k].focusOn = c.focusOn; else delete out[k].focusOn; /* what is sharp in the picture; auto: the aim point is */
-    if (typeof v.auto !== 'boolean') delete out[k].auto;
+    const shot = cams.get(k).dof, dof = { ...(isObj(v.dof) ? v.dof : shot), ...(!isObj(v.dof) && typeof v.auto === 'boolean' ? { auto: v.auto } : {}) };
+    const c = cleanCamera({ base: { p: v.p, tg: v.tg, f: v.f, roll: v.roll, fd: v.fd }, lookAtId: v.lookAtId, follow: v.follow, mount: v.mount, mountSpot: v.mountSpot, focusOn: v.focusOn, dof }, defaults, ids), b = c.base;
+    out.push([k, { p: b.p, tg: b.tg, f: b.f, roll: b.roll, fd: b.fd, lookAtId: c.lookAtId, follow: c.follow && !!c.lookAtId, mount: c.mount, mountSpot: c.mountSpot, dof: c.dof, ...(typeof c.focusOn === 'string' ? { focusOn: c.focusOn } : {}) }]);
   }
-  return Object.keys(out).length ? out : null;
+  return out.length ? Object.fromEntries(out) : null; /* (own entries only, whatever a shot's id is) */
 }
 
 /* a location photo { asset, overlay, export, ground }, or null */
@@ -437,7 +436,10 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   if (!same(own(a, 'fine'), own(b, 'fine'))) return 'It\u2019s fine';
   if (!same(a.groups, b.groups)) return 'rename group';
   if (!same(a.meta, b.meta)) return 'rename project';
-  if (same(a.camera, b.camera) && !same(a.stillCams, b.stillCams)) return 'framing of the picture';
+  if (same(a.camera, b.camera) && !same(a.stillCams, b.stillCams)) {
+    const one = l => Object.fromEntries(Object.entries(l || {}).map(([k, { fd, focusOn, dof, ...x }]) => [k, x])); /* (without its focus and blur) */
+    return a.stillCams && b.stillCams && same(one(a.stillCams), one(b.stillCams)) ? 'blur or focus of the picture' : 'framing of the picture';
+  }
   if (!same(a.camera, b.camera)) {
     /* only who is sharp, or when, or the fixed distance: the camera itself stays */
     const bare = c => { if (!c) return c; const { focusOn, pulls, fds, dof, ...x } = c, cut = k => { if (!k) return k; const { fd, ...y } = k; return y; }; return { ...x, base: cut(x.base), keys: (x.keys || []).map(cut) }; };
