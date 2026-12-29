@@ -23376,7 +23376,7 @@ check('simple and advanced: a camera setting left from Advanced shows in Simple 
   const cam = () => p.evaluate(() => { const c = window.__shotref.state.camera; return { roll: c.keys.map(k => k.roll), natural: c.natural, lag: c.lag, fstop: c.dof.fstop, auto: c.dof.auto, h: window.__shotref.history.length }; });
   let c = await cam(); ok(await hasRow(p, 'Dutch roll'), 'a roll later in the shot does not show at 0:00'); /* the playhead is on a level key */
   await putBack(p, 'Dutch roll'); let n = await cam(); ok(n.roll.join() === '0,0' && n.h === c.h + 1 && !(await hasRow(p, 'Dutch roll')), 'Level: ' + JSON.stringify(n));
-  await putBack(p, 'Natural motion'); await putBack(p, 'Aperture'); await putBack(p, 'Focus'); n = await cam();
+  await putBack(p, 'Natural motion'); await putBack(p, 'Aperture'); await putBack(p, 'Distance'); /* (UX2: the row under Follow Focus is called Distance, as in Advanced) */ n = await cam();
   ok(n.natural === 0 && n.fstop === 2.8 && n.auto === true && n.h === c.h + 4, 'resets: ' + JSON.stringify(n));
   ok(await hasRow(p, 'Strength'), 'a strength between the four looks is hidden'); await p.click('#props [data-role=blur-look] button:has-text("Soft")'); await settle(p, 200); ok(!(await hasRow(p, 'Strength')), 'Strength stays after picking a look');
   await p.click('#props label:has-text("Anamorphic look")'); await settle(p, 200); ok(!/Anamorphic/.test(await p.textContent('#props')), 'Anamorphic stays after the tick is off');
