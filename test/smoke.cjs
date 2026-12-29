@@ -19500,8 +19500,8 @@ check('UX 1.13: the editor view cannot orbit or pan below the floor', async ({ o
   await p.evaluate(() => window.__shotref.setEditCam([0, -5, 1], [0, -5.5, 0])); await settle(p, 300); /* camera and target both under it, as a pan would leave them */
   y = await p.evaluate(() => window.__shotref.editCamPos()[1]);
   ok(y >= 0.099, 'a view panned under the floor is lifted above it, eye at ' + y);
-  /* a long upward drag orbits the view down: it stops at the floor */
-  const box = await p.evaluate(() => { const r = document.querySelector('#c').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 40 }; });
+  /* a long upward drag orbits the view down: it stops at the floor; it starts on empty floor left of the man (in the middle it met his head once the view grew with the thin time bar) */
+  const box = await p.evaluate(() => { const r = document.querySelector('#c').getBoundingClientRect(); return { x: r.left + r.width * 0.2, y: r.top + 40 }; });
   await p.evaluate(() => window.__shotref.setEditCam([6, 3, 6], [0, 0.2, 0])); await settle(p, 300);
   const y0 = await p.evaluate(() => window.__shotref.editCamPos()[1]);
   await p.mouse.move(box.x, box.y + 200); await p.mouse.down(); await p.mouse.move(box.x, box.y - 30, { steps: 10 }); await p.mouse.up();
