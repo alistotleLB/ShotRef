@@ -17773,7 +17773,7 @@ function askEntrance(o, s) {
     if (groundOn()) solveGround(new Set([o.id])); const q = getObj(o.id), a = (q.acts || []).find(a => a.at), k = q.keys[q.keys.length - 1], t = a ? a.t + ACT_BLEND : k ? k.t : 0, z = askShown(o.id, t).seen; if (!z) return 0;
     if (askShown(o.id, 0).any) { there = true; return 0.5; } const whole = z < 0.8 ? 1 + z : 2; if (behind) return whole; /* (half out of the picture only when nothing better is free) */
     let lo = 0, hi = Math.min(t, lastT()), m = null; for (let i = 1; i < 8; i++) { const u = t * i / 8, w = askShown(o.id, u); if (w.any) { hi = u; m = w.at; break; } lo = u; } for (let i = 0; i < 5; i++) { const u = (lo + hi) / 2, w = askShown(o.id, u); if (w.any) { hi = u; m = w.at; } else lo = u; } if (!m) m = askShown(o.id, hi).at; /* when the picture first shows them, and where */
-    if (m[0] * (s.side === 'right' ? 1 : -1) < Math.abs(m[1])) { tilt = true; return 0.5; } return whole;
+    if (m[0] * side < Math.abs(m[1]) * 0.85) { /* (a corner on that side counts) */ tilt = true; return 0.5; } return whole;
   };
   try { if (askBest(ways, [o.id], enter, score, 2) >= 1) return; } catch (x) { if (x === NO) throw askShort('There is no free floor beside ' + target.name + '. Click a spot instead.'); throw x; } finally { applyAll(T); }
   if (tilt) throw askShort('As the camera stands, nobody can walk in from the ' + s.side + ' of the picture. Choose another side.');
