@@ -927,7 +927,7 @@ check('path cancel is clickable at 1366', async ({ freshContext }) => {
     const fc = await freshContext({ viewport: vp });
     const p = await fc.open();
     await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'person').id); });
-    await p.locator('#props').getByRole('button', { name: /Draw .*path/ }).click();
+    await p.locator('#selBar').getByRole('button', { name: /Draw .*path/ }).click(); /* (in a person's panel it is under Move & face, folded at first) */
     await p.waitForFunction(() => getComputedStyle(document.querySelector('#modeBar')).display !== 'none');
     const hit = await p.evaluate(() => {
       const b = [...document.querySelectorAll('#modeBar button')].find(x => x.textContent.trim() === 'Cancel');
@@ -25588,7 +25588,7 @@ check('camera path audit: Natural motion starts afresh after a cut, as at the st
 });
 check('camera path audit: Move with them moves the whole path along and adds no stop; off again brings it back', async ({ open }) => {
   const p = await open(); await auditKeys(p, evenly(AL4)); await p.evaluate(() => { const S = window.__shotref, m = S.state.objects.find(o => o.type === 'person'), tr = x => ({ p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); m.keys = []; S.setKey(m.keys, 0, tr(-2)); S.setKey(m.keys, 4, tr(2)); S.state.camera.lookAtId = m.id; S.changed(true, true); S.setT(2); });
-  const a = await lineKeys(p), at = () => p.evaluate(() => { const S = window.__shotref; return S.evalCam(2).p; }), pa = await at(); await p.evaluate(() => { const S = window.__shotref; S.select('camera'); if (S.setCamTab) S.setCamTab('shot'); }); await p.locator('#right button:has-text("Shot"), #right [role=tab]:has-text("Shot")').first().click().catch(() => {}); await settle(p, 200);
+  const a = await lineKeys(p), at = () => p.evaluate(() => { const S = window.__shotref; return S.evalCam(2).p; }), pa = await at(); await p.evaluate(() => { const S = window.__shotref; S.select('camera'); if (S.setCamTab) S.setCamTab('shot'); }); await p.locator('#props [role=tab]:text-is("Shot")').click(); await settle(p, 200);
   const box = p.locator('#right label:has-text("Move with them")').first(); await box.click(); await settle(p, 250); let k = await lineKeys(p); ok(await p.evaluate(() => window.__shotref.state.camera.follow) === true && k.length === 4 && canon(k.map(q => q.t)) === canon(a.map(q => q.t)) && dist(await at(), pa) < 0.01, 'on: ' + JSON.stringify([k.length, pa, await at()]));
   await p.locator('#right label:has-text("Move with them")').first().click(); await settle(p, 250); k = await lineKeys(p); ok(k.length === 4 && k.every((q, i) => dist(q.p, a[i].p) < 0.002), 'off: ' + JSON.stringify(k.map(q => q.p))); noErrors(p);
 });
