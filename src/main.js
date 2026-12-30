@@ -7827,7 +7827,7 @@ function sunSection() {
     h('div', { class: 'lbl', style: 'width:auto;margin-bottom:4px' }, 'Light the shot from'),
     tileRow(LIGHT_TILES.map(([k, l, full]) => ({ key: 'light:' + k, label: l, title: full + ': places the sun relative to where the camera looks', pick: () => lightFrom(k) }))),
     slider('Time of day', () => lightClock(s) ?? s.tod ?? 14, (v, c) => {
-      const a = todSun(v); s.tod = v; s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; applyEnv(); changed(c); }, { min: 5, max: 20, step: 0.25, fmt: () => { const t = lightClock(s); return t != null ? todLabel(t) : lookLight(s) ? ENV[s.env].label + ' light' : 'Custom'; } }),
+      const a = todSun(v); s.tod = v; s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; applyEnv(); changed(c); }, { min: 5, max: 20, step: 0.25, fmt: () => { const t = lightClock(s); return t != null ? todLabel(t) : lookLight(s) ? ENV[s.env].label : 'Custom'; } }),
     h('div', { class: 'row' }, note),
     /* (direction and height: the pictures, Time of day and dragging the sun already set them in Simple) */
     simple ? null : slider('Direction', () => s.sunAz, (v, c) => set('sunAz', v, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '\u00b0' }),
@@ -17583,7 +17583,7 @@ function askEntrance(o, s) {
   if (!right.lengthSq()) throw askShort('Tilt the camera away from straight down first.');
   const target = s.end[0] === '#' ? getObj(s.end.slice(1)) : null, seat = s.end.startsWith('seat:') && getObj(s.end.slice(5));
   const end = new THREE.Vector3().fromArray(shownObj(target || seat || o, lastT()).p);
-  if (target) end.addScaledVector(right, s.side === 'right' ? 0.95 : -0.95);
+  if (target && s.side === 'behind') end.add(enterBeside(end, cam, right, o)); else if (target) end.addScaledVector(right, s.side === 'right' ? 0.95 : -0.95);
   if (s.end.startsWith('at:')) { const [x,z] = s.end.slice(3).split(',').map(Number); end.x = x; end.z = z; }
   const centre = end.clone().sub(eye), depth = Math.max(0, centre.dot(forward)), side = s.side === 'right' ? 1 : -1;
   const start = end.clone().addScaledVector(right, side * ((depth + 2) * 18 * Math.min(1, arOf(state.settings.aspect)) / cam.f + 0.75) - centre.dot(right));
@@ -17603,6 +17603,13 @@ function askEntrance(o, s) {
   const at = (w, d) => { const v = eye.clone().addScaledVector(flat, d).addScaledVector(right, w); v.y = 0; return v; }, ahead = end.clone().sub(eye).dot(flat); end.y = 0;
   /* (straight on until they are in the picture, then over to where they end) */
   askBest([[near, 0.7], [near, 1.1], [-near, 0.7], [-near, 1.1]].map(([k, w]) => [at(k * w, -0.35), ahead > 3.2 && Math.abs(centre.dot(right)) > w + 0.3 ? at(k * w, 1.8) : null]), [o.id], w => go(...w), score, 0.55);
+}
+/* where somebody who comes from behind the camera ends beside another (from there): well inside the picture and on free floor; to their left if no place is */
+function enterBeside(at, cam, right, o) {
+  const fwd = new THREE.Vector3(-right.z, 0, right.x); if (fwd.x * (cam.tg[0] - cam.p[0]) + fwd.z * (cam.tg[2] - cam.p[2]) < 0) fwd.negate();
+  const boxes = state.objects.filter(x => x !== o && x.visible !== false && !['person', 'mark', 'road', 'plane', 'image'].includes(x.type) && views.get(x.id)).map(x => new THREE.Box3().setFromObject(views.get(x.id).group).expandByScalar(0.25)).filter(b => !b.isEmpty() && b.min.y < 1.5);
+  const ok = v => { const p = at.clone().add(v), x = p.x - cam.p[0], z = p.z - cam.p[2], deep = x * fwd.x + z * fwd.z, side = Math.abs(x * right.x + z * right.z); return deep > 1 && side < deep * 18 * Math.min(1, arOf(state.settings.aspect)) / cam.f * 0.8 && !boxes.some(b => p.x > b.min.x && p.x < b.max.x && p.z > b.min.z && p.z < b.max.z); };
+  const way = (x, z) => right.clone().multiplyScalar(x).addScaledVector(fwd, z), l = [way(-0.95, 0), way(0.95, 0), way(-0.65, 0.8), way(0.65, 0.8)]; return l.find(ok) || l[0];
 }
 function insertAngle(q, index) {
   const old = state.camera, sharp = picPose() ? picPose().focusOn : FO.sharpAt(old, T), camera = clone(old); focusStays(camera, T);

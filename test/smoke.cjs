@@ -2129,7 +2129,7 @@ check('top bar: brand mark and wordmark stay, the artifact dot does not come bac
 
 check('File menu has New, Open, Save, Save as and Export, and the old top bar buttons are gone', async ({ open }) => {
   const p = await open();
-  for (const id of ['bNew', 'bOpen', 'bSave', 'bHelp', 'bCopy', 'bSnap', 'vpTools']) ok(await p.$('#' + id) === null, '#' + id + ' is still in the page');
+  for (const id of ['bNew', 'bOpen', 'bSave', 'bCopy', /* (bHelp is the ? button since UX review B) */ 'bSnap', 'vpTools']) ok(await p.$('#' + id) === null, '#' + id + ' is still in the page');
   await p.click('#bFile');
   const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent));
   for (const w of ['new=New', 'open=Open', 'save=Save', 'saveas=Save as', 'export=Export']) ok(items.some(i => i.startsWith(w)), 'File menu lacks ' + w + ' (has ' + items.join(', ') + ')');
@@ -2630,12 +2630,12 @@ check('people: Add tab has Man, Woman and Child tiles that add that body with it
     ok(o.type === 'person' && o.opts.body === k && want[k].name.test(o.name) && Math.abs(o.opts.height - want[k].h) < 1e-6 && (k !== 'woman' || o.color === want[k].color), k + ' came out as ' + JSON.stringify({ n: o.name, b: o.opts.body, h: o.opts.height, c: o.color }));
   }
   /* the panel names the body and has the Man / Woman / Child buttons; switching rebuilds the mannequin */
-  const title = await p.evaluate(() => document.querySelectorAll('#props .sec h3')[1].textContent); /* the first is Placement */
-  ok(title === 'Man', 'the panel title is the body: ' + title);
+  const title = await p.evaluate(() => document.querySelector('#rightTabs [data-rt=settings]').textContent); /* (UX review B: the item's name is on its tab, the body is the button that is on; the section with the name is Name) */
+  ok(/^Man/.test(title) && await p.getAttribute('#props .seg [data-body="man"]', 'class') === 'on', 'the panel names the man: ' + title);
   await p.click('#props .seg [data-body="woman"]'); await p.waitForTimeout(200);
   const o2 = await p.evaluate(() => { const S = window.__shotref; return S.state.objects[S.state.objects.length - 1]; });
   ok(o2.opts.body === 'woman' && Math.abs(o2.opts.height - 1.66) < 1e-6, 'the body button changes body and height');
-  ok(await p.evaluate(() => document.querySelectorAll('#props .sec h3')[1].textContent) === 'Name', 'the title stays'); /* (UX2 fix B look: a person\u2019s section is Name) */
+  ok(await p.getAttribute('#props .seg [data-body="woman"]', 'class') === 'on', 'the button follows');
   noErrors(p);
 });
 
@@ -3822,7 +3822,7 @@ check('light: an artifact-made file with time of day and shadow settings opens a
   const s = await sunInfo(p);
   ok(s.castShadow === false && Math.abs(s.radius - 6.4) < 0.01 && Math.abs(s.intensity - 1.6) < 0.01, 'the sun in the scene uses the file: ' + JSON.stringify(s));
   await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
-  ok(/08:00/.test(await rowText(p, 'Time of day')), 'the panel shows 08:00: ' + await rowText(p, 'Time of day'));
+  ok(/Custom/.test(await rowText(p, 'Time of day')), 'the panel says Custom, for this light is not the one of 08:00 (UX review 30): ' + await rowText(p, 'Time of day'));
   const st = await stateOf(p);
   ok(st.settings.tod === 8 && st.settings.shadows === false && st.settings.shadowSoft === 0.9, 'the fields are kept');
   const bad = JSON.parse(JSON.stringify(file)); bad.state.settings.tod = 99; bad.state.settings.shadows = 'maybe'; bad.state.settings.shadowSoft = -3;
@@ -7250,7 +7250,7 @@ check('guidance: Help has How do I…, Shortcuts and Tour (seven Quick start ste
   await p.click('#htKeys'); await settle(p, 150);
   const k = await p.evaluate(() => ({ grid: !!document.querySelector('#helpKeys:not([hidden]) .help-grid'), quick: document.querySelector('#helpQuick').hidden, rows: [...document.querySelectorAll('#helpKeys .help-grid > div:nth-child(odd)')].map(d => d.textContent) }));
   ok(k.grid && k.quick, 'the Shortcuts tab does not show the grid: ' + JSON.stringify(k));
-  for (const r of ['Space', 'V', 'Right-click', 'Middle-click', 'Drag onto a chair, sofa or bed', 'Pose later in the shot', 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
+  for (const r of ['Space', 'V', 'Right-click', 'Middle-click', 'Drag onto a chair, sofa or bed', /* (Pose later in the shot went with UX review B) */ 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
   /* it opens on How do I… every time */
   await p.keyboard.press('Escape'); await settle(p, 200);
   await p.keyboard.press('?'); await settle(p, 200);
@@ -20270,11 +20270,11 @@ check('UX 1.13 batch 3b: a person\'s right-click menu says Look into the lens, T
   noErrors(p);
 });
 
-check('UX 1.13 batch 3b follow-ups: the gear menu says Help; How do I… has its note; the first-run start screen shows the three steps', async ({ open, freshContext }) => {
+check('UX 1.13 batch 3b follow-ups: the ? menu says How do I; How do I… has its note; the first-run start screen shows the three steps', async ({ open, freshContext }) => {
   const p = await open();
   const items = await p.evaluate(() => { document.querySelector('#bHelp').click(); return [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent); });
   await p.keyboard.press('Escape');
-  ok(items.includes('help=Help') && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
+  ok(items.includes('help=How do I…') /* (UX2 fix B look: named for what it opens) */ && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
   await gearCmd(p, 'help'); await settle(p, 200);
   ok(await p.evaluate(() => { const n = document.querySelector('#howNote'); return n.textContent === 'Show me points at the control on screen.' && n.getClientRects().length > 0 && n.previousElementSibling.id === 'howList'; }), 'How do I note');
   /* a later start screen (File > New) has no step row */
@@ -22810,7 +22810,7 @@ check('prompt: getting out of one vehicle and into another, and a walk there and
 check('ask box: in a seat the Words menu offers what can be done there, with the one in use ticked, and the way out', async ({ open }) => {
   const p = await askOpen(open); await askCars(p); await p.evaluate(() => window.__shotref.setPref('rightTab', 'words')); await askPick(p, 'Get in\u2026', 'SUV 1', 'For the whole shot'); await askDoIt(p);
   const menu = async re => { await p.locator('.wl', { hasText: re }).locator('.ed').first().click(); await settle(p, 200); return p.$$eval('#ctxMenu button', l => l.map(b => b.textContent)); };
-  const a = await menu(/Woman 1 sits/); ok(a.length === 7 && /Talk,Wave,Point,Talk on the phone/.test(a) /* (what can be done in the seat, UX review 1) */ && /Sit/.test(a[0]) && /\u2713\s*Drive/.test(a[1]) && a[a.length - 1].trim() === 'Get out', 'the menu: ' + a); await p.locator('#ctxMenu button', { hasText: 'Get out' }).click(); await settle(p, 400); ok((await askWords(p)).some(l => /Woman 1 gets out of SUV 1/.test(l)), 'she gets out: ' + await askWords(p));
+  const a = await menu(/Woman 1 sits/); ok(a.length === 7 && /Talk,Wave,Point,Talk on the phone/.test(a) /* (what can be done in the seat, UX review 1) */ && /Sit/.test(a[0]) && /Drive\s*\u2713/.test(a[1]) && a[a.length - 1].trim() === 'Get out', 'the menu: ' + a); await p.locator('#ctxMenu button', { hasText: 'Get out' }).click(); await settle(p, 400); ok((await askWords(p)).some(l => /Woman 1 gets out of SUV 1/.test(l)), 'she gets out: ' + await askWords(p));
   await p.evaluate(() => window.__shotref.select('m')); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1', 'For the whole shot'); await askDoIt(p); const b = await menu(/Man 1 sits/); ok(b.length === 6 && /Sit/.test(b[0]) && b[5].trim() === 'Stand up', 'on a chair: ' + b); noErrors(p);
 });
 
@@ -29818,15 +29818,15 @@ check('UX2 fix B 11: two people walk side by side without meeting on the way: fr
   await at([-1, 0], [1, 0], s => { for (const o of s.objects) o.acts = [{ t: 1, pose: 'wave' }]; }); await go('after they waved'); ok(!bad.length, bad.join('\n')); noErrors(p);
 });
 check('UX2 fix B 12: somebody who enters from behind the camera walks past it, on the side they go to, and is soon seen', async ({ open }) => {
-  const p = await askOpen(open), bad = [], past = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(o => o.keys.length); let near = 9, seen = null, first = null; for (let f = 0; f < S.state.settings.duration * 24; f++) { const t = f / 24, c = S.evalCam(t), q = S.shownObj(o.id, t).p, d = [c.tg[0] - c.p[0], c.tg[2] - c.p[2]], n = Math.hypot(...d), v = [q[0] - c.p[0], q[2] - c.p[2]], z = (v[0] * d[0] + v[1] * d[1]) / n, x = (-v[0] * d[1] + v[1] * d[0]) / n; if (first == null) first = [x, z]; near = Math.min(near, Math.hypot(...v)); if (seen == null && z > 0.3 && Math.abs(x) < z * 18 / c.f) seen = t; } S.applyAll(S.T); return { near, seen, first, says: S.ai.scan().map(i => i.text).filter(t => /passes through/.test(t)) }; });
-  const go = async (what, side) => { await askPick(p, 'Enter…'); await fixRow(p, 'behind the camera'); if (await p.isDisabled('[data-role=ask-do]')) { bad.push(what + ': ' + await askSay(p)); await askEsc(p); return; } await askDoIt(p); const r = await past(); if (!(r.near > 0.45 && r.seen != null && r.seen <= 1.8 && r.first[1] < 0 && !r.says.length && (!side || Math.sign(r.first[0]) === side))) bad.push(what + ': ' + JSON.stringify(r)); await fixUndo(p); };
+  const p = await askOpen(open), bad = [], past = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(o => o.keys.length); let near = 9, seen = null, first = null; for (let f = 0; f < S.state.settings.duration * 24; f++) { const t = f / 24, c = S.evalCam(t), q = S.shownObj(o.id, t).p, d = [c.tg[0] - c.p[0], c.tg[2] - c.p[2]], n = Math.hypot(...d), v = [q[0] - c.p[0], q[2] - c.p[2]], z = (v[0] * d[0] + v[1] * d[1]) / n, x = (-v[0] * d[1] + v[1] * d[0]) / n; if (first == null) first = [x, z]; near = Math.min(near, Math.hypot(...v)); if (seen == null && z > 0.3 && Math.abs(x) < z * 18 / c.f) seen = t; } S.applyAll(S.T); const c = S.evalCam(5), e = S.shownObj(o.id, S.state.settings.duration - 0.05).p, d = [c.tg[0] - c.p[0], c.tg[2] - c.p[2]], n = Math.hypot(...d), v = [e[0] - c.p[0], e[2] - c.p[2]], end = Math.abs((-v[0] * d[1] + v[1] * d[0]) / n) / ((v[0] * d[0] + v[1] * d[1]) / n) * c.f / 18; S.applyAll(S.T); return { near, seen, first, end, says: S.ai.scan().map(i => i.text).filter(t => /passes through/.test(t)) }; });
+  const go = async (what, side) => { await askPick(p, 'Enter…'); await fixRow(p, 'behind the camera'); if (await p.isDisabled('[data-role=ask-do]')) { bad.push(what + ': ' + await askSay(p)); await askEsc(p); return; } await askDoIt(p); const r = await past(); if (!(r.near > 0.45 && r.seen != null && r.seen <= 1.8 && r.end > 0 && r.end < 0.85 && r.first[1] < 0 && !r.says.length && (!side || Math.sign(r.first[0]) === side))) bad.push(what + ': ' + JSON.stringify(r)); await fixUndo(p); };
   await go('to the other one'); for (const [x, side] of [[2, 1], [-2, -1], [0, 0]]) { await askLoad(p, (s, O) => { s.camera.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }; s.objects = [{ ...O('w', 'person', 'Woman 1', x + 1, -1), opts: { body: 'woman', pose: 'stand' } }, { ...O('m', 'person', 'Man 1', x, 0), opts: { body: 'man', pose: 'stand' } }]; }, 'w'); await go('ending at ' + x, side); }
   await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setView('editor'); S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); }); await settle(p, 400); await go('caf\u00e9'); ok(!bad.length, bad.join('\n')); noErrors(p);
 });
 check('UX2 fix B 13: an untouched look has a name for its light; the side it comes from leaves the time alone, a change by hand is Custom', async ({ open }) => {
   const p = await askOpen(open); await layoutTab(p, 'scene'); if (await p.getAttribute('[data-role=scene-more]', 'aria-expanded') === 'false') await p.click('[data-role=scene-more]'); await settle(p, 300);
   const clock = () => p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(r => /^Time of day/.test(r.textContent)), i = r.querySelector('input[type=range]'), n = r.querySelector('.val,output,input:not([type=range])'); return [r.textContent.replace('Time of day', '').trim() + (n && n.value ? n.value : ''), i ? +i.value : null]; }), look = async l => { await p.locator('#props .pictiles').first().locator('button:has-text("' + l + '")').click(); await settle(p, 300); }, from = async l => { await p.locator('#props .pictiles').filter({ hasText: 'Front' }).locator('button:has-text("' + l + '")').click(); await settle(p, 300); };
-  await look('Studio'); ok(/^Studio light/.test((await clock())[0]), 'Studio: ' + await clock()); await from('Left'); ok(/^Studio light/.test((await clock())[0]), 'Studio from the left: ' + await clock());
+  await look('Studio'); ok(/^Studio/.test((await clock())[0]), 'Studio: ' + await clock()); await from('Left'); ok(/^Studio/.test((await clock())[0]), 'Studio from the left: ' + await clock());
   await look('Night'); const n = await clock(); ok(/22:00/.test(n[0]) && n[1] === 20, 'Night: ' + n); for (const l of ['Left', 'Right', 'Back']) { await from(l); ok(canon(await clock()) === canon(n), 'Night from ' + l + ': ' + await clock()); } ok(/Moonlight/.test(await p.innerText('#props')), 'words');
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.sunInt = 3.3; S.changed(true, true); }); await settle(p, 250); ok(/Custom/.test((await clock())[0]), 'by hand: ' + await clock()); await look('Sunset'); ok(/17:30/.test((await clock())[0]), 'Sunset: ' + await clock()); noErrors(p);
 });
