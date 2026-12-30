@@ -1214,12 +1214,13 @@ export function createEngine(host) {
         const words = rigWords(); say = 'Camera ' + words;
         return 'The camera stays where it is: ' + words + '.' + lagNote();
       }
-      const t0 = moment(), { b, size, who, words, solved } = stillPose({ position, aim, aim_item, lens, roll, shot_size, person, over, side, height, distance, place, eyes_at, with: withP, match }, subj, t0);
+      const t0 = moment(), { b, size, who, near, words, solved } = stillPose({ position, aim, aim_item, lens, roll, shot_size, person, over, side, height, distance, place, eyes_at, with: withP, match }, subj, t0);
       if (follow === true && !subj) bad('follow needs look_at (the subject it travels with).');
       const notes = offNotes(subj);
       if (R.focus) R.focus.keep(); if (!dofOf().auto) b.fd = host.evalCamRaw().fd; /* (a fixed distance stays what it is) */
       c.keys = []; c.mount = null; c.mountSpot = null; c.lookAtId = subj ? subj.id : null; c.follow = !!(subj && follow);
       c.base = { ...b, p: R.toLocal(b.p, t0), tg: R.toLocal(b.tg, t0) }; /* where it is at 0 s, or at the picture's moment (a following camera travels on from there) */
+      delete c.over; if (near && R.angle) c.over = R.angle(who.id, near, t0, b); /* (over a shoulder: the panel knows whose, and offers the angle back) */
       if (lagV != null) c.lag = lagV;
       dirty = true;
       say = (solved === 'match' ? 'Camera matched to the photo' : size ? size[1] + ' on ' + who.name : 'Camera ' + camWords(b)) + ', ' + fmt(Math.round(b.f)) + ' mm' + (subj ? ', on ' + subj.name + (c.follow ? ', following' : '') : '');
@@ -1681,7 +1682,7 @@ export function createEngine(host) {
       if (subj) bad('A framing goal or a match sets the aim itself: leave look_at out.');
       if (roll != null) bad('A framing goal or a match keeps the horizon level: leave roll out.');
     }
-    let pos = position, aimV = aim, aimIt = aim_item, f = lens, size = null, who = null, words = '', solved = null;
+    let pos = position, aimV = aim, aimIt = aim_item, f = lens, size = null, who = null, near = null, words = '', solved = null;
     if (match != null) {
       if (position != null || shot_size != null || person != null || goal || aim != null || aim_item != null) bad('match goes on its own (lens may keep a lens): leave position, aim, shot_size, person and the framing fields out.');
       if (subj) bad('A match sets the aim itself: leave look_at out.');
@@ -1734,12 +1735,12 @@ export function createEngine(host) {
         pos = r.p; aimV = r.tg; solved = 'goal'; if (r.stepped) words = ' Stepped back to fit everyone in.';
       } else {
         const ov = over == null ? null : kind !== 'ots' ? bad('over goes with shot_size "ots".') : find(over, 'person whose shoulder it is'); if (ov && (ov.type !== 'person' || ov.id === who.id)) bad('over is another person than the one the shot shows.');
-        const r = R.planShot(kind, who.id, fl, ov && ov.id, t); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; }
+        const r = R.planShot(kind, who.id, fl, ov && ov.id, t); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; near = r.over; }
       aimIt = null;
     } else if (person != null) bad('person goes with shot_size or a framing goal (side, height, distance, place, eyes_at, with).');
     if (subj && (aim != null || aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out.');
     const b = camPose({ position: pos, aim: aimV, aim_item: aimIt != null ? aimIt : aimV == null && subj ? subj.id : null, lens: f, roll }, prevCam(), t);
-    return { b, size, who, words, solved };
+    return { b, size, who, near, words, solved };
   }
   /* where each person lands and the framing problems for a still camera, measured without a picture (the numbers a look gives) */
   const pcw = v => Math.round(v) + '%';

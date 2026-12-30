@@ -113,6 +113,10 @@ function cleanCamera(c, defaults, ids, fps = 30) {
     follow: c.follow === true,
   };
   cleanFocus(out, v => has(ids, v), inTime, fps, TIME_MAX); /* who is sharp: focusOn, pulls, fds (focus.js) */
+  if ('over' in out) { /* whose shoulder the framing is over, and how it was then (main.js, angleOf) */
+    const A = c.over, v3 = v => Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && isFinite(x));
+    if (isObj(A) && has(ids, A.face) && has(ids, A.near) && String(A.face) !== String(A.near) && num(A.f, 0) > 0 && [A.eye, A.to, A.dir].every(v3)) out.over = { face: String(A.face), near: String(A.near), f: A.f, eye: A.eye, to: A.to, dir: A.dir }; else delete out.over;
+  }
   if ('cutEnd' in out && (out.cutEnd !== true)) delete out.cutEnd; /* the shot's end was cut off on purpose: also a key one frame past it is hidden, not rounding */
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
   /* where on it: kept only with a kept mount and one of the known spots; null is the older free ride (a file from before spots) */
@@ -128,8 +132,8 @@ function cleanStillCams(l, st, defaults, ids) {
   for (const [k, v] of isObj(l) ? Object.entries(l) : []) {
     if (!isObj(v) || !Array.isArray(v.p) || !Array.isArray(v.tg) || !cams.has(k) || !(cams.get(k).keys.length || timedFocus(cams.get(k)))) continue;
     const shot = cams.get(k).dof, dof = { ...(isObj(v.dof) ? v.dof : shot), ...(!isObj(v.dof) && typeof v.auto === 'boolean' ? { auto: v.auto } : {}) };
-    const c = cleanCamera({ base: { p: v.p, tg: v.tg, f: v.f, roll: v.roll, fd: v.fd }, lookAtId: v.lookAtId, follow: v.follow, mount: v.mount, mountSpot: v.mountSpot, focusOn: v.focusOn, dof }, defaults, ids), b = c.base;
-    out.push([k, { p: b.p, tg: b.tg, f: b.f, roll: b.roll, fd: b.fd, lookAtId: c.lookAtId, follow: c.follow && !!c.lookAtId, mount: c.mount, mountSpot: c.mountSpot, dof: c.dof, ...(typeof c.focusOn === 'string' ? { focusOn: c.focusOn } : {}) }]);
+    const c = cleanCamera({ base: { p: v.p, tg: v.tg, f: v.f, roll: v.roll, fd: v.fd }, lookAtId: v.lookAtId, follow: v.follow, mount: v.mount, mountSpot: v.mountSpot, focusOn: v.focusOn, dof, ...(v.over ? { over: v.over } : {}) }, defaults, ids), b = c.base;
+    out.push([k, { p: b.p, tg: b.tg, f: b.f, roll: b.roll, fd: b.fd, lookAtId: c.lookAtId, follow: c.follow && !!c.lookAtId, mount: c.mount, mountSpot: c.mountSpot, dof: c.dof, ...(typeof c.focusOn === 'string' ? { focusOn: c.focusOn } : {}), ...(c.over ? { over: c.over } : {}) }]);
   }
   return out.length ? Object.fromEntries(out) : null; /* (own entries only, whatever a shot's id is) */
 }

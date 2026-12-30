@@ -314,7 +314,7 @@ function frameBoth(ctx, ps) {
 function actionRows(ctx, picks) {
   const [root, action, one, two, three] = picks, pair = pairOf(ctx), people = ctx.items.filter(o => o.person);
   const form = (who, verb, rows, say, steps) => ({ picks, tokens: [{ text: who, i: 0 }, { text: verb, i: 1 }], lead: '', options: [], rows, done: { say, steps } });
-  const row = (title, values, key, make) => [title, values.map(([v, text, spot]) => [text, make(v), key === v, spot])];
+  const row = (title, values, key, make) => [title, values.map(([v, text, spot]) => [text, make(v), key === v, spot, v])];
   if (root === 'pair' && action === 'dialogue' && pair.length === 2) {
     const [a, b] = pair, from = pair.some(p => p.timed) ? snap(ctx, ctx.T) : 0, mode = one || (pair.every(p => ctx.sits(p.id, from)) ? 'sit' : 'stand'), camera = two || 'two', where = ctx.path ? three || ctx.half : 'whole', t = mode !== 'walk' ? from : 0; /* (with something of their own in the shot: from the playhead on; else all through) */
     const who = a.name + ' and ' + b.name, verb = 'talk to each other, ' + ({ stand: 'standing', sit: 'sitting', walk: 'walking' })[mode] + (t > 0.05 ? ', ' + at(t) : '') + (camera === 'all' ? ', as 3 shots' : '');
