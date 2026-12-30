@@ -2,6 +2,38 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
+## Unreleased: the UX review of 1.21.0
+
+The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the review's).
+
+- **Panels** (15, 16, 20, 26, 31, 33, 34, 36, 37, 53). Pick an item to open its tab at the top. For a person, clothes and height come first. Doing now shows their action and gaze. Scene lets you adjust weather and lighting without clearing the selection. Fog is in Weather and Night shows 22:00. Camera framing separates sizes, angles and two-person shots. The current lens is highlighted. Frame both keeps both heads whole. Unnamed model colours have numbers.
+- **Actions** (17, 19, 21, 27, 35, 44, ideas 1, 3 and 5). The box folds to one row. Use All actions or press / to search. People, animals and vehicles come first. Type a time to preview it and click Do it once. Select two people to talk, walk or frame them together. Choose where someone enters the picture and where they stop. Two people can stand up, take a pose or start talking at the playhead, and side by side they no longer walk through each other. What either of them does later in the shot stays, or the box says what is in the way. Drive asks who takes the wheel, with a Driver row to change it, and says why someone can't. Someone who enters comes in through the edge of the picture you picked. Edit its path sits beside Search.
+- **View and Preferences** (18, 28–32). In split view the panels fold to leave room for the shot. View groups zoom, reset, camera placement and snapping. Item controls avoid names and the camera picture. Find a model steps aside while you place a model. The gear opens Preferences directly. Find the car chase demo in Help or at the start.
+- **Reverse angle** (idea 6). After framing over a shoulder, choose Now the other way to add the reverse shot on the same side of the line between the two people, sharp on the person it shows.
+- **Shot length** (2, 40): with something moving in the shot, a new length asks "Add time at the end" or "Stretch everything", the same with several shots and in the box. Undo names it. What a shorter shot hides stays in step and stays hidden, also at another frame rate, and the prompt and Words leave it out.
+- **Sitting and talking** (1): somebody who sits stays in the seat while they talk, wave, point or phone. Words and the video prompt say so.
+- **Walks and seats** (7, 41, 42): a walk to a chair goes round to its front. Move the arrival and the sitting down moves along. Turn or move a chair, sofa or bed and whoever sits on it goes with it, also when it is attached to something that you move. A locked person stays, and the message says so.
+- **Walk and Run ask where to** (10, 38): from the Pose list too. Walking on the spot is in Advanced and in the menu of the dotted word, and Check my shot points it out.
+- **Animals** (39, 43): Sit, Stand and Lie down can start at any moment, without a jump. An animal told to run "runs" everywhere it is named.
+- **The video prompt** says that a car drives, and a person walks, when they go away and come back to where they started.
+- **Export** (22, idea 2). Check the shot and play it with the editing tools tucked away. Export for AI puts the current video, prompt, first and last frames and any Real look photos named in the prompt in one zip. You can also save individual parts or export every shot as a separate video.
+- **Contact sheets** (23, 50). Make a sheet with just one shot or picture. Long titles and shot names wrap to two lines. Hover over a shortened shot name below the picture to read it in full.
+- **File names** (51). Clay, Depth and Normals exports include the style in their names.
+- **Follow Focus** (12): pick a person, an animal or a thing under Lens, or middle-click a person: they stay sharp when they or the camera move, in the picture, the exports and the prompt. A fixed distance is in Advanced.
+- **Pull focus** (13): under Lens, move the sharpness from one person to another: from, to, when and how long, with Preview, and a bar on the timeline to drag. Middle-click somebody else later in the shot does the same.
+- **Focus and camera moves** (8): a new camera move keeps the focus changes you made, and the message says so.
+- **Lens on a move** (3): a new lens is for the whole move, and a zoom stays a zoom. "Only from here" keeps the old way.
+- **Shot sizes on a move** (4): ShotRef asks where the framing belongs: at the end, at the start, or the whole shot. The box asks the same and shows it first.
+- **Still pictures** (5): a framing, lens, focus or blur chosen in Still is for the picture; the video keeps its own. "Use it for the video too" copies it over, asks first when the video has focus changes, and says what was copied. The assistant keeps to the mode you asked it in, also when you switch while it works, and frames a picture on where people are at that moment.
+- **Static and Stay still** (6, 9): the camera stops as it is at the playhead and no longer turns after anyone, and the Words say when a camera turns with someone.
+- **Camera moves in the panel** (11) are shown first; Do it applies them, and the message has Undo.
+- **Over the shoulder** (14): you choose whose face and whose shoulder, and the camera steps aside until the face is clear.
+- **Start and New scene** (47–49, idea 7). Pick from the same cards in both windows. The car chase example has a way back and stays out of autosave and Recent projects until edited. Start fresh from a saved file without a question and use Go back to it to return. Empty tracks and Frame link to short guides.
+- **Shots and takes** (25, 45, idea 9). Choose + New for another camera angle or another take. Compare the same shot on both sides and use the take you prefer. If a take lacks that shot, the comparison says so.
+- **Tour** (46). Each step reveals the controls it describes. Ending or skipping restores your workspace.
+- **Size and Real look** (24, 52). Type width, depth or height in metres for one prop or several. Keep the proportions starts on. What it does uses a relevant example or stays blank.
+- **Playback** (ideas 4 and 8). Drag the time bar with Tracks closed. Press V for Only the picture and Esc to return. The automatic Export check gives time back to playback and clicks between batches and stops on edits or leaving Export.
+
 ## 1.21.0 (2026-12-29)
 
 ### Technical audit of 1.19.0: every confirmed problem corrected (2026-12-28)

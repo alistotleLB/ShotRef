@@ -88,6 +88,8 @@ async function waitMsgs(app, n, ms = 15000) {
 const readSettingsFile = ud => JSON.parse(fs.readFileSync(path.join(ud, 'shotref-settings.json'), 'utf8'));
 const helpClick = (app, label) => app.evaluate(({ Menu }, l) => { Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.find(i => i.label === l).click(); }, label);
 
+/* Find a model folds away while its model is placed (UX review 28): back to its list, which is as it was */
+const listBack = async page => { if (await page.$eval('#findModel', e => e.hidden)) await page.click('#bFindModel'); };
 const results = [];
 const ONLY = (i => i >= 0 ? process.argv[i + 1] : null)(process.argv.indexOf('--only')); /* node test/desktop.cjs --only <part of a name> */
 async function check(name, fn) {
@@ -858,21 +860,21 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('on the desktop the File button is gone and the gear menu has just Settings and Car chase demo', async () => {
+  await check('on the desktop the File button is gone and the gear opens Preferences', async () => {
     const { page, app } = await launch();
     ok(await page.evaluate(() => document.querySelector('#bFile').offsetParent === null), 'File button is shown');
     await page.click('#bMenu');
-    const items = await page.$$eval('#ctxMenu button', b => b.map(x => x.textContent.replace(/\s+/g, ' ').trim()));
-    ok(items.length === 2 && /^Settings/.test(items[0]) && items[1] === 'Car chase demo', 'gear menu: ' + items.join(' | '));
-    ok(await page.$$eval('#ctxMenu .head', h => h.length) === 0, 'a heading is left in the gear menu');
-    /* no Help in that menu, so the gear's name, tooltip and tour stop do not say help */
+    /* (UX review 28: the gear has no menu any more; the demo is in the Windows Help menu, after the tour) */
+    await page.waitForSelector('#mSettings:not(.hidden)', { timeout: 5000 }); ok(!await page.isVisible('#ctxMenu'), 'the gear still opens a menu'); await page.keyboard.press('Escape'); await page.waitForSelector('#mSettings', { state: 'hidden' });
+    const help = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.filter(i => i.visible && i.type !== 'separator').map(i => i.label));
+    ok(help.slice(0, 3).join('|') === 'How do I\u2026|Take the quick tour|Car chase demo', 'Help menu: ' + help.join(' | '));
     const g = await page.evaluate(() => { const b = document.querySelector('#bMenu'), st = window.__shotref.basicStops().find(x => x.id === 'b-gear'); return { label: b.getAttribute('aria-label'), tip: b.getAttribute('data-tip'), title: b.getAttribute('title'), stop: st && st.title }; });
-    ok(g.label === 'Settings' && g.tip === 'Settings' && !g.title && g.stop === 'Advanced and Settings', 'gear wording: ' + JSON.stringify(g));
+    ok(g.label === 'Preferences' && (g.tip || g.title) === 'Preferences' && !(g.tip && g.title) && g.stop === 'Advanced and Preferences', 'gear wording: ' + JSON.stringify(g));
     /* the smallest window, the assistant in the top bar and its longest words: nothing meets the step buttons */
     await page.keyboard.press('Escape');
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 700)); await sleep(500);
     if (process.env.SHOTREF_SHOT) await page.screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'top-desktop.png'), clip: { x: 0, y: 0, width: await page.evaluate(() => innerWidth), height: 60 } });
-    const fit = await page.evaluate(() => { const at = () => { const L = [...document.querySelector('.topR').children].map(e => e.getBoundingClientRect()); return [Math.round(Math.min(...L.map(r => r.left)) - document.querySelector('#stepSeg').getBoundingClientRect().right), Math.round(innerWidth - Math.max(...L.map(r => r.right)))]; }; const s = document.querySelector('#bAssist span'), a = at(), was = s.textContent; s.textContent = 'Another app is building here\u2026'; const b = at(); s.textContent = was; return { w: innerWidth, a, b }; });
+    const fit = await page.evaluate(() => { const at = () => { const L = [...document.querySelector('.topR').children].filter(e => e.offsetWidth).map(e => e.getBoundingClientRect()); /* (the ? is hidden on the desktop) */ return [Math.round(Math.min(...L.map(r => r.left)) - document.querySelector('#stepSeg').getBoundingClientRect().right), Math.round(innerWidth - Math.max(...L.map(r => r.right)))]; }; const s = document.querySelector('#bAssist span'), a = at(), was = s.textContent; s.textContent = 'Another app is building here\u2026'; const b = at(); s.textContent = was; return { w: innerWidth, a, b }; });
     ok(fit.a[0] >= 4 && fit.a[1] >= 0 && fit.b[0] >= 4 && fit.b[1] >= 0, 'top bar: ' + JSON.stringify(fit));
     await kill(app);
   });
@@ -895,7 +897,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
 
   await check('Settings says "Saved on this computer." and no page text says "in this browser"', async () => {
     const { app, page } = await launch();
-    await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="settings"]');
+    await page.click('#bMenu');
     await page.waitForSelector('#mSettings:not(.hidden)', { timeout: 5000 });
     ok(/Saved on this computer\./.test(await page.textContent('#mSettings')), 'Settings note: ' + (await page.textContent('#mSettings')).slice(0, 120));
     const left = await page.evaluate(() => [...document.querySelectorAll('[data-where]')].map(e => e.textContent).filter(t => /browser/.test(t)));
@@ -925,7 +927,8 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app, page } = await launch([], { raw: true });
     await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 8000 });
     const t = await page.evaluate(() => ({ h: document.querySelector('#mStartT').textContent, links: [...document.querySelectorAll('#stFirst button')].map(b => b.textContent), open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), stops: JSON.stringify(window.__shotref.basicStops()) }));
-    ok(t.h === 'Make a reference clip for your AI video' && t.links.join() === 'Watch a 30-second demo first,Open a project' && t.open.join() === 'mStart', 'start screen: ' + JSON.stringify(t));
+    /* the UX review of 1.21 (47): the first start has three links, and the demo is called an example */
+    ok(t.h === 'Make a reference clip for your AI video' && t.links.join('|') === 'Show me how, step by step|Look around in an example (car chase)|Open a project' && t.open.join() === 'mStart', 'start screen: ' + JSON.stringify(t));
     ok(/Help menu/.test(t.stops) && !/gear button, top right, whenever/.test(t.stops), 'end of tour: ' + t.stops);
     await kill(app);
   });
@@ -943,7 +946,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('desktop: Car chase demo from the gear menu opens the chase as an untitled project', async () => {
+  await check('desktop: Car chase demo from the Help menu opens the chase as an untitled project', async () => {
     const { app, page } = await launch();
     const before = path.join(tmp, 'before-demo.shotref');
     await stubDialogs(app, [before]);
@@ -951,7 +954,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await fileCmd(app, 'save'); await page.waitForFunction(() => /Saved/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
     const title = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(/before-demo/.test(await title()), 'test set-up: title ' + await title());
-    await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="demo"]');
+    await helpClick(app, 'Car chase demo');
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     ok(await page.textContent('#cfTitle') === 'Replace the current scene?', 'question: ' + await page.textContent('#cfTitle'));
     await page.click('#cfOk');
@@ -967,7 +970,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await stubMsg(app, []);
     await page.evaluate(() => window.__edit());
     const n = await objCount(page);
-    await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="demo"]');
+    await helpClick(app, 'Car chase demo');
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     ok(/Save changes first/.test(await page.textContent('#cfTitle')), 'expected the save-first prompt, got: ' + await page.textContent('#cfTitle'));
     await page.click('#mConfirm [data-close]'); await sleep(500);
@@ -2018,7 +2021,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const one = path.join(dA, 'one.mp4'), two = path.join(dB, 'two.mp4');
     await stubDialogs(app, [one, two]);
     await page.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; S.changed(true, true); });
-    await page.click('#shotBar .shotchip.add'); await sleep(200);
+    await page.click('#shotBar .shotchip.add'); await page.click('#ctxMenu [data-cmd=newshot]'); await sleep(200); /* (UX review 25: + New asks whether a shot or a take) */
     await page.click('#shotBar .shotchip:not(.add) >> nth=0'); await sleep(200);
     await page.click('#bExport'); await sleep(200); await page.click('#xoAll');
     await page.waitForSelector('#exDone:not([hidden])', { timeout: 90000 });
@@ -2547,6 +2550,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await page.waitForFunction(() => window.__shotref.placing, null, { timeout: 8000 });
       await page.keyboard.press('Escape');
       ok((await models()) === 0, 'Esc while placing cancels it');
+      ok(await page.$eval('#findModel', e => e.hidden), 'the list folds away while a model is placed'); await listBack(page);
       /* drag: the tile onto the floor, one undo step, and the same model again needs no second download */
       const gets = () => pz.hits.filter(h => /\.glb$/.test(h.path)).length;
       const before = gets();
@@ -2817,14 +2821,14 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       ok(/Locked: its licence allows no changes/.test(props) && !(await page.$('#props .paintrow')) && !/Pick on model/.test(props), 'its colours are locked');
       ok(await page.evaluate(() => document.querySelector('#props').lastElementChild.className === 'fine'), 'the fine print is the last thing in the panel');
       /* something else picked while a model downloads isn't put down by it; the model waits for another click */
-      sk.st.slow = 1200; const before = await page.evaluate(() => window.__shotref.state.objects.length); await page.click(tile(7)); await page.waitForSelector(tile(7) + '.busy');
+      sk.st.slow = 1200; const before = await page.evaluate(() => window.__shotref.state.objects.length); await listBack(page); await page.click(tile(7)); await page.waitForSelector(tile(7) + '.busy');
       await page.evaluate(() => { window.__placingWas = window.__shotref.addObject('box', null, true).id; }); await page.waitForFunction(() => /is ready\. Click it again/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
       ok(await page.evaluate(() => window.__shotref.placing === window.__placingWas) && await page.evaluate(() => window.__shotref.state.objects.length) === before + 1, 'the box is still being placed, and nothing else came in');
       await page.keyboard.press('Escape'); sk.st.slow = 0; await page.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'model'); S.select(o.id); }); await page.waitForSelector('#props .fine');
       await page.click('#props .fine button'); await page.waitForFunction(() => window.__copied); ok(/"Locked chair" \(https:\/\/sketchfab\.com\/3d-models\/a+2\) by Mara/.test(await page.evaluate(() => window.__copied)), 'Copy credit: ' + (await page.evaluate(() => window.__copied)));
       await page.click('#props .fine a'); await sleep(200); ok((await app.evaluate(() => globalThis.__shotrefOpened.slice())).join() === 'https://sketchfab.com/3d-models/' + sk.uid(2), 'the author opens the model\'s page');
       /* one whose licence allows changes keeps its colour rows; a free one asks for no credit */
-      await page.click(tile(1)); await page.waitForFunction(() => window.__shotref.placing); await page.mouse.move(vp[0] - 90, vp[1]); await page.mouse.click(vp[0] - 90, vp[1]);
+      await listBack(page); await page.click(tile(1)); await page.waitForFunction(() => window.__shotref.placing); await page.mouse.move(vp[0] - 90, vp[1]); await page.mouse.click(vp[0] - 90, vp[1]);
       await page.waitForFunction(() => /CC BY 4\.0/.test((document.querySelector('#props .fine') || {}).textContent || '')); ok(!/Locked:|Not for commercial/.test(await page.textContent('#props')), 'an ordinary licence locks nothing');
       const src = await page.evaluate(() => { const S = window.__shotref; return S.state.objects.filter(o => o.type === 'model').map(o => S.assets[o.asset].source); });
       ok(src.every(s => s.site === 'sketchfab' && s.height === 1), 'kept with the file, at a chair\'s height: ' + JSON.stringify(src));
@@ -3010,7 +3014,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await page.waitForFunction(() => window.__shotref.placing, null, { timeout: 8000 });
       const placed = await page.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === S.placing); return o && o.asset; });
       await page.keyboard.press('Escape');
-      ok(placed && placed !== 'brkB', 'the drawer added the unreadable copy again: ' + placed);
+      ok(placed && placed !== 'brkB', 'the drawer added the unreadable copy again: ' + placed); await listBack(page);
       /* R3a: the download begins in one take, the take changes while the tile is held, and it is let go before the download ends */
       const takeA = await page.evaluate(() => { const S = window.__shotref; S.newTake(true); return S.state.takes[0].id; });
       const has2 = () => page.evaluate(() => { const S = window.__shotref; return S.state.objects.some(o => o.type === 'model' && S.assets[o.asset] && S.assets[o.asset].source && S.assets[o.asset].source.id === 'many0002'); });
@@ -3038,6 +3042,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await fileCmd(app, 'savetpl'); await page.waitForSelector('#mTpl:not(.hidden)', { timeout: 8000 });
     await page.fill('#tsName', 'Desk scene'); await page.click('#tsSave'); await page.waitForSelector('#mTpl', { state: 'hidden', timeout: 8000 });
     await fileCmd(app, 'new'); await page.waitForSelector('#mStart:not(.hidden)');
+    await page.click('#tplSide [data-tv=mine]'); /* (UX review 48: New opens on the built-in ones; the person's own have a tab) */
     ok((await page.textContent('#startGrid .card >> nth=0')).includes('Desk scene'), 'it is not first in the Templates window');
     const out = path.join(tmp, 'Desk scene.shotref'); await stubDialogs(app, [out]);
     await page.click('#tplFile'); for (let i = 0; i < 40 && !fs.existsSync(out); i++) await sleep(100);
@@ -3045,6 +3050,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await sleep(500); await page.reload(); await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 }); await sleep(600);
     await fileCmd(app, 'new'); await page.waitForSelector('#mStart:not(.hidden)');
+    await page.click('#tplSide [data-tv=mine]');
     ok((await page.textContent('#startGrid .card >> nth=0')).includes('Desk scene'), 'it was gone after a reload');
     await kill(app);
   });

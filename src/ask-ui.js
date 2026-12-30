@@ -24,35 +24,84 @@ const el = (tag, props = {}, ...kids) => {
 };
 const t1 = t => String(Math.round(t * 10) / 10);
 
+/* a row of tabs is one stop for Tab: the arrow keys, Home and End go from one to the next, and never on to the shot's frames. go(tab) opens it and puts the keyboard on it; list: up and down too */
+export function tabKeys(bar, go, list = false) {
+  bar.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.altKey || e.metaKey) return; const l = [...bar.querySelectorAll('[role=tab]')].filter(b => !b.hidden), i = l.indexOf(document.activeElement), n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: l.length - 1, ...(list ? { ArrowDown: i + 1, ArrowUp: i - 1 } : {}) }[e.key];
+    if (i < 0 || n === undefined) return; e.preventDefault(); e.stopPropagation(); go(l[(n + l.length) % l.length]);
+  });
+}
+
 export function createAskUI(host) {
-  let exact = true, picks = [], now = null, opts = [], shown = null, timer = null, hoverT = null, lastKey = '', readKey = '', subject = null, at = 0, all = false, drag = null, editing = null, wordsKey = '', doc = '', over = null, down = [-99, -99], looked = 0, cost = 0, sees = '', filmT = null, hold = null, rest = ''; /* rest: "... and waves", typed with the sentence that is being done now: the next one; hold: the sentence that waits for a click on the floor */
+  let exact = true, picks = [], now = null, opts = [], shown = null, timer = null, hoverT = null, lastKey = '', readKey = '', subject = null, at = 0, all = false, drag = null, editing = null, wordsKey = '', doc = '', over = null, down = [-99, -99], looked = 0, cost = 0, sees = '', filmT = null, hold = null, held = null, rest = ''; /* rest: "... and waves", typed with the sentence that is being done now: the next one; hold: the sentence that waits for a click on the floor */
   const svg = (inner, cls) => { const s = el('span', { class: cls, 'aria-hidden': 'true' }); s.innerHTML = '<svg viewBox="0 0 24 24">' + inner + '</svg>'; return s; }; /* (only ever our own drawings) */
   const input = el('input', { id: 'askIn', type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'Search', 'aria-label': 'Search what you can do', role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': 'askOpts' });
   const find = el('label', { id: 'askFind' }, svg('<path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L20 20"/>', 'ic'), input, el('kbd', { class: 'key', 'aria-hidden': 'true' }, '/'));
   const back = el('button', { type: 'button', id: 'askBack', class: 'icon', 'aria-label': 'Back', title: 'Back (Backspace)', onclick: e => { stepBack(); keep(e); } }, svg('<path d="M19 12H5M11 6l-6 6 6 6"/>', 'ic'));
   const badge = el('button', { type: 'button', id: 'askPlay', onclick: () => { host.play(); } });
-  const doIt = el('button', { type: 'button', class: 'primary', 'data-role': 'ask-do', title: 'Do it (Enter)', onpointerenter: () => { if (shown === 'hover') look(); }, onclick: e => { go(); if (!e.detail) input.focus(); } }, 'Do it');
-  const cancel = el('button', { type: 'button', class: 'ghost', 'data-role': 'ask-cancel', title: 'Nothing changes (Esc)', onclick: e => { restart(); keep(e); } }, 'Cancel');
+  const doIt = el('button', { type: 'button', class: 'primary', 'data-role': 'ask-do', title: 'Do it (Enter)', onpointerenter: () => { if (shown === 'hover') look(); }, onclick: e => { go(); if (!e.detail) (moreActions.hidden ? input : moreActions).focus(); } }, 'Do it');
+  const cancel = el('button', { type: 'button', class: 'ghost', 'data-role': 'ask-cancel', title: 'Nothing changes (Esc)', onclick: e => { restart(); if (!e.detail) (moreActions.hidden ? input : moreActions).focus(); } }, 'Cancel');
   const said = el('div', { id: 'askSaid' }), list = el('div', { id: 'askOpts', role: 'listbox', 'aria-label': 'What you can pick' }), lead = el('span', { class: 'lead', id: 'askSay', role: 'status' });
   const quick = el('div', { id: 'askQuick', role: 'group', 'aria-label': 'General' }); /* a narrow box: the general tools as small buttons by the search */
   const strip = el('div', { id: 'askStrip' }), left = el('div', { class: 'left' }), foot = el('div', { id: 'askFoot' }, left, cancel, doIt);
   /* when there is no time for the sentence: the shot gets longer at its end (what is in it keeps its times), and the sentence takes the time it then has room for */
-  const longer = el('button', { type: 'button', class: 'pre longer', 'data-role': 'ask-longer', title: 'The shot gets longer at its end. What is in it keeps its times.', onclick: e => { if (host.longer(+longer.dataset.s)) { if (now && now.when) set(now.when.base); else draw(false); } keep(e); } });
-  const box = el('div', { id: 'askBox', class: 'ov', role: 'search', 'aria-label': 'What do you want to do?' }, el('div', { id: 'askRow' }, back, badge, said, quick, find), list, strip, foot);
-  const tabW = el('button', { type: 'button', role: 'tab', 'data-rt': 'words', onclick: () => setTab('words') }, 'Words'), tabS = el('button', { type: 'button', role: 'tab', 'data-rt': 'settings', onclick: () => setTab('settings') }, 'Settings');
-  const tabs = el('div', { id: 'rightTabs', class: 'tabs', role: 'tablist' }, tabW, tabS), words = el('div', { id: 'words' });
+  const longer = el('button', { type: 'button', class: 'pre longer', 'data-c': 'longer', 'data-role': 'ask-longer', title: 'The shot gets longer at its end. What is in it keeps its times.', onclick: e => { if (host.longer(+longer.dataset.s)) { if (now && now.when) set(now.when.base); else draw(false); } keep(e); } });
+  let expanded = false, editingNumber = false, lastPair = '';
+  const bar = el('div', { id: 'askSlim' });
+  const moreActions = el('button', { type: 'button', id: 'askAll', 'aria-expanded': 'false', onclick: e => { expand(); if (!e.detail) input.focus(); } }, 'All actions');
+  const editPath = el('button', { type: 'button', id: 'askEdit' }, 'Edit its path');
+  const rows = el('div', { id: 'askRows' });
+  const box = el('div', { id: 'askBox', class: 'ov', role: 'search', 'aria-label': 'What do you want to do?' }, el('div', { id: 'askRow' }, back, badge, said, bar, moreActions, editPath, quick, find), list, rows, strip, foot);
+  const tabW = el('button', { type: 'button', role: 'tab', 'data-rt': 'words', onclick: () => setTab('words') }, 'Words'), tabS = el('button', { type: 'button', role: 'tab', 'data-rt': 'settings', onclick: () => setTab('settings') }, ''), tabScene = el('button', { type: 'button', role: 'tab', 'data-rt': 'scene', onclick: () => setTab('scene') }, 'Scene');
+  const tabs = el('div', { id: 'rightTabs', class: 'tabs', role: 'tablist', 'aria-label': 'Right panel' }, tabW, tabS, tabScene), words = el('div', { id: 'words', role: 'tabpanel', 'aria-labelledby': 'rtWords' });
+  for (const [b, id, panel] of [[tabW, 'rtWords', 'words'], [tabS, 'rtSettings', 'props'], [tabScene, 'rtScene', 'props']]) { b.id = id; b.setAttribute('aria-controls', panel); }
+  host.props.setAttribute('role', 'tabpanel');
+  tabKeys(tabs, b => { setTab(b.dataset.rt); b.focus(); });
 
   function setTab(k) { host.setTab(k); lastKey = ''; tick(); }
   const typed = () => input.value.trim(), keep = e => { if (!e || !e.detail) (find.hidden ? doIt : input).focus(); }; /* the keyboard stays in the box; after a click the keys go back to the scene (Space plays) */
 
   /* ---- the box: the sentence so far, and what can come next ---- */
-  function set(p, then = '') { if (drag) drag(); rest = then; picks = p; input.value = ''; all = false; at = 0; draw(false); }
-  function restart() { set(subject || []); }
+  function expand() { if (!expanded) { expanded = true; draw(false); } }
+  function set(p, then = '', open = true) { expanded = open; if (drag) drag(); rest = then; picks = p; input.value = ''; all = false; at = 0; draw(false); }
+  function restart() { set(subject || [], '', false); host.finish(); }
+  function fold() { if (expanded && !now?.done && !hold && !drag && !aims?.asks) restart(); }
+  function slim(ctx) {
+    const closed = !expanded && !typed() && !now.done && ctx.items.length && !now.none;
+    box.classList.toggle('folded', !!closed);
+    bar.hidden = moreActions.hidden = !closed;
+    input.setAttribute('aria-expanded', String(!closed));
+    if (!closed) return;
+    const name = now.tokens[0]?.text, fav = ['walk', 'sit', 'talk', 'face', 'wave'];
+    let actions = name && picks[0][0] === '#' && ctx.items.find(x => '#' + x.id === picks[0])?.person
+      ? fav.map(k => opts.find(o => o.picks[1] === (k === 'sit' && opts[0].picks[1] === 'stand' ? 'stand' : k))).filter(Boolean) /* (somebody who sits: Stand up, not Sit) */
+      : opts.filter(o => !o.off && !o.del && !o.tool).slice(0, name ? 5 : 3);
+    if (!name) actions.push(...opts.filter(o => o.tool));
+    bar.classList.toggle('root', !name);
+    bar.classList.toggle('person', !!(name && picks[0][0] === '#' && ctx.items.find(x => '#' + x.id === picks[0])?.person));
+    const short = { 'Frame someone…': 'Frame', 'Point of view…': 'POV', 'Talk to each other': 'Talk', 'Someone walks here…': 'Walk here' };
+    bar.replaceChildren(...(name ? [el('button', { type: 'button', class: 'who', 'data-c': 'bar', title: name, onclick: () => set([]) }, name)] : []),
+      ...actions.map(o => el('button', { type: 'button', 'data-c': 'bar:' + o.picks.join('|'), title: o.label, 'aria-label': o.label, class: o.tool ? 'tool' : '', onclick: e => choose(o, e) },
+        svg(host.icon(o.icon), 'ic'), el('span', {}, short[o.label] || o.label.replace(/…$/, '')))));
+    fitSlim();
+  }
+  /* every action shown has its word: without the icons when only that makes them all fit, else as many as fit, without the icons when that shows more of them (the rest is behind All actions) */
+  function fitSlim() {
+    if (bar.hidden || !bar.clientWidth) return;
+    const l = [...bar.children].filter(b => !b.classList.contains('who')), over = () => bar.scrollWidth > bar.clientWidth;
+    for (const b of l) b.hidden = false; bar.classList.remove('words'); if (!over()) return;
+    bar.classList.add('words'); if (!over()) return; bar.classList.remove('words');
+    if (bar.classList.contains('root')) { const tools = l.filter(b => b.classList.contains('tool')), things = l.filter(b => !b.classList.contains('tool')); l.length = 0; l.push(...[things[0], tools[0], things[1], tools[1], things[2], ...tools.slice(2)].filter(Boolean)); } /* (nothing selected: Camera and Add stay longer than the third thing) */
+    const some = words => { bar.classList.toggle('words', words); for (const b of l) b.hidden = false; let n = l.length; while (n > 1 && over()) l[--n].hidden = true; return n; }, n = some(false);
+    if (some(true) <= n) some(false);
+  }
+  new ResizeObserver(fitSlim).observe(bar);
+  input.addEventListener('focus', expand);
   function stepBack() { if (now && now.when && now.when.back) { set(now.when.back, rest); return; } /* the seat and its time go with the vehicle */ set((now && now.when && picks.length > now.when.base.length ? now.when.base : picks).slice(0, -1), rest); } /* a time that was set goes with the thing it belongs to */
   /* reads the scene again and shows the sentence, its preview and the choices that exist now */
   let more = '', hint = ''; /* more: what is left of the words being typed, hint: how the box says so */
   function draw(soon = true) {
-    clearTimeout(hoverT); over = null;
+    clearTimeout(hoverT); over = null; const back2 = hold2();
     const ctx = host.ctx(), q = typed(); readKey = host.key();
     now = host.at(ctx, picks); picks = now.picks; aims = targets(ctx);
     const f = q ? host.find(ctx, picks, q) : null; opts = f && f.options.length ? f.options : now.options;
@@ -61,7 +110,11 @@ export function createAskUI(host) {
     more = f && f.rest ? f.rest : ''; hint = more ? 'First this. Then: ' + quote(more) : rest && !q ? 'Then: ' + quote(rest) : '';
     say(f && !f.exact ? 'Nothing here matches ' + quote(f.miss.length ? f.miss.join(' ') : q) + (f.options.length ? '. The closest:' : '') : f ? hint : now.none || [d && now.when ? '' : asked(), hint].filter(Boolean).join(' '), !!(f && !f.exact) || (!!now.none && !f));
     exact = !f || f.exact; if (!exact) at = Math.min(at, opts.length - 1); else at = Math.max(0, Math.min(at, opts.length - 1)); /* not what was typed: Enter takes nothing until the arrows pick one */
-    paint(!!f && f.options.length > 0);
+    const edit = !q && picks.length === 1 && picks[0] === 'camera' && opts.find(o => o.picks[1] === 'editpath');
+    editPath.hidden = !edit;
+    if (edit) { opts = opts.filter(o => o !== edit); editPath.onclick = e => choose(edit, e); }
+    slim(ctx);
+    paint(!!f && f.options.length > 0); back2();
     clearTimeout(timer); if (drag) timer = setTimeout(look, Math.max(0, looked + Math.max(50, cost * 3) - performance.now())); else if (soon) timer = setTimeout(look, 130); else look(); /* the preview waits for a pause in the typing, and follows a drag as fast as the scene allows */
   }
   const asked = () => now.lead + (now.lead && aims && aims.asks && aims.things ? ' Or click it in the scene.' : '');
@@ -87,7 +140,7 @@ export function createAskUI(host) {
     const from = performance.now(); shown = !typed() && real(now.done) ? host.preview(now.done, drag && now.when ? { at: times()[drag.which] } : { play: play === true }) : host.preview(null); looked = performance.now(); cost = looked - from; sees = shown && !shown.later ? JSON.stringify(now.done.steps) : '';
     if (shown && shown.later) { shown = null; timer = setTimeout(look, 150); } /* something in the scene is being moved */
     doIt.disabled = !!(shown && shown.why); if (shown && shown.why) say(shown.why, true); else if (lead.classList.contains('strong') && !typed() && !now.none) say([now.when ? '' : asked(), hint].filter(Boolean).join(' ')); if (shown && shown.note && !shown.why) say(shown.note, true);
-    if (shown && shown.longer && !drag) { longer.dataset.s = shown.longer; longer.textContent = 'Make the shot ' + shown.longer + ' s'; left.prepend(longer); } else longer.remove();
+    if (shown && shown.longer && !drag) { longer.dataset.s = shown.longer; longer.textContent = 'Make the shot ' + shown.longer + ' s'; if (left.firstChild !== longer) left.prepend(longer); } else longer.remove();
     playing(!!(shown && shown.film), !!(shown && shown.on) || !!drag); paintStrip(); paintWords(true);
   }
   /* pointing at a choice that would finish the sentence shows it before it is picked */
@@ -113,21 +166,52 @@ export function createAskUI(host) {
     if (!now || !now.done || doIt.disabled) return;
     if (host.key() !== readKey) { draw(false); return; }
     const d = now.done; if (shown === 'hover' || (real(d) && sees !== JSON.stringify(d.steps))) { look(); return; } /* something else is on the screen, or a time typed this moment: first show what this would do */
-    shown = null; clearTimeout(timer); clearTimeout(hoverT); hold = d.steps[0].op === 'path' ? picks.slice(0, -1) : null;
+    shown = null; clearTimeout(timer); clearTimeout(hoverT); hold = d.steps[0].op === 'path' ? picks.slice(0, -1) : null; held = null;
     const who = picks[0], then = hold ? '' : rest;
     if (host.run(d)) { /* the next sentence starts with the one this was about, and with what was typed after it (which waits while a spot is clicked) */
-      if (!hold && who && who[0] === '#' && !d.steps.some(x => x.op === 'remove' || x.op === 'set' || x.op === 'add')) host.pick(who.slice(1)); subject = null; picks = []; if (!hold) rest = ''; input.value = then; lastKey = ''; tick(); if (then) input.focus();
+      if (!hold && who && who[0] === '#' && !d.steps.some(x => x.op === 'remove' || x.op === 'set' || x.op === 'add')) host.pick(who.slice(1)); subject = null; picks = []; if (!hold) rest = ''; expanded = !!then; input.value = then; if (!then && !hold) host.finish(); lastKey = ''; tick(); if (then) input.focus();
     } else draw(false);
   }
 
   function paint(search) {
     const d = now.done && !typed(), when = d && now.when;
-    said.replaceChildren(...now.tokens.map(k => el('button', { type: 'button', class: 'tok', title: k.text.length > 18 ? 'Change ' + k.text : 'Change this', onclick: e => { set(k.to || picks.slice(0, k.i), rest); keep(e); } }, k.text)), lead);
+    said.replaceChildren(...now.tokens.map((k, i) => el('button', { type: 'button', class: 'tok', 'data-c': 'tok:' + i, title: k.text.length > 18 ? 'Change ' + k.text : 'Change this', onclick: e => { set(k.to || picks.slice(0, k.i), rest); keep(e); } }, k.text)), lead);
     box.classList.toggle('typing', !!typed()); list.classList.toggle('found', search); back.hidden = !picks.length && !typed(); find.hidden = !!d; if (when) { quick.hidden = true; box.classList.remove('slim'); } badge.hidden = !d; if (!d) playing(false); foot.hidden = !d; doIt.disabled = false;
-    list.hidden = !!when; strip.hidden = !when;
-    if (!when) paintTiles(search);
-    left.replaceChildren(...(when ? whenRow() : d && now.num ? [numField(now.num.t, 'seconds long', v => set([...now.num.base, 's:' + v]))] : d ? [el('span', { class: 'still' }, 'Nothing changes until you click Do it.')] : []));
+    const form = !typed() && now.rows;
+    rows.hidden = !form; rows.replaceChildren();
+    if (form) for (const [label, choices] of form) {
+      rows.append(el('div', { role: 'group', 'aria-label': label }, el('span', {}, label), ...choices.map(([text, to, on, spot, id]) =>
+        el('button', { type: 'button', title: text, 'data-c': label + '|' + id, 'aria-pressed': String(!!on), onclick: () => {
+          if (spot) { hold = to; held = picks; host.run({ steps: [{ op: 'path', id: spot, t0: 0, enter: true }] }); return; }
+          set(to);
+        } }, text))));
+    }
+    list.hidden = !!when || !!form; strip.hidden = !when;
+    if (box.classList.contains('folded')) { if (list.firstChild) list.replaceChildren(); tools = null; grid = list; } /* (nobody sees the tiles: they are made when it opens) */
+    else if (!when && !form) paintTiles(search); else if (form) { list.replaceChildren(); quick.hidden = true; }
+    paintLeft(when ? whenRow() : d && now.num ? [numField(now.num.t, 'seconds long', v => set([...now.num.base, 's:' + v]))] : d && !form ? [el('span', { class: 'still' }, 'Nothing changes until you click Do it.')] : []);
     if (when) paintStrip(); aimed = null; names(null);
+  }
+  /* what is painted again: every button made again has a name of its own (data-c: a choice's is its id, two can have the same words). Afterwards the same one has the keyboard again, and the same
+     list is where it was scrolled. (A number that is being typed is never made again: paintLeft. The strip's handles: paintStrip) */
+  let painted = '';
+  function hold2() {
+    const e = document.activeElement, id = e && e.dataset && e.dataset.c && box.contains(e) && e.matches(':focus-visible') ? e.dataset.c : null, y = [rows.scrollTop, list.scrollTop, grid.scrollTop];
+    return () => {
+      const form = !typed() && now.rows, sig = [form ? 'rows' : '', form ? picks.slice(0, 2) : picks, typed(), all].join('|'), same = sig === painted; painted = sig;
+      const b = id && document.activeElement !== e && [...box.querySelectorAll('[data-c]')].find(b => b.dataset.c === id && !b.hidden && b.offsetParent); if (b) b.focus({ preventScroll: same });
+      if (same) { rows.scrollTop = y[0]; list.scrollTop = y[1]; if (grid !== list) grid.scrollTop = y[2]; }
+    };
+  }
+  /* the times and what stands before them. The number that has the keyboard stays the very same field, whatever is painted again round it (a digit was typed, the playhead moved), so what is half typed in it stays */
+  const timesOf = () => String((now.when || now.num || {}).base);
+  function paintLeft(row) {
+    const i = document.activeElement, last = row[row.length - 1], kept = longer.parentNode === left && now.when ? [longer] : [];
+    if (!i || !i.sync || !left.contains(i) || i.of !== timesOf() || !last || !last.querySelector('input')) { left.replaceChildren(...kept, ...row); return; }
+    const prev = i.closest('.span') || i.closest('.num'), a = [...prev.querySelectorAll('input')], b = [...last.querySelectorAll('input')];
+    i.reconcile = a.length !== b.length; if (i.reconcile) return; /* (a time can turn a walk into sitting from the start, or back: the other field comes or goes once the whole number is typed) */
+    a.forEach((x, j) => { if (x === i) i.sync(b[j]); else x.replaceWith(b[j]); });
+    for (const x of [...left.children]) if (x !== prev && !kept.includes(x)) x.remove(); prev.before(...row.slice(0, -1));
   }
   /* the badge says it is only a preview; while something moves in it, it is also its pause and play button */
   function playing(film, on = true) {
@@ -136,7 +220,7 @@ export function createAskUI(host) {
     if (film) { badge.title = on ? 'Pause the preview' : 'Play the preview'; badge.setAttribute('aria-label', badge.title); } else { badge.removeAttribute('title'); badge.removeAttribute('aria-label'); }
   }
   function tile(o, i, search) {
-    const b = el('button', { type: 'button', role: 'option', id: 'askO' + i, class: 'opt' + (o.sel ? ' sel' : '') + (o.off ? ' off' : '') + (o.del ? ' del' : ''), 'aria-selected': String(search ? i === at : !!o.sel), 'aria-disabled': o.off ? 'true' : null, title: o.label.length > (o.pic ? 12 : 18) || (o.off && o.label.length > 9) ? o.label : null, onclick: e => choose(o, e) },
+    const b = el('button', { type: 'button', role: 'option', id: 'askO' + i, 'data-c': (o.picks || []).join('|'), class: 'opt' + (o.sel ? ' sel' : '') + (o.off ? ' off' : '') + (o.del ? ' del' : ''), 'aria-selected': String(search ? i === at : !!o.sel), 'aria-disabled': o.off ? 'true' : null, title: o.label.length > (o.pic ? 12 : 18) || (o.off && o.label.length > 9) ? o.label : null, onclick: e => choose(o, e) },
       o.hex ? el('i', { class: 'dot', style: 'background:' + o.hex }) : o.big ? el('b', { class: 'big' }, o.big) : svg(host.icon(o.icon), 'pic'), el('span', { class: 'cap' }, o.label), o.off ? el('span', { class: 'why' }, o.off) : null);
     return pointed(b, o);
   }
@@ -149,7 +233,7 @@ export function createAskUI(host) {
     const t = opts.map((o, i) => tile(o, i, search)), n = typed() ? -1 : opts.findIndex(o => o.tool); tools = null; grid = list; quick.replaceChildren();
     if (n > 0) {
       grid = el('div', { class: 'things', role: 'group', 'aria-label': 'In the scene' }, ...t.slice(0, n)); tools = el('div', { class: 'tools', role: 'group', 'aria-label': 'General' }, ...t.slice(n));
-      quick.replaceChildren(...opts.slice(n).map(o => pointed(el('button', { type: 'button', class: 'icon', title: o.label, 'aria-label': o.label, onclick: e => choose(o, e) }, svg(host.icon(o.icon), 'ic')), o)));
+      quick.replaceChildren(...opts.slice(n).map(o => pointed(el('button', { type: 'button', class: 'icon', 'data-c': 'quick:' + o.picks.join('|'), title: o.label, 'aria-label': o.label, onclick: e => choose(o, e) }, svg(host.icon(o.icon), 'ic')), o)));
     }
     list.classList.toggle('two', n > 0); list.replaceChildren(...(n > 0 ? [grid, tools] : t)); list.scrollTop = 0; mark(search); fit(); pics();
   }
@@ -177,33 +261,54 @@ export function createAskUI(host) {
     if (all || scenes || !b.length || !list.offsetParent) return;
     const cols = columns(); if (b.length <= cols) return;
     b.slice(cols - 1).forEach(x => { x.hidden = true; });
-    grid.append(el('button', { type: 'button', class: 'more', onclick: e => { all = true; fit(); pics(); names(null); const x = b[cols - 1]; if (x && !e.detail) x.focus(); } }, svg(host.icon('more'), 'pic'), el('span', { class: 'cap' }, b.length - cols + 1 + ' more')));
+    grid.append(el('button', { type: 'button', class: 'more', 'data-c': 'more', onclick: e => { all = true; fit(); pics(); names(null); const x = b[cols - 1]; if (x && !e.detail) x.focus(); } }, svg(host.icon('more'), 'pic'), el('span', { class: 'cap' }, b.length - cols + 1 + ' more')));
   }
 
   /* ---- when: the shot as a strip, with what they do in it; the new part is orange and its start (and a walk's end) can be dragged ---- */
   const times = () => { const s = now.done.steps.find(x => ['walk', 'sit', 'pose'].includes(x.op)), go = s.go != null ? s.go : s.leave; return s.op === 'sit' && go != null ? { id: s.id, a: go, b: s.t, sit: (/ gets (in|on) /.exec(now.done.say) || [])[1] ? 'gets ' + / gets (in|on) /.exec(now.done.say)[1] : 'sits' } : { id: s.id, a: s.t0 != null ? s.t0 : s.t || 0, b: s.t1 != null ? s.t1 : null }; }; /* sit: they walk there first, a is when they leave and b when they sit */
-  function setWhen(a, b, soon) { const c = v => Math.round(Math.max(0, Math.min(now.when.end, v)) * 100) / 100; picks = [...now.when.base, 't:' + c(a) + (b != null ? '-' + c(b) : '')]; draw(soon); }
+  function setWhen(a, b, soon) { const c = v => Math.round(Math.max(0, Math.min(now.when.end, v)) * 100) / 100; picks = [...now.when.base, 't:' + c(a) + (b != null ? '-' + c(b) : '')]; draw(editingNumber ? false : soon); }
   function numField(v, unit, fn, label = unit, before = '') {
-    const i = el('input', { type: 'number', min: 0, step: 0.5, value: t1(v), 'aria-label': label }); let was = i.value;
-    const done = () => { if (i.value !== '' && i.value !== was && isFinite(+i.value)) { was = i.value; fn(+i.value); } };
+    const i = el('input', { type: 'number', min: 0, step: 0.5, value: t1(v), 'aria-label': label }); let was = i.value, typing = false; i.of = timesOf(); i.setTime = fn; /* (worked out from the other time as it was before the typing: "1" on the way to "12" moves nothing for good) */
+    /* painted again while it has the keyboard: o is the field that would have come in its place. Not typed in: it says what o says */
+    i.sync = o => { if (!typing) { if (i.value !== o.value) i.value = o.value; was = i.value; } if (!typing || (now.when && picks.length === now.when.base.length)) i.setTime = o.setTime; };
+    i.addEventListener('focus', () => { typing = false; /* typing starts here: from the times as they are now */
+      const row = now && now.when && i.closest('#askFoot') ? whenRow() : [], l = row.length ? [...row[row.length - 1].querySelectorAll('input')] : [], own = [...(i.closest('.span') || i.closest('.num')).querySelectorAll('input')]; if (l.length && l.length === own.length) i.setTime = l[own.indexOf(i)].setTime;
+    });
+    const done = () => { if (i.value !== '' && i.value !== was && isFinite(+i.value)) { was = i.value; i.setTime(+i.value); } };
+    i.addEventListener('input', () => { typing = true; if (!now.when || !i.value || !Number.isFinite(+i.value)) return; editingNumber = true; try { done(); } finally { editingNumber = false; } });
+    i.addEventListener('blur', () => { typing = false; if (i.isConnected && now.when && i.reconcile) left.replaceChildren(...whenRow()); });
     i.addEventListener('change', done); i.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); done(); doIt.focus(); } else if (e.key === 'Escape') { e.preventDefault(); doIt.focus(); } }); return el('label', { class: 'num' }, before || null, i, unit);
   }
-  const cap = s => s[0].toUpperCase() + s.slice(1);
+  const cap = s => s[0].toUpperCase() + s.slice(1); let crewAll = null; /* the vehicle whose drivers are all shown */
   function whenRow() {
     const w = times(), own = picks.length > now.when.base.length && w.b != null, at0 = o => { const m = /^t:([\d.]+)/.exec(o.picks[o.picks.length - 1]); return m ? +m[1] : null; }, on = opts.some(o => o.sel) ? null : opts.find(o => at0(o) != null && Math.abs(at0(o) - w.a) < 0.03);
     const start = o => { const t = at0(o); if (!own || t == null || t + 0.3 > now.when.end) set(o.picks, rest); else setWhen(t, Math.min(now.when.end, t + w.b - w.a)); }; /* another start keeps the length they gave it */
-    const seats = now.seats ? [el('span', { class: 'seats', role: 'group', 'aria-label': 'Which seat' }, el('span', { class: 'num' }, 'Seat'), ...now.seats.map(o => el('button', { type: 'button', class: 'pre' + (o.sel ? ' sel' : ''), disabled: !!o.off, title: o.off ? 'Somebody sits there' : null, 'aria-pressed': String(!!o.sel), onclick: e => { set(o.picks, rest); if (!e.detail) doIt.focus(); } }, o.label))), el('i', { class: 'brk' })] : [];
-    return [...seats, ...opts.map(o => { const is = o.sel || o === on; return el('button', { type: 'button', class: 'pre' + (is ? ' sel' : ''), 'aria-pressed': String(!!is), onclick: e => { start(o); if (!e.detail) doIt.focus(); } }, o.label); }),
+    const base = now.when.base.slice(0, 2).join(); if (crewAll !== base) crewAll = null; /* (all the drivers stay open for this vehicle's sentence only) */
+    const row = (l, name, group, off) => {
+      if (!l) return []; const few = l.length > 6 && !crewAll ? l.filter((o, i) => i < 4 || o.sel || i === l.length - 1) : l, one = o => el('button', { type: 'button', class: 'pre' + (o.sel ? ' sel' : ''), disabled: !!o.off, title: o.off ? off || o.off : null, 'aria-pressed': String(!!o.sel), onclick: e => { set(o.picks, rest); if (!e.detail) doIt.focus(); } }, o.label), n = l.length - few.length;
+      const more = n ? el('button', { type: 'button', class: 'pre', 'aria-expanded': 'false', onclick: () => { crewAll = base; left.replaceChildren(...whenRow()); const b = left.querySelectorAll('.seats .pre')[4]; if (b) b.focus(); } }, n + ' more') : null;
+      return [el('span', { class: 'seats', role: 'group', 'aria-label': group }, el('span', { class: 'num' }, name), ...few.map(one), more), el('i', { class: 'brk' })];
+    };
+    const seats = [...row(now.seats, 'Seat', 'Which seat', 'Somebody sits there'), ...row(now.crew, 'Driver', 'Who drives')];
+    return [...seats, ...opts.map(o => { const is = o.sel || o === on; return el('button', { type: 'button', class: 'pre' + (is ? ' sel' : ''), 'data-c': 'start:' + o.label.split(',')[0], 'aria-pressed': String(!!is), onclick: e => { start(o); if (!e.detail) doIt.focus(); } }, o.label); }),
       w.b != null ? el('span', { class: 'span' }, numField(w.a, w.sit ? w.sit + ' at' : 'to', v => setWhen(v, w.sit && (!own || v > w.b - 0.5) ? v + w.b - w.a : Math.max(v + 0.2, w.b)), w.sit ? 'Leaves at, seconds' : 'Starts at, seconds', w.sit ? 'Leaves at' : ''), numField(w.b, 's', v => setWhen(w.sit && !own ? v : Math.min(w.a, v - 0.2), w.sit && !own ? null : v), w.sit ? cap(w.sit) + ' at, seconds' : 'Ends at, seconds')) : numField(w.a, 's', v => setWhen(v, null), 'Starts at, seconds')];
   }
+  /* a line's words; in a seat without who they look at, so taking up a talk there never reads as if they got up and sat down again */
+  const wordsOf = l => { const s = l.parts.map(p => p.text || p).join(''); return l.hold ? s.replace(/, looking at .*$/, '') : s; };
   function paintStrip() {
     if (strip.hidden || !now || !now.when || !now.done) return;
-    const w = times(), end = now.when.end, pct = t => Math.max(0, Math.min(100, t / end * 100)) + '%', key = l => l.t0 + '|' + l.t1 + '|' + l.parts.map(p => p.text || p).join('');
-    const lines = shown && shown.lines, txt = l => l.parts.map(p => p.text || p).join(''), old = host.lines(), was = new Set(old.map(key)), had = new Set(old.filter(l => l.id === w.id).map(txt)), fresh = l => !was.has(key(l)) && (Math.abs(l.t0 - w.a) < 0.05 || !had.has(txt(l))), /* something she did already, only cut short, is not new */ mine = lines ? lines.filter(l => l.id === w.id) : [];
+    const w = times(), end = now.when.end, pct = t => Math.max(0, Math.min(100, t / end * 100)) + '%', key = l => l.id + '|' + l.t0 + '|' + l.t1 + '|' + wordsOf(l);
+    const lines = shown && shown.lines, txt = wordsOf, old = host.lines(), was = new Set(old.map(key)), had = new Set(old.map(l => l.id + txt(l))), fresh = l => !was.has(key(l)) && (Math.abs(l.t0 - w.a) < 0.05 || !had.has(l.id + txt(l))), /* something she did already, only cut short, is not new */ mineOf = id => (lines ? lines.filter(l => l.id === id) : []);
+    const ids = [...new Set(now.done.steps.filter(x => ['walk', 'sit', 'pose'].includes(x.op)).map(x => x.id))], two = ids.length > 1; /* two people at once: a row each, with their names */
     /* getting into or out of a vehicle takes its own time: its own block, cut out of the start of the line it belongs to */
-    const steps = ((shown && shown.boards) || []).filter(b => b.id === w.id && b.t1 - b.t0 > 0.05), stepOf = l => steps.find(b => Math.abs(b.t0 - l.t0) < 0.07 && b.t1 < l.t1 - 0.05), blk = (t0, t1, s, on) => el('span', { class: 'blk' + (on ? ' new' : ''), style: `left:${pct(t0)};width:calc(${pct(t1)} - ${pct(t0)} - 1px)`, title: s }, el('span', {}, s[0] ? cap(fits(s, t0, t1)) : ''));
+    const steps = ((shown && shown.boards) || []).filter(b => b.t1 - b.t0 > 0.05), stepOf = l => steps.find(b => b.id === l.id && Math.abs(b.t0 - l.t0) < 0.07 && b.t1 < l.t1 - 0.05), blk = (t0, t1, s, on) => el('span', { class: 'blk' + (on ? ' new' : ''), style: `left:${pct(t0)};width:calc(${pct(t1)} - ${pct(t0)} - 1px)`, title: s }, el('span', {}, s[0] ? cap(fits(s, t0, t1)) : ''));
     const fits = (s, t0, t1) => ((t1 - t0) / end * strip.clientWidth < s.length * 7 + 16 ? (/^(?:sits at the wheel of|drives) /.test(s) ? 'driver' : now.seats && /^(?:sits|rides) in /.test(s) ? 'passenger' : s) : s); /* a short stretch says only which seat; pointing at it says it all */
-    const blocks = mine.flatMap(l => { const s = l.parts.slice(1).map(p => p.text || p).join('').trim(), b = stepOf(l); return [...(b ? [blk(b.t0, b.t1, b.text, fresh(l))] : []), blk(b ? b.t1 : l.t0, l.t1, s, fresh(l))]; });
+    /* what they do in a seat lies over the seat's own time: the seat ends where that starts; from the same moment on, one block says both ("sits on Chair 1, waves") */
+    const said = l => l.parts.slice(1).map(p => p.text || p).join('').trim(), over = (mine, l) => (l.hold ? mine.filter(q => q !== l && !q.hold && q.t0 > l.t0 - 0.07 && q.t0 < l.t1 - 0.05) : []), same = (a, b) => Math.abs(a.t0 - b.t0) < 0.07;
+    const lane = (mine, row) => mine.flatMap(l => {
+      const on = over(mine, l), seat = l.hold ? null : mine.find(q => q !== l && over(mine, q).includes(l) && same(q, l)); if (on.some(q => same(q, l))) return []; const s = seat ? said(seat) + ', ' + said(l).replace(/, still [^,]*$/, '') : said(l), b = stepOf(l), isNew = fresh(l) || (!!seat && fresh(seat));
+      return [...(b ? [blk(b.t0, b.t1, b.text, isNew)] : []), blk(b ? b.t1 : l.t0, on.length ? Math.min(...on.map(q => q.t0)) : !isNew && l.t0 < w.a && mine.some(q => q.t0 === w.a && fresh(q)) ? Math.min(l.t1, w.a) : l.t1, s, isNew)];
+    }).map((b, i) => { if (two) { const n = wordsOf({ parts: mine[0].parts.slice(0, 1) }); b.classList.add('row' + row); b.title = n + ' ' + b.title; if (!i) { const x = b.firstChild.textContent; b.firstChild.textContent = n + ' ' + x.slice(0, 1).toLowerCase() + x.slice(1); } } return b; }), blocks = ids.slice(0, 2).flatMap((id, i) => lane(mineOf(id), i));
     const grip = (t, which, label) => { const g = el('button', { type: 'button', class: 'grip', role: 'slider', 'data-g': which, 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': end, 'aria-valuenow': t1(t), 'aria-valuetext': t1(t) + ' seconds', style: 'left:' + pct(t) }, el('span', {}, t1(t) + ' s')); g.addEventListener('pointerdown', e => grab(e, which)); g.addEventListener('keydown', e => { const d = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]; if (!d) return; e.preventDefault(); e.stopPropagation(); nudge(which, d * (e.shiftKey ? 1 : 0.1)); }); return g; };
     const grips = [...(w.b != null ? [grip(w.b, 'b', w.sit ? cap(w.sit) + ' at' : 'Ends at')] : []), grip(w.a, 'a', w.sit ? 'Leaves at' : 'Starts at')], foc = document.activeElement && document.activeElement.dataset && strip.contains(document.activeElement) && document.activeElement.dataset.g;
     const wide = Math.max(1, strip.clientWidth - 16), gap = w.b != null ? (w.b - w.a) / end * wide : 999, one = gap < 64; /* close together: one label for both, and each handle beside its own time instead of over the other */
@@ -211,7 +316,7 @@ export function createAskUI(host) {
     if (one) grips.forEach(g => g.classList.add('mute'));
     const both = one ? el('span', { class: 'both', style: 'left:clamp(48px,' + pct((w.a + w.b) / 2) + ',calc(100% - 48px))' }, t1(w.a) + ' to ' + t1(w.b) + ' s') : null;
     const near = t => [w.a, w.b].some(x => x != null && Math.abs(x - t) / end * wide < (one ? 100 : 52)); /* a handle's own label takes the place of the end's */
-    strip.replaceChildren(el('span', { class: 'lim', hidden: near(0) || null }, '0 s'), el('span', { class: 'lim end', hidden: near(end) || null }, t1(end) + ' s'), el('div', { class: 'askbar' }, ...blocks, el('i', { class: 'now' }), both, ...grips));
+    strip.replaceChildren(el('span', { class: 'lim', hidden: near(0) || null }, '0 s'), el('span', { class: 'lim end', hidden: near(end) || null }, t1(end) + ' s'), el('div', { class: 'askbar' + (two ? ' two' : '') }, ...blocks, el('i', { class: 'now' }), both, ...grips));
     if (foc) { const g = strip.querySelector(`[data-g=${foc}]`); if (g) g.focus(); }
     if (shown && shown.film && filmT != null) cursor(filmT);
   }
@@ -238,7 +343,7 @@ export function createAskUI(host) {
     else if (typed() && n && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); at = at < 0 ? (e.key === 'ArrowDown' ? 0 : n - 1) : (at + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; if (btns()[at].hidden) { all = true; fit(); } mark(); btns()[at].scrollIntoView({ block: 'nearest' }); }
     else if (e.key === 'ArrowDown' && n) { e.preventDefault(); btns()[0].focus(); }
     else if (e.key === 'Backspace' && !input.value && picks.length) { e.preventDefault(); stepBack(); keep(); }
-    else if (e.key === 'Escape') { e.preventDefault(); if (input.value) { input.value = ''; draw(); } else if (picks.join() !== (subject || []).join()) { restart(); input.focus(); } else input.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); if (input.value) { input.value = ''; set(subject || []); } else if (picks.join() !== (subject || []).join()) { restart(); input.focus(); } else input.blur(); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !input.value) { e.preventDefault(); host.undo(); }
   });
   list.addEventListener('keydown', e => { /* the arrows walk through the choices */
@@ -246,15 +351,16 @@ export function createAskUI(host) {
     if (d && i >= 0) { e.preventDefault(); const x = b[i + d]; if (i + d < 0) keep(); else if (x && (Math.abs(d) < 2 || x.parentNode === b[i].parentNode)) x.focus(); }
   });
   box.addEventListener('keydown', e => { /* Delete, Space and the letters are the scene's shortcuts: not from in here */
-    if (e.ctrlKey || e.metaKey || e.altKey) return; e.stopPropagation(); if (e.target.tagName === 'INPUT') return;
-    if (e.key === 'Backspace') { e.preventDefault(); if (picks.length) stepBack(); keep(); } else if (e.key === 'Escape') { e.preventDefault(); if (picks.join() !== (subject || []).join()) restart(); keep(); }
+    if (box.hidden || e.ctrlKey || e.metaKey || e.altKey) return; /* (hidden while a spot is clicked, with the focus still on its last button: Esc is the click's then) */ e.stopPropagation(); if (e.target.tagName === 'INPUT') return;
+    if (e.key === '/' && !find.hidden) { e.preventDefault(); expand(); input.focus(); return; }
+    if (e.key === 'Backspace') { e.preventDefault(); if (picks.length) stepBack(); keep(); } else if (e.key === 'Escape') { e.preventDefault(); restart(); if (!moreActions.hidden) moreActions.focus(); }
   });
   /* a tile goes away as it is clicked and the keys go back to the scene: Escape still drops the sentence and its preview first, wherever the focus is */
   addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.defaultPrevented || box.hidden || !host.boxOn() || host.escFree() || drag) return; const field = e.target !== input && /^(?:INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '') && !box.contains(e.target);
-    if ((typed() && !field) || picks.join() === (subject || []).join()) return;
+    if ((!expanded && !typed() && picks.join() === (subject || []).join()) || (typed() && !field && e.target === input)) return;
     if (field) { restart(); return; } /* a field elsewhere (the shot length) does its own Escape as well */
-    e.preventDefault(); e.stopImmediatePropagation(); const inside = box.contains(document.activeElement); restart(); if (inside) (find.hidden ? doIt : input).focus();
+    e.preventDefault(); e.stopImmediatePropagation(); const inside = box.contains(document.activeElement); restart(); if (inside) (moreActions.hidden ? input : moreActions).focus();
   }, true);
   box.addEventListener('pointerenter', () => host.over(true)); box.addEventListener('pointerleave', () => host.over(false));
   box.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; }, true);
@@ -264,16 +370,16 @@ export function createAskUI(host) {
   function paintWords(force = false) {
     if (editing && !force) return;
     if (!tabs.isConnected || !host.tabsOn() || host.tab() !== 'words') { wordsKey = ''; return; }
-    const now = host.lines(), next = shown && shown !== 'hover' && shown.lines, sel = host.selected(), said = l => l.id + '|' + l.t0 + '|' + l.t1 + '|' + l.parts.map(p => p.text || p).join('');
+    const now = host.lines(), next = shown && shown !== 'hover' && shown.lines, sel = host.selected(), said = l => l.id + '|' + l.t0 + '|' + l.t1 + '|' + wordsOf(l);
     let rows = now.map(l => ({ l, cls: '' }));
     if (next) { /* what would change: new lines in a dashed outline, lines that would go crossed out */
       const was = new Set(now.map(said)), will = new Set(next.map(said));
-      const same = l => l.id + '|' + l.t0 + '|' + l.parts.map(p => p.text || p).join(''), cut = new Set(next.map(same)); /* only its end moved: one line, with the new time */
+      const same = l => l.id + '|' + l.t0 + '|' + wordsOf(l), cut = new Set(next.map(same)); /* only its end moved: one line, with the new time */
       rows = [...now.filter(l => will.has(said(l)) || !cut.has(same(l))).map(l => ({ l, cls: will.has(said(l)) ? '' : 'gone' })), ...next.filter(l => !was.has(said(l))).map(l => ({ l, cls: 'new' }))];
       const order = r => (r.l.id === 'camera' ? 1e6 : 0) + r.l.t0 * 1000; rows = rows.map((r, i) => [r, i]).sort((a, b) => order(a[0]) - order(b[0]) || a[1] - b[1]).map(x => x[0]);
     }
     if (next && shown.retimed) rows = next.map(l => ({ l, cls: now.some(x => said(x) === said(l)) ? '' : 'new' })); /* a new length moves every time: the list as it will read, nothing crossed out */
-    const key = JSON.stringify([rows.map(r => [said(r.l), r.cls]), sel]); if (key === wordsKey && !force) return; wordsKey = key; editing = null;
+    const key = JSON.stringify([rows.map(r => [said(r.l), r.l.parts.map(p => p.text || p).join(''), r.cls]), sel]); if (key === wordsKey && !force) return; wordsKey = key; editing = null;
     words.replaceChildren(
       rows.length ? el('div', { class: 'wlist', role: 'list', 'aria-label': 'The shot in words' }, ...rows.map(r => line(r.l, r.cls, sel.includes(r.l.id)))) : el('p', { class: 'hint' }, 'Nobody is on the stage yet. Pick what you want in the box under the picture, like "add a man".'),
       rows.length ? el('p', { class: 'note' }, 'Click a dotted word to change it.') : '');
@@ -305,25 +411,31 @@ export function createAskUI(host) {
     const on = host.boxOn(), tabOn = host.tabsOn(), k = host.tab();
     if (box.hidden === on) box.hidden = !on;
     if (!on) { clearTimeout(timer); clearTimeout(hoverT); if (drag) drag(); if (shown) { host.preview(null); shown = null; } aimed = null; host.names([], null); }
-    const d = host.doc(); if (d !== doc) { doc = d; subject = null; picks = []; input.value = rest = ''; } /* another project or take: an unfinished sentence stays behind */
-    if (tabs.hidden === tabOn) tabs.hidden = !tabOn;
+    const d = host.doc(); if (d !== doc) { doc = d; expanded = false; hold = null; subject = null; picks = []; input.value = rest = ''; } /* another project or take: an unfinished sentence stays behind */
+    const label = host.panelSubject(), panels = tabOn || !!label;
+    if (tabs.hidden === panels) tabs.hidden = !panels;
+    if (tabW.hidden === tabOn) tabW.hidden = !tabOn;
+    if (tabS.hidden === !!label) tabS.hidden = !label;
+    if (tabS.textContent !== label) { tabS.textContent = label; tabS.dataset.tip = label; tabS.setAttribute('aria-label', label); }
     const w = tabOn && k === 'words'; if (words.hidden === w) words.hidden = !w;
     if (host.props.hidden !== w) host.props.hidden = w;
-    for (const b of [tabW, tabS]) { const s = b.dataset.rt === k; if (b.classList.contains('on') !== s) { b.classList.toggle('on', s); b.setAttribute('aria-selected', String(s)); } }
+    for (const b of [tabW, tabS, tabScene]) { const s = b.dataset.rt === k; if (b.getAttribute('aria-selected') !== String(s)) { b.classList.toggle('on', s); b.setAttribute('aria-selected', String(s)); b.tabIndex = s ? 0 : -1; if (s && b !== tabW) host.props.setAttribute('aria-labelledby', b.id); } }
     const key = host.key() + '|' + on + tabOn + k; if (key === lastKey) return; const same = key.split('#')[0] === lastKey.split('#')[0]; lastKey = key; /* same: only the playhead or the view moved */
     if (on) { /* another selection starts a new sentence about it; another shot or project, or an edit: the same one, read again */
-      const sub = host.subject(); if (!subject || sub.join() !== subject.join()) { subject = sub; if (drag) drag(); picks = sub; rest = ''; all = false; at = 0; } if (drag) return;
+      const sub = host.subject(), pair = sub[0] === 'pair' ? JSON.stringify(host.selected()) : '';
+      const different = pair !== lastPair; lastPair = pair;
+      if (!subject || different || sub.join() !== subject.join()) { if (subject) expanded = false; subject = sub; if (drag) drag(); picks = sub; rest = ''; all = false; at = 0; } if (drag) return;
       if (shown && !same) { host.preview(null); shown = null; } draw();
     }
     paintWords();
   }
-  return { box, tabs, words, tick, focus: () => input.focus(),
+  return { box, tabs, words, tick, fold, focus: () => { expand(); input.focus(); },
     /* the new thing was dragged in the picture: the sentence now says "here" */
     put: ([x, z, y], step) => { if (now && now.put) set([...now.put, 'at:' + [x, z, y == null ? '' : y].join() + (step.next ? '|' + step.next + '|' + step.side : '')], rest); },
     /* the click on the floor a sentence waited for ([x, z]; null: called off, so it stands where it was) */
-    spot: at => { const h = hold; hold = null; if (!h) return; set(at ? [...h, 'at:' + at.join()] : h, rest); },
+    spot: at => { const h = hold, was = held; hold = held = null; if (!h) return; set(at ? [...h, 'at:' + at.join()] : was || h, rest); }, /* (stopped without a click: an entrance keeps the end it had) */
     asks: () => (aims ? aims.asks : null), /* null: nothing in the scene can be picked now */ offer: id => (aims && aims.of.get(id)) || null, point, take,
-    open: p => set(p), /* starts the sentence there (Help's Show me), and the tile of a choice in it, if it shows */
+    open: p => { subject = host.subject(); set(p || subject); }, /* starts the sentence there (Help's Show me), and the tile of a choice in it, if it shows */
     tile: k => { const b = btns()[opts.findIndex(o => o.picks && o.picks[o.picks.length - 1] === k)]; return b && !b.hidden && b.offsetParent ? b : null; },
     setTab, typed: () => input.value, film, said: () => picks.slice() };
 }

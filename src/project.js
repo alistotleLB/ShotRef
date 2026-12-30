@@ -14,6 +14,7 @@ import { NATURAL_MAX } from './motion.js';
 import { normalizeKitList } from './kits.js';
 import { cleanReal, cleanOwn } from './look.js';
 import { goodWay } from './campath.js';
+import { cleanFocus, timedFocus } from './focus.js';
 export const LAG_MAX = 2; /* operator lag, per shot camera */
 
 export const FORMAT_VERSION = 2;
@@ -79,11 +80,11 @@ function cleanDof(v, d) {
 }
 
 const BODIES = ['man', 'woman', 'child'];
-const has = (ids, v) => v != null && v !== '' && ids.has(String(v));
+const has = (ids, v) => (typeof v === 'number' || (typeof v === 'string' && v !== '')) && ids.has(String(v)); /* (anything else in a damaged file is no id: String() of it can even throw) */
 const str = (v, d) => (typeof v === 'string' && v ? v : d);
 
 /* the shot camera (also used for each shot's saved camera): fills and repairs everything, drops references to objects that are gone */
-function cleanCamera(c, defaults, ids) {
+function cleanCamera(c, defaults, ids, fps = 30) {
   const dc = defaults.camera || {};
   const dcb = dc.base || { p: [3.4, 1.6, 6.2], tg: [0, 1.15, 0], f: 35, roll: 0, fd: 7.2 };
   const cb = isObj(c.base) ? c.base : {};
@@ -111,10 +112,30 @@ function cleanCamera(c, defaults, ids) {
     lookAtId: has(ids, c.lookAtId) ? String(c.lookAtId) : null,
     follow: c.follow === true,
   };
+  cleanFocus(out, v => has(ids, v), inTime, fps, TIME_MAX); /* who is sharp: focusOn, pulls, fds (focus.js) */
+  if ('over' in out) { /* whose shoulder the framing is over, and how it was then (main.js, angleOf) */
+    const A = c.over, is = (v, max) => typeof v === 'number' && Math.abs(v) <= max, v3 = v => Array.isArray(v) && v.length === 3 && v.every(x => is(x, 1e4)), roll = A && A.roll == null ? 0 : A && A.roll; /* (no angle a camera can have: gone) */
+    if (isObj(A) && [A.face, A.near].every(v => has(ids, v) && ids.get(String(v)) === 'person') && String(A.face) !== String(A.near) && is(A.f, LENS_MAX) && A.f >= LENS_MIN && is(roll, ANGLE_MAX) && [A.eye, A.to, A.dir].every(v3) && Math.abs(Math.hypot(...A.dir) - 1) < 0.01) out.over = { face: String(A.face), near: String(A.near), f: A.f, eye: A.eye, to: A.to, dir: A.dir, roll }; else delete out.over;
+  }
+  if ('cutEnd' in out && (out.cutEnd !== true)) delete out.cutEnd; /* the shot's end was cut off on purpose: also a key one frame past it is hidden, not rounding */
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
   /* where on it: kept only with a kept mount and one of the known spots; null is the older free ride (a file from before spots) */
   if ('mount' in c || 'mountSpot' in c) out.mountSpot = out.mount && MOUNT_SPOT_NAMES.includes(c.mountSpot) ? c.mountSpot : null;
   return out;
+}
+
+/* Still mode's own framing on a shot whose camera has a move (stillCams[shot id, or '_' without a shots list]): one pose with what it rides on, looks at and
+   keeps sharp (focusOn), and its own blur (dof). Kept only for shots that are there and have keys (or focus changes over time), and only with those fields: focus changes over time (pulls, fds) are never a picture's */
+function cleanStillCams(l, st, defaults, ids) {
+  const cams = new Map(st.shots && st.shots.length ? st.shots.map(s => [s.id, s.camera]) : [['_', st.camera]]), out = [];
+  if (st.shotId && cams.has(st.shotId)) cams.set(st.shotId, st.camera);
+  for (const [k, v] of isObj(l) ? Object.entries(l) : []) {
+    if (!isObj(v) || !Array.isArray(v.p) || !Array.isArray(v.tg) || !cams.has(k) || !(cams.get(k).keys.length || timedFocus(cams.get(k)))) continue;
+    const shot = cams.get(k).dof, dof = { ...(isObj(v.dof) ? v.dof : shot), ...(!isObj(v.dof) && typeof v.auto === 'boolean' ? { auto: v.auto } : {}) };
+    const c = cleanCamera({ base: { p: v.p, tg: v.tg, f: v.f, roll: v.roll, fd: v.fd }, lookAtId: v.lookAtId, follow: v.follow, mount: v.mount, mountSpot: v.mountSpot, focusOn: v.focusOn, dof, ...(v.over ? { over: v.over } : {}) }, defaults, ids), b = c.base;
+    out.push([k, { p: b.p, tg: b.tg, f: b.f, roll: b.roll, fd: b.fd, lookAtId: c.lookAtId, follow: c.follow && !!c.lookAtId, mount: c.mount, mountSpot: c.mountSpot, dof: c.dof, ...(typeof c.focusOn === 'string' ? { focusOn: c.focusOn } : {}), ...(c.over ? { over: c.over } : {}) }]);
+  }
+  return out.length ? Object.fromEntries(out) : null; /* (own entries only, whatever a shot's id is) */
 }
 
 /* a location photo { asset, overlay, export, ground }, or null */
@@ -168,7 +189,7 @@ export function normalizeProject(raw, defaults = {}) {
       visible: o.visible !== false,
     };
   });
-  const ids = new Set(st.objects.map(o => o.id));
+  const ids = new Map(st.objects.map(o => [o.id, o.type]));
 
   /* new-feature fields on objects: only repaired when present, so files from older builds are not changed */
   const groups = isObj(src.groups) ? Object.fromEntries(Object.entries(src.groups).filter(([, g]) => isObj(g)).map(([k, g]) => [k, { ...g, name: str(g.name, 'Group') }])) : {};
@@ -181,15 +202,16 @@ export function normalizeProject(raw, defaults = {}) {
       const acts = (Array.isArray(o.acts) ? o.acts : []).filter(a => isObj(a) && typeof a.pose === 'string' && a.pose && inTime(a.t)).map(a => {
         const out = { ...a };
         if ('at' in a) { if (isObj(a.at) && Array.isArray(a.at.p) && a.at.p.length === 3 && a.at.p.every(x => typeof x === 'number' && Number.isFinite(x))) out.at = { ...a.at, p: a.at.p.slice(), yaw: angle(a.at.yaw, 0) }; else delete out.at; if (out.at && 'size' in out.at && !(Array.isArray(out.at.size) && out.at.size.length === 3 && out.at.size.every(x => typeof x === 'number' && Number.isFinite(x) && x > 0))) delete out.at.size; /* (the vehicle's size the seat was kept at) */ if (out.at && !(has(ids, out.at.on) && Array.isArray(out.at.seat) && out.at.seat.length === 4 && out.at.seat.every(x => typeof x === 'number' && Number.isFinite(x)))) { delete out.at.on; delete out.at.seat; } else if (out.at) out.at.seat = [...out.at.seat.slice(0, 3), angle(out.at.seat[3], 0)]; } /* on, seat: the moving thing the seat is on, and the place on it */
-        if ('look' in out && !(out.look === 'camera' || (has(ids, out.look) && String(out.look) !== o.id))) delete out.look; /* look: who they look at during this action (else opts.lookAt) */
+        if ('look' in out && !(out.look === '' || out.look === 'camera' || (has(ids, out.look) && String(out.look) !== o.id))) delete out.look; /* look: who they look at during this action (else opts.lookAt); '': straight ahead */
         return out;
       }).sort((a, b) => a.t - b.t);
+      if (o.type === 'animal') acts.splice(0, acts.length, ...acts.filter(a => a.pose === 'stand' || a.pose === 'sit').map(a => ({ t: a.t, pose: a.pose })));
       if (acts.length) o.acts = acts; else delete o.acts; /* deleted when empty */
     }
     const op = o.opts;
     if ('body' in op && !BODIES.includes(op.body)) delete op.body;
     if ('height' in op) { if (typeof op.height === 'number' && Number.isFinite(op.height) && op.height > 0) op.height = Math.min(HEIGHT_MAX, Math.max(HEIGHT_MIN, op.height)); else delete op.height; } /* text here hung the app */
-    if ('goals' in op) { const g = (Array.isArray(op.goals) ? op.goals : []).filter(x => isObj(x) && (has(ids, x.on) || ['left', 'right', 'camera', 'away', 'ahead', 'spot'].includes(x.dir)) && Array.isArray(x.p) && x.p.length === 2 && x.p.every(Number.isFinite)).map(x => ({ ...(has(ids, x.on) ? { on: String(x.on) } : { dir: x.dir }), p: x.p.slice() })); if (g.length) op.goals = g; else delete op.goals; } /* where a walk was sent (the Words list) */
+    if ('goals' in op) { const g = (Array.isArray(op.goals) ? op.goals : []).filter(x => isObj(x) && (has(ids, x.on) || ['left', 'right', 'camera', 'away', 'ahead', 'spot'].includes(x.dir)) && Array.isArray(x.p) && x.p.length === 2 && x.p.every(Number.isFinite)).map(x => ({ ...(has(ids, x.on) ? { on: String(x.on) } : { dir: x.dir }), ...(x.go === 'walk' || x.go === 'run' ? { go: x.go } : {}), p: x.p.slice() })); if (g.length) op.goals = g; else delete op.goals; } /* where a walk was sent (the Words list) */
     if ('seated' in op) op.seated = has(ids, op.seated) && String(op.seated) !== o.id ? String(op.seated) : null;
     if ('lookAt' in op) { if (op.lookAt === 'camera') { /* keep */ } else if (has(ids, op.lookAt) && String(op.lookAt) !== o.id) op.lookAt = String(op.lookAt); else delete op.lookAt; }
     if ('length' in op) { if (o.type === 'road' && typeof op.length === 'number' && Number.isFinite(op.length)) op.length = Math.min(ROAD_MAX, Math.max(ROAD_MIN, op.length)); else delete op.length; }
@@ -230,7 +252,7 @@ export function normalizeProject(raw, defaults = {}) {
   }
 
   /* camera */
-  st.camera = cleanCamera(src.camera, defaults, ids);
+  st.camera = cleanCamera(src.camera, defaults, ids, st.settings.fps);
 
   /* project name */
   if ('meta' in src) st.meta = isObj(src.meta) ? { ...src.meta, id: str(src.meta.id, uid()), name: typeof src.meta.name === 'string' ? src.meta.name : '' } : { id: uid(), name: '' };
@@ -240,12 +262,14 @@ export function normalizeProject(raw, defaults = {}) {
     const sid = new Set();
     st.shots = (Array.isArray(src.shots) ? src.shots : []).filter(x => isObj(x) && isObj(x.camera)).map(x => {
       let id = str(x.id, uid()); while (sid.has(id)) id = uid(); sid.add(id);
-      return { ...cleanOwn(x), id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5),
+      return { ...cleanOwn(x), id, name: str(x.name, 'Shot'), camera: cleanCamera(x.camera, defaults, ids, st.settings.fps), duration: num(x.duration, 0) > 0 ? Math.min(DURATION_MAX, Math.max(1, x.duration)) : num(st.settings.duration, 5),
         plate: cleanPlate('plate' in x ? x.plate : src.plate) }; /* its own location photo (a file from before shots had their own: the project's) */
     });
   }
   cleanOwn(st); /* the one shot's own prompt and findings marked fine, in a project without a shots list */
   if ('shotId' in src || st.shots) st.shotId = st.shots && st.shots.length ? (st.shots.some(x => x.id === src.shotId) ? src.shotId : st.shots[0].id) : null;
+
+  if ('stillCams' in src) { const l = cleanStillCams(src.stillCams, st, defaults, ids); if (l) st.stillCams = l; else delete st.stillCams; }
 
   /* takes: snap is a JSON string of the scene (null for the active take) */
   if ('takes' in src) {
@@ -371,6 +395,8 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   if (lockedNow.length) return many(lockedNow, lockedNow.every(o => o.locked) ? 'lock' : 'unlock');
   const grouped = B.filter(o => (o.grp || null) !== (inA.get(o.id).grp || null));
   if (grouped.length) return grouped.every(o => !o.grp) ? 'ungroup ' + (grouped.length === 1 ? (grouped[0].name || 'item') : grouped.length + ' items') : many(grouped, 'group');
+  /* the shot's length: what is in the shot may have been stretched along, and is not what was done (UX review 1.21, finding 40) */
+  if (a.settings && b.settings && a.settings.duration !== b.settings.duration && a.shotId === b.shotId && (a.shots || []).length === (b.shots || []).length && B.every(o => { const q = inA.get(o.id); return o.name === q.name && same(o.base, q.base) && same(o.opts, q.opts); })) return 'shot length';
   /* sitting down or standing up also moves them: name it as what it is */
   const seatOf = o => (o.opts && o.opts.seated) || null;
   const seatChanged = B.filter(o => seatOf(o) !== seatOf(inA.get(o.id)));
@@ -415,7 +441,14 @@ export function describeChange(beforeJSON, afterJSON, otherDoc = false) {
   if (!same(own(a, 'fine'), own(b, 'fine'))) return 'It\u2019s fine';
   if (!same(a.groups, b.groups)) return 'rename group';
   if (!same(a.meta, b.meta)) return 'rename project';
+  if (same(a.camera, b.camera) && !same(a.stillCams, b.stillCams)) {
+    const one = l => Object.fromEntries(Object.entries(l || {}).map(([k, { fd, focusOn, dof, ...x }]) => [k, x])); /* (without its focus and blur) */
+    return a.stillCams && b.stillCams && same(one(a.stillCams), one(b.stillCams)) ? 'blur or focus of the picture' : 'framing of the picture';
+  }
   if (!same(a.camera, b.camera)) {
+    /* only who is sharp, or when, or the fixed distance: the camera itself stays */
+    const bare = c => { if (!c) return c; const { focusOn, pulls, fds, dof, ...x } = c, cut = k => { if (!k) return k; const { fd, ...y } = k; return y; }; return { ...x, base: cut(x.base), keys: (x.keys || []).map(cut) }; };
+    if (same(bare(a.camera), bare(b.camera))) return 'blur or focus change';
     if (!same(a.camera && a.camera.dof, b.camera && b.camera.dof)) return 'blur or focus change';
     if (same(a.camera && a.camera.base, b.camera && b.camera.base) && !same(a.camera && a.camera.keys, b.camera && b.camera.keys)) return 'camera move';
     return 'camera change';

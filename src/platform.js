@@ -20,7 +20,7 @@
  *   setRecentMenu([{ id, name }])            File > Open recent: the page's recent projects; a click sends the menu command 'recent:<id>'
  *   pickFile(kind, filters)                  native Open dialog for imports ('import' has its own remembered folder) -> Promise<{ name, type, data: ArrayBuffer } | { tooBig, name, size } | null>
  *   setTitle(str)                            window title
- *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'save-template' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'close-request'
+ *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'save-template' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'demo' | 'close-request'
  *   whatsNew(), checkUpdates()               the main process shows What's new (the web page has its own window) / runs a manual update check
  *   updates: { onState(fn), act(name) } | null   the update status in About (electron/updater.cjs; the hosted web page: src/web-updates.js)
  *   ai.status() -> { hasKey, canStore }; ai.setKey(key) -> { ok, error? }; ai.clearKey(); ai.send(id, { system, messages, tools })

@@ -16,7 +16,10 @@ export const TOUR_COPY = {
     title: 'Make a reference clip for your AI video',
     line: 'Block the shot. Move the camera. Guide the AI.',
     pick: 'Pick a starting point:',
-    demo: 'Watch a 30-second demo first',
+    demo: 'Look around in an example (car chase)',
+    guide: 'Show me how, step by step',
+    walk: 'Show me how to make someone walk',
+    move: 'Show me how to move the camera',
     open: 'Open a project',
     // the row of the three steps under the heading (first run only), as on the step pills
     steps: ['Build', 'Frame', 'Export'],
@@ -27,10 +30,10 @@ export const TOUR_COPY = {
     skip: 'Skip',
     'g-add': 'Add people and props: click one on the left, then click the floor.',
     'g-move': 'Click 2 Frame, then pick a camera move.',
-    'g-export': 'Click 3 Export, then Export video.',
+    'g-export': 'Click 3 Export, then Export for AI to get the video, prompt and first and last frames in one zip.',
     // after a template: the shot is finished, so nothing here asks for a change
     'g-play': 'This shot is ready. Press Play to watch it.',
-    'g-box': 'Want to change something? Say what here. You see it play before you click Do it.',
+    'g-box': 'Pick an action or open All actions to see more. Preview the change before you click Do it.',
     // a message once the third step is done
     done: "That's your first reference clip. The full tour is in Help.",
   },
@@ -53,15 +56,15 @@ export const TOUR_COPY = {
       ['lens', 'Change the lens'],
       ['weather', 'Make it rain or snow'],
       ['picture', 'Take a picture of one moment'],
-      ['export', 'Export a video for the AI model'],
+      ['export', 'Export a video and prompt for AI'],
       ['save', 'Save and reopen my work'],
     ],
   },
 
-  // Gear menu heading and items (the desktop Help menu reuses quick and hands; demo is in the gear menu on every platform).
+  // The ? menu, and the Windows app's Help menu.
   menu: {
     demo: 'Car chase demo',
-    heading: 'Help',
+    how: 'How do I\u2026',
     quick: 'Take the quick tour',
     hands: 'Try it hands-on',
   },
@@ -93,34 +96,34 @@ export const TOUR_COPY = {
     },
     'b-view': {
       title: 'Three ways to look',
-      text: 'Editor is your free view, Top is the floor plan and Camera is the shot itself. Split view shows Editor and Camera together.',
+      text: 'Editor is your free view, Top is the floor plan and Camera is the shot itself. Split view shows both. View above the editor has zoom, reset and snapping.',
     },
     'b-panel': {
       title: 'The right-hand panel',
-      text: 'It shows the settings for whatever you have selected. Click a person, the camera or nothing, and it changes to match.',
+      text: 'Choose the tab with the person or item’s name to change it. Scene always has lighting and weather. Words describes the shot.',
     },
     'b-timeline': {
       title: 'The timeline',
-      text: 'Play the shot here and drag the playhead to any moment. Keyframes show as diamonds along it, and your shots are in the row above.',
+      text: 'Each diamond is a moment you set. Drag one to change when it happens.',
     },
     'b-file': {
       title: 'The File menu',
       text: 'New, open, save and export all live here. Save here to keep a project file you can reopen.',
     },
     'b-gear': {
-      title: 'Advanced, Settings and help',
-      titleDesk: 'Advanced and Settings',
-      text: 'Switch on Advanced when you want finer control. The gear opens Settings, Help and these tours.',
-      textSolo: 'Switch on Advanced when you want finer control. The gear opens Settings, Help and this tour.',
-      textDesk: 'Switch on Advanced when you want finer control. The gear opens Settings. The File and Help menus are in the bar at the top of the window.',
+      title: 'Advanced, Preferences and Help',
+      titleDesk: 'Advanced and Preferences',
+      text: 'Switch on Advanced when you want finer control. The gear opens Preferences. The question mark opens Help and the tours.',
+      textSolo: 'Switch on Advanced when you want finer control. The gear opens Preferences. The question mark opens Help and this tour.',
+      textDesk: 'Switch on Advanced when you want finer control. The gear opens Preferences. The File and Help menus are in the bar at the top of the window.',
     },
     'b-bye': {
       title: 'That is the lot',
       text: 'The hands-on tour has you try each part for real. Both tours are in the Help menu whenever you want them.',
       textSolo: 'You know where everything is now. The tour is in the Help menu whenever you want it again.',
-      // the web and claude.ai pages have no Help menu
-      textWeb: 'The hands-on tour has you try each part for real. Both tours are under the gear button, top right, whenever you want them.',
-      textSoloWeb: 'You know where everything is now. The tour is under the gear button, top right, whenever you want it again.',
+      // the web and claude.ai pages have a Help button
+      textWeb: 'The hands-on tour has you try each part for real. Both tours are in Help, top right, whenever you want them.',
+      textSoloWeb: 'You know where everything is now. The tour is in Help, top right, whenever you want it again.',
     },
   },
 
@@ -170,8 +173,8 @@ export const TOUR_COPY = {
       text: 'Set start and Set end save the first and last framing, and the camera moves between them. Record lets you operate the camera live, and Location photo puts a real place behind the scene.',
     },
     'h-focus': {
-      title: 'Pull focus',
-      text: 'The tour framed the person for you. Click them with the middle mouse button (the wheel) to pull focus onto them. On a trackpad, right-click them and choose Pull focus here.',
+      title: 'Keep someone sharp',
+      text: 'The tour framed the person for you. Click them with the middle mouse button (the wheel): they stay sharp, also when they or the camera move. On a trackpad, right-click them and choose Pull focus here.',
       done: 'Focused',
     },
     'h-play': {
@@ -185,11 +188,11 @@ export const TOUR_COPY = {
     },
     'h-shots': {
       title: 'Shots',
-      text: 'Your shots appear in this row, and + New shot adds another camera setup.',
+      text: 'Choose + New, then New shot for another angle on the same action.',
     },
     'h-take': {
       title: 'Takes',
-      text: 'Take saves an alternative version of the whole scene. Switch between takes to compare ideas.',
+      text: 'Choose + New, then New take for another try at the whole scene. The Take menu appears above when you have two.',
     },
     'h-gear': {
       title: 'Advanced mode',
@@ -197,7 +200,7 @@ export const TOUR_COPY = {
     },
     'h-export': {
       title: 'Export',
-      text: 'Click Export to find the video, still frame and frame pack. You know your way round, and Help has the rest.',
+      text: 'Click Export. Export for AI makes one zip with the video, prompt and first and last frames. You can also save just one part.',
       done: 'Opened',
     },
   },

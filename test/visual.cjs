@@ -103,7 +103,7 @@ const SCREENS = [
   } },
   { name: '10-pose-preview', note: 'person selected, hovering Wave (pose preview)', run: async p => {
     await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person') || S.addObject('person'); S.select(o.id, 'single'); }); await p.waitForTimeout(400);
-    await p.hover('#props .posegrid button:has-text("Wave")');
+    await p.click('#props .doing .nowWord >> nth=0'); await p.hover('#props .posegrid button:has-text("Wave")');
     await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.src === 'pose' && k.frames > 20; }, null, { timeout: 10000 });
   } },
   { name: '11-shot-preview', note: 'camera Shot tab, hovering Close-up (shot size preview, held)', run: async p => {
@@ -152,7 +152,7 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Lens$/ }).first().click();
   } },
-  { name: '22-first-run', note: 'first launch: only the start screen, "Make a reference clip for your AI video", with the demo and Open links', firstRun: true, run: async p => {
+  { name: '22-first-run', note: 'first launch: only the start screen, "Make a reference clip for your AI video", with the step by step, example and Open links', firstRun: true, run: async p => {
     await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
     await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 6, null, { timeout: 15000 }).catch(() => {});
   } },
@@ -160,10 +160,15 @@ const SCREENS = [
     await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
     await p.click('#startGrid .card[data-kind=empty]'); await p.waitForTimeout(800);
   } },
-  { name: '42-templates', note: 'File > New: the list on the left, two of the person\'s own first, the strip about the picked one', run: async p => {
+  { name: '42-templates', note: 'File > New: the tabs on the left, the built-in cards', run: async p => {
+    await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="new"]'); await p.waitForSelector('#mStart:not(.hidden)');
+    /* 15 pictures: the 16 built-in cards without Empty stage (UX review 48: the person's own are no longer among them, see the next one) */
+    await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 15, null, { timeout: 15000 });
+  } },
+  { name: '42-templates-mine', note: 'File > New, My templates: two of the person\'s own, the strip about the picked one', run: async p => {
     await p.evaluate(async () => { const S = window.__shotref; await S.tpls.save('Kitchen two-shot', null, 'Two people talk across a table'); await S.tpls.save('A long name for the walk from the station to the harbour'); });
     await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="new"]'); await p.waitForSelector('#mStart:not(.hidden)');
-    await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 17, null, { timeout: 15000 }).catch(() => {});
+    await p.click('#tplSide [data-tv=mine]'); await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length === 2, null, { timeout: 15000 });
   } },
   { name: '43-save-template', note: 'File > Save as template…: the picture, a name, what happens in it', run: async p => {
     await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="savetpl"]'); await p.waitForSelector('#mTpl:not(.hidden)'); await p.fill('#tsName', 'Kitchen two-shot');
@@ -199,9 +204,9 @@ const SCREENS = [
     const r = await p.evaluate(() => { const b = document.querySelector('#pipFrame').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; });
     await p.mouse.click(r[0], r[1], { button: 'right' }); await p.waitForTimeout(300);
   } },
-  { name: '23-gear-menu', note: 'gear menu open: Car chase demo under Settings', run: async p => { await p.click('#bMenu'); } },
+  { name: '23-gear-menu', note: 'gear opens Preferences directly', run: async p => { await p.click('#bMenu'); } },
   { name: '24-demo', note: 'the car chase demo opened from the gear menu, stopped at 14.9 s (inside the police car)', run: async p => {
-    await p.click('#bMenu'); await p.locator('#ctxMenu button', { hasText: 'Car chase demo' }).click();
+    await p.click('#bHelp'); await p.locator('#ctxMenu button', { hasText: 'Car chase demo' }).click();
     await p.waitForTimeout(500);
     if (await p.evaluate(() => { const m = document.querySelector('#mConfirm'); return !!m && !m.classList.contains('hidden'); })) await p.click('#cfOk');
     await p.waitForFunction(() => window.__shotref.demoWatching(), null, { timeout: 20000 });
@@ -245,13 +250,13 @@ const SCREENS = [
   } },
   { name: '39-ask-box', words: true, note: 'the box and the Words tab as they first show: a street with a man selected', run: async p => { await askScene(p); } },
   { name: '40-ask-preview', words: true, note: 'a finished sentence acted out before Do it: the orange figure, the time strip, Cancel and Do it', run: async p => {
-    await askScene(p); await p.locator('#askOpts .opt').filter({ hasText: /^Walk/ }).first().click(); await p.waitForTimeout(400); await p.locator('#askOpts .opt').filter({ hasText: /^Woman 1/ }).first().click(); await p.waitForTimeout(1200);
+    await askScene(p); await p.click('#askAll'); await p.locator('#askOpts .opt').filter({ hasText: /^Walk/ }).first().click(); await p.waitForTimeout(400); await p.locator('#askOpts .opt').filter({ hasText: /^Woman 1/ }).first().click(); await p.waitForTimeout(1200);
   } },
   { name: '44-ask-click-in-scene', words: true, note: 'the box asks who to look at, the pointer rests on the car in the scene: its name is bright, its tile is lit', run: async p => {
-    await askScene(p); await p.locator('#askOpts .opt').filter({ hasText: /^Look at/ }).first().click(); await p.waitForTimeout(400);
+    await askScene(p); await p.click('#askAll'); await p.locator('#askOpts .opt').filter({ hasText: /^Look at/ }).first().click(); await p.waitForTimeout(400);
     const at = await p.evaluate(() => { const S = window.__shotref, c = S.state.objects.find(o => o.type === 'car'), q = S.project(...S.midOf(c.id)); return Array.isArray(q) ? q : [q.x, q.y]; }); await p.mouse.move(at[0] + 4, at[1]); await p.waitForTimeout(80); await p.mouse.move(at[0], at[1]); await p.waitForTimeout(400);
   } },
-  { name: '41-settings-box-switch', note: 'the Settings window, the View group: a side list, the ticks two to a line, the box switch on a line of its own', run: async p => { await p.click('#bMenu'); await p.click('#ctxMenu [data-cmd="settings"]'); await p.waitForSelector('#mSettings:not(.hidden)'); await p.click('#setTab-view'); } },
+  { name: '41-settings-box-switch', note: 'the Settings window, the View group: a side list, the ticks two to a line, the box switch on a line of its own', run: async p => { await p.click('#bMenu'); await p.waitForSelector('#mSettings:not(.hidden)'); await p.click('#setTab-view'); } },
   { name: '51-weather-dry', note: 'Scene panel: the Weather strip at Dry, the Wind row under it', run: S(() => { window.__shotref.select(null); }) },
   { name: '52-weather-rain', note: 'steady rain in a street, Breeze: thin drops in the camera preview, the day sky still there, both pavements wet with it', run: async p => { await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.setView('editor'); S.select(null); S.weather.wind(0.35); S.weather.set({ fall: 'rain', amount: 0.55 }); }); await p.waitForTimeout(1900); } },
   { name: '53-weather-snow', note: 'heavy snow in the camera view: small flakes on both sides, haze far away', run: async p => { await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.weather.wind(0.35); S.weather.set({ fall: 'snow', amount: 0.8 }); S.setView('camera'); }); await p.waitForTimeout(500); } },
@@ -263,7 +268,7 @@ const SCREENS = [
   { name: '59-fog-sunset', note: 'fog at sunset, trees and houses near and far: the far ones melt into the sky right behind them, none is a pale cut-out', run: async p => { await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.syncScene(); S.changed(true, true); S.pickEnv('sunset'); Object.assign(S.state.settings, { fog: true, fogDensity: 0.03 }); S.setClouds({ cover: 0.4 }); for (const [type, x, z] of [['tree', -5, -6], ['tree', 6, -18], ['tree', -9, -34], ['house', 14, -45], ['tree', 3, -60], ['tree', -22, -75], ['person', 0, 2]]) { const o = S.addObject(type, null, false, [x, 0, z]); o.base.p = [x, 0, z]; } S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [0, 1.7, 10], tg: [0, 2.4, 0], f: 28 }; S.select(null); S.syncScene(); S.changed(true, true); S.setView('camera'); document.querySelector('#toast').classList.remove('show'); }); await p.waitForTimeout(700); } },
   { name: '54-ground-soaked', note: 'a soaked street at night, the Ground slider with its Auto button: dark, shiny, puddles, no pale patches', run: async p => { await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.pickEnv('night'); S.setView('editor'); S.select(null); S.weather.set({ fall: 'rain', amount: 0.4 }); S.weather.ground(1); }); await p.waitForTimeout(500); } },
   { name: '66-ask-seat', words: true, note: 'getting into a car: which seat, beside the times; the driver\'s seat is picked, the sentence says at the wheel', run: async p => {
-    await askScene(p); await p.locator('#askOpts .opt').filter({ hasText: /^Get in/ }).first().click(); await p.waitForTimeout(400); await p.locator('#askOpts .opt').filter({ hasText: /^Car 1/ }).first().click(); await p.waitForTimeout(1200);
+    await askScene(p); await p.click('#askAll'); await p.locator('#askOpts .opt').filter({ hasText: /^Get in/ }).first().click(); await p.waitForTimeout(400); await p.locator('#askOpts .opt').filter({ hasText: /^Car 1/ }).first().click(); await p.waitForTimeout(1200);
   } },
   { name: '67-wheel-side', note: 'two convertibles seen from behind, wheel on the left and on the right, each driver at the wheel; Steering under Kind says Wheel on the right', run: async p => {
     await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); for (const [x, side] of [[1.6, 'left'], [-1.6, 'right']]) { const c = S.addObject('car', null, false, [x, 0, 0]); c.opts.convertible = true; S.setWheelSide(c, side); S.syncScene(); const m = S.addPerson('man', false, [x, 0, 4]); S.sitPerson(m, S.freeSeat(c, m, 'driver')); } S.changed(true, true); S.state.camera.keys = []; S.state.camera.base = { p: [0, 3.4, -5.4], tg: [0, 0.8, 0.4], f: 30, roll: 0, fd: 6 }; S.changed(true, true); S.setView('camera'); S.setPref('rightTab', 'settings'); S.select(S.state.objects.filter(o => o.type === 'car')[1].id, 'single'); });

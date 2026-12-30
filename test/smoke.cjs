@@ -106,7 +106,7 @@ async function main() {
       await ctx.addInitScript(NO_PICKERS);
       if (!firstLaunch) await ctx.addInitScript(SEEN);
       /* the rare panel sections start folded; most checks work inside them, so they start open here unless a check asks for the real default */
-      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('rightTab' in p)) p.rightTab = 'settings'; /* the settings panel in front: the Words tab is there on a first start */ if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
+      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; /* Also open the new folded detail cards for existing control checks. */ for (const k of ['Animation', 'Attach', 'Save as set', 'Mount', 'Man', 'Woman', 'Child', 'Real look']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('rightTab' in p)) p.rightTab = 'settings'; /* the settings panel in front: the Words tab is there on a first start */ if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
       contexts.push(ctx);
       return ctx;
     };
@@ -183,11 +183,13 @@ const noErrors = (page, what) => ok(page.__errors.length === 0, (what || 'page')
 /* uncaught exceptions only (a deliberate console.error is allowed) */
 const noPageErrors = (page, what) => { const e = page.__errors.filter(x => x.startsWith('pageerror:')); ok(e.length === 0, (what || 'page') + ' threw ' + e.length + ' uncaught error(s): ' + (e[0] || '').slice(0, 100)); };
 const stateOf = page => page.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state)));
-/* menu helpers: open a dropdown button, then pick an item by its data-cmd (File menu #bFile, gear menu #bMenu) */
+/* UX2: the gear opens Preferences directly, the web Help button owns the guide and tours. */
+/* menu helpers: open a dropdown button, then pick an item by its data-cmd (File menu #bFile, Help menu #bHelp) */
 const menuCmd = async (p, opener, cmd) => { await p.click(opener); await p.click('#ctxMenu [data-cmd="' + cmd + '"]'); };
 /* on the desktop (fake bridge) the page has no File button: send the menu command the Windows menu would */
 const fileCmd = async (p, cmd) => { if (await p.evaluate(() => !!window.__dsk)) return p.evaluate(c => window.__dsk.menu({ saveas: 'save-as', savetpl: 'save-template' }[c] || c), cmd); return menuCmd(p, '#bFile', cmd); };
-const gearCmd = (p, cmd) => menuCmd(p, '#bMenu', cmd);
+/* The gear now opens Preferences. Help (including the demo) has its own menu. */
+const gearCmd = (p, cmd) => cmd === 'settings' ? p.click('#bMenu') : menuCmd(p, '#bHelp', cmd);
 /* the project's frame rate: the Export panel, Change (both modes) */
 const FPS_SEL = '#xoFormat .row:has(label:text-is("Frame rate")) select';
 const setFps = async (p, n) => { await p.evaluate(() => window.__shotref.select('export')); await p.waitForSelector('#xoChange'); if (await p.getAttribute('#xoChange', 'aria-expanded') !== 'true') await p.click('#xoChange'); await p.selectOption(FPS_SEL, String(n)); await p.waitForTimeout(250); };
@@ -344,9 +346,8 @@ check('starter set can be undone', async ({ open }) => {
   const p = await open();
   const ids = await p.evaluate(() => window.__shotref.state.objects.map(o => o.id).join());
   await fileCmd(p, 'new');
-  await p.dblclick('#startGrid .card:has-text("Street")');
-  await p.waitForSelector('#mConfirm:not(.hidden)');
-  await p.click('#cfOk');
+  await p.click('#startGrid .card:has-text("Street")');
+  ok(!await isOpen(p, 'mConfirm'), 'clean project asked');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3);
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
   await p.keyboard.press('Control+z');
@@ -706,7 +707,8 @@ const trackInfo = (p, which) => p.evaluate(w => {
   const keys = w === 'camera' ? S.state.camera.keys : S.state.objects.find(o => o.name === 'Keyed').keys;
   return { n: keys.length, frames: new Set(keys.map(k => Math.round(k.t * fps))).size, last: Math.max(...keys.map(k => Math.round(k.t * fps))), end: Math.round(S.state.settings.duration * fps) - 1 };
 }, which);
-const setDur = async (p, v) => { await p.fill('#inDur', String(v)); await p.press('#inDur', 'Enter'); await p.waitForTimeout(200); };
+/* the shot's length; way: the answer to "what happens to what is in it" where something moves ('fit' stretches it along, 'keep' leaves its times) */
+const setDur = async (p, v, way = 'fit') => { await p.fill('#inDur', String(v)); await p.press('#inDur', 'Enter'); if (await p.isVisible('#way')) { await p.check('#way input[value=' + way + ']'); await p.click('#way [data-way=ok]'); } await p.waitForTimeout(200); };
 
 check('shrinking the shot keeps keys apart', async ({ open }) => {
   const p = await open();
@@ -925,7 +927,7 @@ check('path cancel is clickable at 1366', async ({ freshContext }) => {
     const fc = await freshContext({ viewport: vp });
     const p = await fc.open();
     await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'person').id); });
-    await p.locator('#props').getByRole('button', { name: /Draw .*path/ }).click();
+    await p.locator('#selBar').getByRole('button', { name: /Draw .*path/ }).click(); /* (in a person's panel it is under Move & face, folded at first) */
     await p.waitForFunction(() => getComputedStyle(document.querySelector('#modeBar')).display !== 'none');
     const hit = await p.evaluate(() => {
       const b = [...document.querySelectorAll('#modeBar button')].find(x => x.textContent.trim() === 'Cancel');
@@ -997,9 +999,9 @@ check('dialogs trap focus', async ({ open }) => {
 });
 
 check('confirm accepts Enter', async ({ open }) => {
-  const p = await open();
+  const p = await open(); await dirtyEdit(p); /* New asks only for unsaved edits */
   await fileCmd(p, 'new');
-  await p.dblclick('#startGrid .card:has-text("Street")');
+  await p.click('#startGrid .card:has-text("Street")');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   await p.keyboard.press('Enter');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3, null, { timeout: 3000 }).catch(() => { throw new Error('Enter did not accept the confirm box'); });
@@ -1044,16 +1046,18 @@ check('first launch shows starter sets', async ({ freshContext }) => {
   const p = await fc.open();
   await skipTour(p);
   await p.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 }).catch(() => { throw new Error('starter sets did not open on first launch'); });
-  await p.dblclick('#startGrid .card:has-text("Street")');
+  await p.click('#startGrid .card:has-text("Street")');
   await p.waitForTimeout(200);
   ok(!(await isOpen(p, 'mConfirm')), 'asked to replace the scene on first launch');
   await p.waitForFunction(() => window.__shotref.state.objects.length > 3, null, { timeout: 3000 }).catch(() => { throw new Error('starter set did not load'); });
   ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.tour.current().stop.id === 'g-add'), 'the guide did not start after the starter set');
   await p.click('#tourEnd');
   await fileCmd(p, 'new');
-  await p.locator('#mStart button', { hasText: 'Quick start' }).click();
-  ok(await isOpen(p, 'mHelp'), 'Quick start guide button did not open the guide');
-  ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelector('#htTour').classList.contains('on')), 'Quick start did not open Help on its Tour tab');
+  /* UX2 48 links directly to the three-step guide from New scene. */
+  await p.locator('#mStart').getByRole('button', { name: 'Show me how', exact: true }).click();
+  await p.waitForSelector('#tourEnd');
+  const guide = await tourBits(p);
+  ok(guide.id === 'g-add' && guide.count === '1 of 3' && guide.endText === 'Skip', 'Show me how did not start the guide');
   ok(!(await isOpen(p, 'mStart')), 'starter sets still open behind the guide');
   await p.reload();
   await p.waitForFunction(() => window.__shotref && window.__shotref.state);
@@ -1094,7 +1098,9 @@ check('timeline fits its tracks (with 12 px under the last row)', async ({ open 
   await p.click('#bTracks'); /* tracks start closed while nothing is keyed (batch B) */
   await p.waitForTimeout(200);
   const h1 = await p.evaluate(() => document.querySelector('#tl').getBoundingClientRect().height);
-  ok(h1 >= 90 && h1 < 162, 'timeline is ' + h1 + ' px tall with 1 track');
+  const guide = await p.$eval('#tlGuide', g => g.getBoundingClientRect().height + parseFloat(getComputedStyle(g).marginTop));
+  ok(guide > 5 && guide <= 28 && h1 - guide >= 90 && h1 - guide < 162, 'timeline is ' + h1 + ' px tall with 1 track and a ' + guide + ' px guide');
+  ok(await p.$eval('#tlGuide', g => Math.abs(g.parentElement.getBoundingClientRect().bottom - g.getBoundingClientRect().bottom - 12) < 1), 'space below the guide');
   await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 8; i++) { const o = S.addObject('box'); S.setKey(o.keys, 0, { p: [i, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); } S.changed(true, true); });
   await p.waitForTimeout(300);
   const h2 = await p.evaluate(() => document.querySelector('#tl').getBoundingClientRect().height);
@@ -1151,7 +1157,7 @@ check('shortcut letters do not change a focused dropdown', async ({ open }) => {
 const stats = p => p.evaluate(() => window.__shotref.renderStats());
 const loadEmptyStarter = async p => {
   await fileCmd(p, 'new');
-  await p.dblclick('#startGrid .card:has-text("Empty stage")');
+  await p.click('#startGrid .card:has-text("Empty stage")');
   const asked = await p.waitForSelector('#mConfirm:not(.hidden)', { timeout: 1500 }).then(() => true, () => false);
   if (asked) await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 0);
@@ -1376,7 +1382,7 @@ check('clicking outside a dialog returns focus', async ({ open }) => {
   await p.mouse.click(4, 450);
   ok(!(await isOpen(p, 'mHelp')), 'clicking the dark backdrop did not close Help');
   const a = await p.evaluate(() => document.activeElement && document.activeElement.id);
-  ok(a === 'bMenu', 'focus went to "' + a + '", not back to the gear button the guide was opened from');
+  ok(a === 'bHelp', 'focus went to "' + a + '", not back to the Help button the guide was opened from');
 });
 
 check('selecting an object does not resize the view', async ({ open }) => {
@@ -2123,7 +2129,7 @@ check('top bar: brand mark and wordmark stay, the artifact dot does not come bac
 
 check('File menu has New, Open, Save, Save as and Export, and the old top bar buttons are gone', async ({ open }) => {
   const p = await open();
-  for (const id of ['bNew', 'bOpen', 'bSave', 'bHelp', 'bCopy', 'bSnap', 'vpTools']) ok(await p.$('#' + id) === null, '#' + id + ' is still in the page');
+  for (const id of ['bNew', 'bOpen', 'bSave', 'bCopy', /* (bHelp is the ? button since UX review B) */ 'bSnap', 'vpTools']) ok(await p.$('#' + id) === null, '#' + id + ' is still in the page');
   await p.click('#bFile');
   const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent));
   for (const w of ['new=New', 'open=Open', 'save=Save', 'saveas=Save as', 'export=Export']) ok(items.some(i => i.startsWith(w)), 'File menu lacks ' + w + ' (has ' + items.join(', ') + ')');
@@ -2223,11 +2229,12 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   const p = await open();
   ok(await p.$('#vpTools') === null, 'the old tool group is still there');
   const info = await p.evaluate(() => [...document.querySelectorAll('#vpRight .ib')].map(b => ({ id: b.id || b.dataset.g, tip: b.dataset.tip, shown: b.getClientRects().length > 0 })));
-  ok(info.length === 10 && info.every(i => i.tip), 'expected 10 icon buttons with tooltips: ' + JSON.stringify(info));
-  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bSnapGrid,bFocus,bHome,bGrid,bPip,bCamHere,bViewCam', 'Simple should show Snap, Zoom to, Reset view, Grid, Preview, Camera here, Look from the camera: ' + info.filter(i => i.shown).map(i => i.id));
-  await p.hover('#bFocus');
-  const tip = await p.evaluate(() => { const t = document.querySelector('#tip'); return t.classList.contains('show') ? t.textContent : 'none'; });
-  ok(/Zoom to the selection/.test(tip), 'no tooltip on hover: ' + tip);
+  /* The five commands with names now live together in View. Precise tools still appear on demand. */
+  ok(info.length === 5 && info.every(i => i.tip), 'icon tooltips: ' + JSON.stringify(info));
+  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bGrid,bPip', 'grid and preview');
+  await p.click('#bViewMenu');
+  ok((await p.locator('#ctxMenu button').allTextContents()).join('|') === 'Zoom to the selectionF|Reset viewHome|Look from the shot camera|Put the shot camera here|Snap to the grid', 'all five with shortcuts');
+  await p.keyboard.press('Escape');
   await goAdvanced(p);
   ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g]')].every(b => b.getClientRects().length === 0)), 'Advanced hides Move, Rotate, Scale until Precise move is on');
   await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(S.state.objects.find(o => o.type !== 'mark').id); }); await settle(p, 300);
@@ -2236,7 +2243,7 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   await p.click('#vpRight [data-g=rotate]');
   ok(await p.evaluate(() => document.querySelector('#vpRight [data-g=rotate]').classList.contains('on')), 'Rotate button did not light up');
   await p.keyboard.press('c');
-  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g], #bSnapGrid, #bFocus, #bPip, #bCamHere')].every(b => b.getClientRects().length === 0)), 'Camera view should hide the editor tools');
+  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g], #bViewMenu, #bPip, #bGrid')].every(b => b.getClientRects().length === 0)), 'Camera view should hide the editor tools');
   const cam = await p.evaluate(() => ({ ed: !!document.querySelector('#vpRight').getClientRects().length, tools: [...document.querySelectorAll('#camTools .ib')].filter(b => b.getClientRects().length && b.dataset.tip).map(b => b.id).join() }));
   ok(!cam.ed && cam.tools === 'bAspect,bGuides', 'the camera view shows only the framing tools (aspect chip, guides) with tooltips: ' + JSON.stringify(cam));
 });
@@ -2623,12 +2630,12 @@ check('people: Add tab has Man, Woman and Child tiles that add that body with it
     ok(o.type === 'person' && o.opts.body === k && want[k].name.test(o.name) && Math.abs(o.opts.height - want[k].h) < 1e-6 && (k !== 'woman' || o.color === want[k].color), k + ' came out as ' + JSON.stringify({ n: o.name, b: o.opts.body, h: o.opts.height, c: o.color }));
   }
   /* the panel names the body and has the Man / Woman / Child buttons; switching rebuilds the mannequin */
-  const title = await p.evaluate(() => document.querySelectorAll('#props .sec h3')[1].textContent); /* the first is Placement */
-  ok(title === 'Man', 'the panel title is the body: ' + title);
+  const title = await p.evaluate(() => document.querySelector('#rightTabs [data-rt=settings]').textContent); /* (UX review B: the item's name is on its tab, the body is the button that is on; the section with the name is Name) */
+  ok(/^Man/.test(title) && await p.getAttribute('#props .seg [data-body="man"]', 'class') === 'on', 'the panel names the man: ' + title);
   await p.click('#props .seg [data-body="woman"]'); await p.waitForTimeout(200);
   const o2 = await p.evaluate(() => { const S = window.__shotref; return S.state.objects[S.state.objects.length - 1]; });
   ok(o2.opts.body === 'woman' && Math.abs(o2.opts.height - 1.66) < 1e-6, 'the body button changes body and height');
-  ok(await p.evaluate(() => document.querySelectorAll('#props .sec h3')[1].textContent) === 'Woman', 'the title follows');
+  ok(await p.getAttribute('#props .seg [data-body="woman"]', 'class') === 'on', 'the button follows');
   noErrors(p);
 });
 
@@ -2705,9 +2712,11 @@ check('people: Eyeline panel, selection toolbar and right-click menu set where t
   const p = await open(); await p.waitForTimeout(400);
   const id = await idOfType(p, 'person'), xy = await starterXY(p);
   await p.mouse.click(...xy.person); await p.waitForTimeout(250);
-  const opts = await p.evaluate(() => { const s = [...document.querySelectorAll('#props .sec')].find(x => x.querySelector('h3').textContent.replace(/\?$/, '') === 'Eyeline'); return s ? [...s.querySelectorAll('option')].map(o => o.textContent) : null; });
-  ok(opts && opts[0].startsWith('Ahead') && opts[1] === 'Camera' && opts.length >= 3, 'Eyeline options: ' + JSON.stringify(opts));
-  await p.selectOption('#props .sec:has(h3:text-matches("^Eyeline[?]?$")) select', 'camera');
+  /* Eyeline now opens on the dotted direction in Doing now. */
+  await p.click('#props .doing:last-of-type .nowWord, #props .doing:has([data-change=look]) .nowWord');
+  const opts = await p.locator('#props .sec:has(.doing) select option').allTextContents();
+  ok(opts[0].startsWith('Ahead') && opts[1] === 'Camera' && opts.length >= 3, 'Eyeline options: ' + JSON.stringify(opts));
+  await p.selectOption('#props .sec:has(.doing) select', 'camera');
   ok((await objOf(p, id)).opts.lookAt === 'camera', 'the panel sets look-at the camera');
   await p.waitForTimeout(200);
   ok(/eyeline/.test(await undoTitle(p)), 'undo names it: ' + await undoTitle(p));
@@ -2801,7 +2810,7 @@ check('people: picking a pose at the playhead adds a blue action tag; drag retim
   ok(await p.evaluate(() => /Pose for the whole shot/.test(document.querySelector('#props').textContent)), 'at 0 s the panel says Pose for the whole shot');
   await p.evaluate(() => window.__shotref.setT(2)); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await p.waitForTimeout(250);
   ok(/Pose for the whole shot/.test(await p.textContent('#props')), 'at 2 s with no change of action the panel still says Pose for the whole shot (UX 1.13): ' + (await p.textContent('#props')).slice(0, 200));
-  await p.click('#props .posegrid button:has-text("Wave")'); await p.waitForTimeout(300);
+  await exactPoses(p); await p.click('#props .posegrid button:has-text("Wave")'); await p.waitForTimeout(300);
   ok(/Pose from 0:02\.00/.test(await p.textContent('#props')), 'after Wave at 2 s the panel says Pose from 0:02.00: ' + (await p.textContent('#props')).slice(0, 200));
   let o = await objOf(p, id);
   ok(o.acts && o.acts.length === 1 && o.acts[0].pose === 'wave' && Math.abs(o.acts[0].t - 2) < 0.05 && o.opts.pose === 'stand', 'an action, not a new start pose: ' + JSON.stringify([o.acts, o.opts.pose]));
@@ -2836,7 +2845,7 @@ check('people: sitting as an action goes to the nearest seat; list edits, One po
   const id = await placeAt(p, 0.4, 0.2); await addChair(p, 1, 0.2);
   await p.evaluate(i => window.__shotref.select(i), id); await p.waitForTimeout(250);
   await p.evaluate(() => { window.__shotref.setT(2); }); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await p.waitForTimeout(200);
-  await p.click('#props .posegrid button:has-text("Sit")'); await p.waitForTimeout(250);
+  await exactPoses(p); await p.click('#props .posegrid button:has-text("Sit")'); await p.waitForTimeout(250);
   let o = await objOf(p, id);
   ok(o.acts && o.acts[0].pose === 'sit' && o.acts[0].at && Math.abs(o.acts[0].at.p[0] - 1) < 0.01, 'sit action has the seat: ' + JSON.stringify(o.acts));
   const r1 = await rigAt(p, id, 1), r4 = await rigAt(p, id, 4);
@@ -3813,7 +3822,7 @@ check('light: an artifact-made file with time of day and shadow settings opens a
   const s = await sunInfo(p);
   ok(s.castShadow === false && Math.abs(s.radius - 6.4) < 0.01 && Math.abs(s.intensity - 1.6) < 0.01, 'the sun in the scene uses the file: ' + JSON.stringify(s));
   await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300);
-  ok(/08:00/.test(await rowText(p, 'Time of day')), 'the panel shows 08:00: ' + await rowText(p, 'Time of day'));
+  ok(/Custom/.test(await rowText(p, 'Time of day')), 'the panel says Custom, for this light is not the one of 08:00 (UX review 30): ' + await rowText(p, 'Time of day'));
   const st = await stateOf(p);
   ok(st.settings.tod === 8 && st.settings.shadows === false && st.settings.shadowSoft === 0.9, 'the fields are kept');
   const bad = JSON.parse(JSON.stringify(file)); bad.state.settings.tod = 99; bad.state.settings.shadows = 'maybe'; bad.state.settings.shadowSoft = -3;
@@ -3906,6 +3915,8 @@ check('sun gizmo: an object in front of the sun is picked first; the sun still p
 /* ======================= batch 9: shots, Export panel, prompt, frame pack, contact sheet ======================= */
 /* the Export panel with its settings open (UX 1.13: Change holds every setting; there is no Video options… window) */
 const exportDialog = async p => { await p.click('#bExport'); await p.waitForSelector('#xoChange'); if (await p.getAttribute('#xoChange', 'aria-expanded') !== 'true') await p.click('#xoChange'); };
+/* UX2 25: the shot and take choices share + New. */
+const addShotUI = p => menuCmd(p, '#shotBar .add', 'newshot');
 const chipNames = p => p.evaluate(() => [...document.querySelectorAll('#shotBar .shotchip:not(.add)')].map(c => c.firstChild.textContent + '|' + c.querySelector('small').textContent));
 /* the store-only zip: parse the central directory and check every CRC. Returns [{name, data, crc}] */
 const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -3950,10 +3961,10 @@ check('shots: a plain project shows one Shot 1 chip, and saving it adds no shots
   noErrors(p);
 });
 
-check('shots: + New shot starts from the framing with no keys; each shot keeps its own camera and length', async ({ open }) => {
+check('shots: + New > New shot starts from the framing with no keys; each shot keeps its own camera and length', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add');
+  await addShotUI(p);
   await settle(p, 200);
   let s = await stateOf(p);
   ok(s.shots.length === 2 && s.shotId === s.shots[1].id && s.shots[1].name === 'Shot 2', 'shots: ' + JSON.stringify(s.shots.map(x => x.name)));
@@ -4000,7 +4011,7 @@ check('shots: undo and redo step through a new shot and a switch, and say what t
   const p = await open(); await settle(p, 300);
   await p.evaluate(TOAST_LOG);
   const cam0 = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera));
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); S.changed(true, true); });
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 150);
   ok(await p.evaluate(() => window.__shotref.state.shotId === window.__shotref.state.shots[0].id), 'did not switch');
@@ -4046,7 +4057,7 @@ check('shots: an artifact-made file with three shots opens with all of them, eac
 
 check('shots: a shot stays after the page reloads (autosave)', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 300);
+  await addShotUI(p); await settle(p, 300);
   await p.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500);
   ok(await p.evaluate(() => (window.__shotref.state.shots || []).length) === 2, 'shots after reload: ' + await p.evaluate(() => JSON.stringify((window.__shotref.state.shots || []).map(s => s.name))));
@@ -4060,9 +4071,10 @@ check('Export step opens the Export panel (not a window) with output, this shot,
   ok(await p.evaluate(() => window.__shotref.view) === 'camera', 'the Export step shows the camera view');
   ok(await p.evaluate(() => document.querySelector('#stepSeg .on').dataset.step) === 'export', 'step pill');
   const heads = await p.evaluate(() => [...document.querySelectorAll('#props .sec > h3')].map(x => x.textContent.replace(/\?$/, '')));
-  for (const w of ['Export', 'Export video', 'Frame pack', 'Prompt for the AI model']) ok(heads.includes(w), 'no "' + w + '" section: ' + heads.join());
+  /* UX2: Export for AI is the primary button. Each separate action has a label beside it. */
+  for (const w of ['Export', 'For your AI video tool', 'Or only one part', 'Prompt for the AI model']) ok(heads.includes(w), 'no "' + w + '" section: ' + heads.join());
   const btns = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent.trim()));
-  for (const w of ['Export video (MP4)', 'Frame pack (zip)', 'Current frame (PNG)', 'Copy frame', 'Copy prompt', 'Rewrite from scene']) ok(btns.includes(w), 'no "' + w + '" button: ' + btns.join(' | '));
+  for (const [id, label] of Object.entries({ xoAI: 'Export for AI', xoVideo: 'Save', xoPack: 'Save', xoPng: 'Save', xoCopy: 'Copy', xoCopyPrompt: 'Copy', xoEdit: 'Edit', xoSheet: 'Save', xoRewrite: 'Rewrite from scene' })) ok(await p.isVisible('#' + id) && await p.textContent('#' + id) === label, id + ' missing or wrong label: ' + btns.join(' | '));
   ok(!btns.includes('Video options…') && !(await p.evaluate(() => !!document.querySelector('#xoOptions, #exOpts'))), 'the Video options… window is still there (UX 1.13 removed it)');
   ok(!btns.some(b => /^Every shot/.test(b)) && !heads.includes('All shots'), 'Every shot offered with one shot');
   await p.click('#xoChange'); await settle(p, 100); /* the format settings are folded behind the summary line */
@@ -4087,10 +4099,10 @@ check('Export step opens the Export panel (not a window) with output, this shot,
 
 check('Export panel offers Every shot and Contact sheet once there are two shots', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.click('#bExport'); await settle(p, 200);
   const btns = await p.evaluate(() => [...document.querySelectorAll('#props button')].map(b => b.textContent.trim()));
-  ok(btns.includes('Every shot (2 videos)') && btns.includes('Contact sheet'), btns.join(' | '));
+  ok(btns.includes('Every shot (2 videos)') && await p.innerText('.xoPart:has(#xoSheet) span') === 'Contact sheet', btns.join(' | '));
   ok((await p.evaluate(() => document.querySelector('#props .sec .note').textContent)).includes('Shot 2'), 'summary names the shot');
   noErrors(p);
 });
@@ -4158,7 +4170,7 @@ check('frame pack: a zip with the start, middle and end frames and the prompt op
 
 check('frame pack: your edited prompt goes into the zip, and the shot name into the file names', async ({ open, downloads }) => {
   const p = await open(); await promptScene(p);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { window.__shotref.state.settings.size = 1280; window.__shotref.changed(true, true); });
   await p.click('#bExport'); await p.fill('#props textarea.promptbox', 'Hand written prompt for Kling.');
   await p.click('#xoPack');
@@ -4189,7 +4201,7 @@ check('current frame (PNG) names the scene, the shot and the moment', async ({ o
   const a = await downloads(p).wait('.png', 30000);
   ok(a.name === 'Untitled scene - Shot 1 - 0.00s.png', 'one shot (UX 1.13: the shot is always named): ' + a.name);
   await p.keyboard.press('Escape');
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { window.__dl.length = 0; });
   await p.click('#bExport'); await p.click('#xoPng');
   const b = await downloads(p).wait('.png', 30000);
@@ -4200,7 +4212,7 @@ check('current frame (PNG) names the scene, the shot and the moment', async ({ o
 check('contact sheet: first and last frame of every shot on one PNG, and the shots are left as they were', async ({ open, downloads }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); S.state.meta = { id: 'm', name: 'Alley' }; S.changed(true, true); });
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 150);
   await p.evaluate(() => window.__shotref.setT(1.5));
@@ -4224,7 +4236,7 @@ check('contact sheet: first and last frame of every shot on one PNG, and the sho
 check('every shot renders one video per shot, named after the shot, with each shot\'s own length', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.changed(true, true); });
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 150);
   await p.click('#bExport'); await p.click('#xoAll');
@@ -4242,32 +4254,52 @@ check('every shot renders one video per shot, named after the shot, with each sh
 
 /* ---- batch G fix round 1 ---- */
 const keyedBox = p => p.evaluate(() => { const S = window.__shotref, o = S.addObject('box'); S.setKey(o.keys, 0, { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 4, { p: [4, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); S.changed(true, true); return o.id; });
-check('shot length: with one shot the whole animation still stretches', async ({ open }) => {
+check('shot length: with one shot Stretch everything stretches the whole animation', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const id = await keyedBox(p);
-  await p.fill('#inDur', '10'); await p.press('#inDur', 'Enter'); await settle(p, 200);
+  await setDur(p, 10); await settle(p, 200);
   const o = await objOf(p, id);
   ok(Math.abs(o.keys[1].t - 8) < 0.1, 'object key at ' + o.keys[1].t + ', expected about 8');
-  ok(await p.evaluate(() => !document.querySelector('#lenNote')), 'the note shows with one shot');
 });
 check('shot length: with two shots only this shot camera is re-timed; the action stays the same', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const id = await keyedBox(p);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('dollyIn'); S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); S.changed(true, true); });
-  await p.fill('#inDur', '10'); await p.press('#inDur', 'Enter'); await settle(p, 200);
+  await p.fill('#inDur', '10'); await p.press('#inDur', 'Enter');
+  ok(/Stretch the camera move\s*The action is shared with your other shots, so it keeps its timing\./.test(await p.textContent('#way')), 'the question: ' + await p.textContent('#way'));
+  await p.check('#way input[value=fit]'); await p.click('#way [data-way=ok]'); await settle(p, 200);
   let s = await stateOf(p);
   ok(s.settings.duration === 10 && Math.max(...s.camera.keys.map(k => k.t)) > 8, 'shot 2 camera should stretch to about 10 s: ' + JSON.stringify(s.camera.keys.map(k => k.t)));
   const o = await objOf(p, id);
   ok(o.keys[1].t === 4, 'the shared action was re-timed: ' + o.keys[1].t);
   ok(s.shots[0].duration === 5 && Math.max(...s.shots[0].camera.keys.map(k => k.t)) <= 5, 'shot 1 changed: ' + s.shots[0].duration);
-  ok(/Changes this shot's camera move only. The action stays the same in every shot./.test(await p.evaluate(() => (document.querySelector('#lenNote') || {}).textContent || '')), 'no note under the length control');
   noErrors(p);
+});
+const lenAt = p => p.evaluate(() => { const S = window.__shotref, w = S.state.objects.find(o => o.acts); return { d: S.state.settings.duration, t: JSON.stringify([w.acts.map(a => a.t), w.keys.map(k => k.t), S.state.camera.keys.map(k => k.t)]), undo: document.querySelector('#bUndo').dataset.tip }; });
+check('UX2 shot length: Add time at the end comes first and keeps every time, Cancel and Escape change nothing, a shorter shot can lose its end and get it back, and Undo names it', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('t-sit')); await settle(p, 500); const a = await lenAt(p); ok(a.d === 8, 'the template: ' + a.d);
+  await p.click('#lenSet [data-len="10"]'); ok(await p.isChecked('#way input[value=keep]') && /Make this shot 10 s.*Add time at the end.*Stretch everything/s.test(await p.textContent('#way')), 'the question: ' + await p.textContent('#way'));
+  ok((await lenAt(p)).d === 8, 'changed before the answer'); await p.keyboard.press('Escape'); ok(!(await p.isVisible('#way')) && (await lenAt(p)).d === 8, 'Escape'); await p.click('#lenSet [data-len="10"]'); await p.click('#way [data-way=cancel]'); ok((await lenAt(p)).d === 8 && await p.inputValue('#inDur') === '8', 'Cancel');
+  await p.click('#lenSet [data-len="10"]'); await p.click('#way [data-way=ok]'); await settle(p, 200); const b = await lenAt(p); ok(b.d === 10 && b.t === a.t, 'times moved: ' + a.t + ' ' + b.t); ok(/^Undo: shot length, back to 8 s/.test(b.undo), 'undo says ' + b.undo);
+  await setDur(p, 3, 'keep'); const c = await lenAt(p); ok(c.d === 3 && c.t === a.t, 'cut: ' + c.t); await setDur(p, 10, 'keep'); ok((await lenAt(p)).t === a.t, 'the end is back');
+  await setDur(p, 5, 'fit'); const e = await lenAt(p); ok(e.t !== a.t && /^Undo: shot length/.test(e.undo), 'squeezed, and Undo says ' + e.undo); await p.evaluate(() => window.__shotref.undo()); ok((await lenAt(p)).t === a.t, 'one undo step'); noErrors(p);
+});
+check('UX2 shot length: a camera path with speeds keeps its times too, longer and shorter, saved and opened; the same question with several shots; an empty stage is not asked', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.click('#lenSet [data-len="8"]'); ok(!(await p.isVisible('#way')) && await p.evaluate(() => window.__shotref.state.settings.duration) === 8, 'asked on an empty stage');
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.applyMove('dollyIn'); S.state.camera.keys.forEach(k => { k.sp = 1; }); S.changed(true, true); }); await settle(p, 300);
+  const times = () => p.evaluate(() => window.__shotref.state.camera.keys.map(k => k.t).join()), a = await times(), d = await p.evaluate(() => window.__shotref.state.settings.duration);
+  await setDur(p, d + 4, 'keep'); ok(await times() === a, 'longer: ' + a + ' / ' + await times()); await setDur(p, 2, 'keep'); ok(await times() === a, 'shorter: ' + await times()); await p.evaluate(() => { const S = window.__shotref; S.state.settings.sunAz = (S.state.settings.sunAz || 0) + 5; S.changed(true, true); }); ok(await times() === a, 'the next edit squeezed it: ' + await times());
+  await setDur(p, d, 'keep'); await addShotUI(p); await settle(p, 150); await p.evaluate(() => { const S = window.__shotref; S.applyMove('craneUp'); }); await p.click('#lenSet [data-len="10"]'); ok(await p.isChecked('#way input[value=keep]') && /Add time at the end/.test(await p.textContent('#way')), 'with two shots: ' + await p.textContent('#way')); noErrors(p);
+});
+check('UX2 ask box: a new length keeps every time unless Stretch everything is picked', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-sit'); S.setView('editor'); }); await settle(p, 500); const a = await lenAt(p);
+  await askSearch(p, '15 seconds'); await settle(p, 300); const l = await askLabels(p); ok(l.join() === 'Add time at the end,Stretch everything', 'the choices: ' + l); await askDoIt(p); const b = await lenAt(p); ok(b.d === 15 && b.t === a.t, 'times moved: ' + b.t); noErrors(p);
 });
 check('contact sheet and frame pack lock the page while they build, and unlock afterwards (also on failure)', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { window.__locked = []; const orig = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function () { window.__locked.push([...document.body.children].some(e => e.inert)); return orig.apply(this, arguments); }; });
   await p.click('#bExport'); await p.click('#xoSheet');
   await p.waitForFunction(() => !document.querySelector('#mSheet').classList.contains('hidden'), null, { timeout: 20000 });
@@ -4283,19 +4315,20 @@ check('contact sheet and frame pack lock the page while they build, and unlock a
 });
 
 /* ---- batch H: takes ---- */
-const takeCmd = (p, cmd) => menuCmd(p, '#bTake', cmd);
+const takeCmd = (p, cmd) => menuCmd(p, cmd === 'newtake' ? '#shotBar .add' : '#bTake', cmd);
 const nObj = p => p.evaluate(() => window.__shotref.state.objects.length);
 const addBoxes = (p, n) => p.evaluate(n => { const S = window.__shotref; for (let i = 0; i < n; i++) S.addObject('box'); S.changed(true, true); }, n);
 const undoN = async (p, n) => { for (let i = 0; i < n; i++) { await p.click('#bUndo'); await p.waitForTimeout(60); } };
 const takeNames = p => p.evaluate(() => (window.__shotref.state.takes || []).map(t => t.name));
 const takeBtnText = p => p.evaluate(() => document.querySelector('#bTake').textContent.trim());
 const snapObjs = (p, name) => p.evaluate(n => { const t = window.__shotref.state.takes.find(x => x.name === n); return t && t.snap ? JSON.parse(t.snap).objects.length : -1; }, name);
-check('takes: a Take button sits between the project name and File, and says Take 1 on a plain project', async ({ open }) => {
+check('takes: a Take button sits between the project name and File, and stays hidden on a plain project', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const order = await p.evaluate(() => [...document.querySelector('#top').querySelectorAll('#projName, #bTake, #bFile')].map(e => e.id).join());
   ok(order === 'projName,bTake,bFile', 'top bar order: ' + order);
   ok(await takeBtnText(p) === 'Take 1', 'label: ' + await takeBtnText(p));
-  await p.click('#bTake');
+  ok(!await p.isVisible('#bTake'), 'one take is already in the top bar');
+  await p.click('#shotBar .add', { button: 'right' });
   const items = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => ({ c: b.dataset.cmd || '', t: b.textContent.trim(), d: b.disabled })));
   ok(items.some(i => /^New take/.test(i.t)) && items.some(i => /^Rename take/.test(i.t)) && items.some(i => /^Compare takes/.test(i.t) && i.d) && items.some(i => /^Delete take/.test(i.t) && i.d) && !items.some(i => /^Duplicate take/.test(i.t)), JSON.stringify(items)); /* New take already copies and switches (UX 1.13) */
   ok(await p.evaluate(() => !window.__shotref.state.takes), 'just opening the menu changed the project');
@@ -4437,15 +4470,16 @@ check('takes: a photo used only by an inactive take is kept in the saved file', 
   const f = JSON.parse((await downloads(p).wait('.shotref')).text());
   ok(f.assets.photo1, 'asset of the inactive take dropped from the file: ' + Object.keys(f.assets));
 });
-check('compare takes: needs two takes; renders both without blob: URLs, locks the page, plays side by side, and Use right take switches', async ({ open }) => {
+check('compare takes: needs two takes; renders both without blob: URLs, locks the page, plays side by side, and Use Take 1 switches', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.evaluate(() => { window.__locked = []; const orig = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function () { window.__locked.push([...document.body.children].some(e => e.inert)); return orig.apply(this, arguments); }; });
-  await p.click('#bTake');
+  await p.click('#shotBar .add', { button: 'right' });
   ok(await p.evaluate(() => document.querySelector('#ctxMenu [data-cmd="compare"]').disabled), 'compare offered with one take');
   await p.keyboard.press('Escape');
   const n0 = await nObj(p);
   await takeCmd(p, 'newtake'); await addBoxes(p, 3); await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 200);
   const before = await stateOf(p);
+  /* Observe the comparison itself. The earlier add can draw a box thumbnail. */
+  await p.evaluate(() => { window.__locked = []; const orig = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function () { window.__locked.push([...document.body.children].some(e => e.inert)); return orig.apply(this, arguments); }; });
   await takeCmd(p, 'compare');
   await p.waitForFunction(() => !document.querySelector('#mCompare').classList.contains('hidden'));
   await p.waitForFunction(() => !document.querySelector('#cmpView').hidden, null, { timeout: 30000 });
@@ -5202,7 +5236,8 @@ check('view buttons: Editor, Top, Camera and split live in the Shots row under t
   const p = await open(); await settle(p, 300);
   ok(await p.evaluate(() => !document.querySelector('#top #viewSeg') && !document.querySelector('#top #bSplit')), 'still in the top bar');
   ok(await p.evaluate(() => !!document.querySelector('#shotRow #viewGrp #viewSeg') && !!document.querySelector('#shotRow #viewGrp #bSplit')), 'not in the Shots row');
-  ok(await p.evaluate(() => document.querySelector('#shotSide').textContent === ''), 'stray text in the Shots row with one shot: ' + await p.evaluate(() => document.querySelector('#shotSide').textContent));
+  /* UX2 50: the sheet is also available for a single shot, with no other text in this space. */
+  ok(await p.isVisible('#shotSide #bSheet') && await p.innerText('#shotSide') === 'Contact sheet' && !await p.isVisible('#frameGuide'), 'unexpected Shots row with one shot: ' + await p.textContent('#shotSide'));
   ok(await p.evaluate(() => document.querySelector('#viewGrp .lbl').textContent.trim() === 'View'), 'no View label');
   const g = await p.evaluate(() => { const a = document.querySelector('#viewGrp').getBoundingClientRect(), r = document.querySelector('#shotRow').getBoundingClientRect(); return { dx: Math.abs((a.left + a.right) / 2 - (r.left + r.right) / 2), top: a.top, rtop: r.top, bottom: a.bottom, rbottom: r.bottom }; });
   ok(g.dx < 12, 'View group is not centred in the row (off by ' + Math.round(g.dx) + ' px)');
@@ -5214,7 +5249,7 @@ check('view buttons: Editor, Top, Camera and split live in the Shots row under t
   await p.click('#bSplit'); await settle(p, 250);
   ok(await p.evaluate(() => window.__shotref.layout() === 'split'), 'split button did not work from the Shots row');
   /* with many shots the chips scroll and never run under the View group */
-  for (let i = 0; i < 7; i++) { await p.click('#shotBar .shotchip.add'); await settle(p, 120); }
+  for (let i = 0; i < 7; i++) { await addShotUI(p); await settle(p, 120); }
   const o = await p.evaluate(() => { const s = document.querySelector('#shotBar').getBoundingClientRect(), v = document.querySelector('#viewGrp').getBoundingClientRect(), c = document.querySelector('#bSheet').getBoundingClientRect(); return { chipsEnd: s.right, viewStart: v.left, viewEnd: v.right, sheetStart: c.left }; });
   ok(o.chipsEnd <= o.viewStart + 1, 'Shots chips overlap the View group');
   ok(o.viewEnd <= o.sheetStart + 1, 'View group overlaps the Contact sheet button');
@@ -5474,18 +5509,18 @@ check('first run start screen is skipped for restored and embedded sessions', as
   ok(!(await isOpen(q, 'mStart')), 'an embedded session showed the start screen');
 }, { serial: true });
 
-check('Help heading in the gear menu starts both tours; Quick start page has both buttons', async ({ open }) => {
+check('the ? menu starts both tours; Quick start page has both buttons', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#bMenu');
+  await p.click('#bHelp');
   const m = await p.evaluate(() => ({ head: [...document.querySelectorAll('#ctxMenu .head')].map(e => e.textContent), cmds: [...document.querySelectorAll('#ctxMenu [data-cmd]')].map(e => e.dataset.cmd), role: document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('role') }));
-  ok(m.head.includes('Help'), 'no Help heading: ' + m.head);
-  ok(m.cmds.join() === 'settings,demo,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
+  ok(!m.head.length, 'a heading that says what the button says: ' + m.head); /* (UX2 fix B look: no Help over Help) */
+  ok(m.cmds.join() === 'help,tour-basic,demo,about', 'items (hands-on tour switched off): ' + m.cmds.join());
   ok(m.role === 'menuitemcheckbox', 'the tour item has no tick slot');
   await p.click('#ctxMenu [data-cmd="tour-basic"]');
   ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu item did not start the basic tour');
   await p.evaluate(() => window.__shotref.tour.end());
   ok(await p.evaluate(() => window.__shotref.getPref('tourBasicDone', false)) === true, 'ending the tour did not set tourBasicDone');
-  await p.click('#bMenu');
+  await p.click('#bHelp');
   ok(await p.evaluate(() => document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('aria-checked')) === 'true', 'no tick after the tour');
   await p.keyboard.press('Escape');
   /* switched off: no hands-on item, no hands-on button on the Quick start page */
@@ -5661,7 +5696,7 @@ check('practice: a Save-changes box over the tour is clickable and nothing is le
   const before = await practiceSnap(p);
   ok(await practiceStart(p), 'the practice tour did not start');
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
-  await p.dblclick('#startGrid .card:has-text("Street")');
+  await p.click('#startGrid .card:has-text("Street")');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   ok(await noTour(p), 'the tour is still on screen over the question');
   const hit = await p.evaluate(() => { const b = document.querySelector('#cfOk').getBoundingClientRect(), e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest('#mConfirm'); });
@@ -6094,7 +6129,7 @@ check('the hands-on tour is switched off: the quick tour ends with one-tour word
   for (let i = 0; i < 12 && id !== 'b-bye'; i++) { await p.click('#tourNext'); await settle(p, 120); id = await p.evaluate(() => (window.__shotref.tour.current() || { stop: {} }).stop.id); }
   ok(id === 'b-bye', 'never reached the last stop');
   const txt = await p.evaluate(() => document.querySelector('#tour .tour-bubble').textContent);
-  ok(!/hands-on/i.test(txt) && /gear button, top right/.test(txt) && !/Help menu/.test(txt), 'last stop text: ' + txt);
+  ok(!/hands-on/i.test(txt) && /Help, top right/.test(txt) && !/Help menu/.test(txt), 'last stop text: ' + txt);
   await p.click('#tourNext'); await settle(p, 200);
   noErrors(p);
 });
@@ -6335,7 +6370,9 @@ check('sky: advanced adds amount, edges and direction, and one sky section holds
   await p.evaluate(() => { __shotref.setSimple(false); __shotref.setClouds({ cover: 0.5, drift: 'slow' }); });
   await p.waitForTimeout(300);
   const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
-  for (const t of ['Amount', 'Edges', 'Fog / haze', 'Fog amount', 'Sky colour'])
+  /* Fog's switch and density are now a single Weather range, including zero. */
+  ok(await p.locator('#props .sec:has(.wxstrip) input[aria-label=Fog][min="0"][max="0.08"]').count() === 1 && !await sky.getByText('Fog').count(), 'Fog outside Sky');
+  for (const t of ['Amount', 'Edges', 'Sky colour'])
     if (!(await sky.getByText(t).count())) throw new Error('missing in Advanced: ' + t);
   if (await p.locator('#props h3', { hasText: /^Sky & ground$/ }).count()) throw new Error('old Sky & ground section still there');
   /* the chip for 50% is the nearest one, Scattered */
@@ -6481,17 +6518,18 @@ check('declutter: Frame with camera selects the camera with that person picked',
   ok(await p.evaluate(() => __shotref.selected) === 'camera', 'camera not selected');
   const v = await p.evaluate(() => { const s = [...document.querySelectorAll('#props select')].find(x => [...x.options].some(o => /^(Man|Woman|Child) [0-9]/.test(o.text))); return s && s.value; });
   ok(v === ids[1], 'the person was not picked: ' + v);
-  ok((await p.innerText('#props')).includes('Shot size'), 'Shot tab not open');
+  ok((await p.innerText('#props')).includes('Framing'), 'Shot tab not open');
 });
 check('declutter: the Export panel folds the format behind a summary line and hides All shots with one shot', async ({ open }) => {
   const p = await open();
   await p.evaluate(() => { __shotref.select('export'); }); await settle(p, 300);
   const sum = (await p.innerText('#xoSummary')).trim();
-  ok(/^\d+×\d+ · 16:9 · Shaded$/.test(sum), 'summary: ' + sum);
+  /* UX2: fps and length on the summary line, aspect and style on hover and in Change. */
+  ok(/^\d+×\d+ · 24 fps · 5\.0 s$/.test(sum) && await p.getAttribute('#xoSummary', 'title') === '16:9 · Shaded', 'summary: ' + sum);
   ok(!(await p.isVisible('#xoFormat')), 'format settings not folded');
   ok(!(await p.innerText('#props')).includes('All shots'), 'All shots shown with one shot');
   const order = await p.evaluate(() => [...document.querySelectorAll('#props .sec h3')].map(h => h.textContent.replace('?', '').trim()));
-  ok(order.indexOf('Export video') < order.indexOf('Frame pack') && order.indexOf('Frame pack') < order.findIndex(x => x.startsWith('Prompt')), 'order: ' + order);
+  ok(order.join('|') === 'Export|For your AI video tool|Or only one part|Prompt for the AI model', 'order: ' + order);
   await p.click('#xoChange'); await settle(p, 150);
   ok(await p.isVisible('#xoFormat'), 'Change did not open the format settings');
 });
@@ -6675,7 +6713,7 @@ check('move preview: matches the click with a look-at subject', async ({ open })
   await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.frames > 2; }, null, { timeout: 8000 });
   const end = (await peekOf(p)).endPose;
   ok(end && Array.isArray(end.p), 'no end pose: ' + JSON.stringify(end));
-  await p.click(moveBtn('Orbit left')); await settle(p, 300);
+  await p.click(moveBtn('Orbit left')); await settle(p, 300); await askDoIt(p); await settle(p, 300); /* (since the 1.21 review a click shows the move in the box first, 11) */
   const got = await p.evaluate(t => window.__shotref.evalCam(t).p, end.t);
   const d = Math.hypot(got[0] - end.p[0], got[1] - end.p[1], got[2] - end.p[2]);
   ok(d < 1e-3, 'the preview ends somewhere else than the click: ' + d.toFixed(4) + ' m');
@@ -6769,12 +6807,16 @@ check('lens preview: hover a chip zooms the shot to that focal length', async ({
   ok(!lab2.includes('→') && lab2.startsWith('35mm'), 'same-lens label: ' + lab2);
   noErrors(p);
 });
+/* Exact poses and their animated previews open on the dotted action. */
+async function exactPoses(p) {
+  if (!await p.isVisible('#props .poseChoices')) await p.click('#props .doing:has([data-change=action]) .nowWord');
+}
 const poseBtn = name => '#props .posegrid button:has-text("' + name + '")';
 check('pose preview: hover a pose shows the selected person doing it', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); S.select(o.id, 'single'); }); await settle(p, 600);
   const before = await p.evaluate(() => ({ s: JSON.stringify(window.__shotref.state), h: window.__shotref.history.length, d: window.__shotref.docInfo().dirty }));
-  await p.hover(poseBtn('Wave'));
+  await exactPoses(p); await p.hover(poseBtn('Wave'));
   await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.frames > 10; }, null, { timeout: 8000 });
   const k = await peekOf(p);
   ok(k.src === 'pose' && k.arg === 'wave', 'wrong source: ' + JSON.stringify(k));
@@ -6790,7 +6832,7 @@ check('pose preview: hover a pose shows the selected person doing it', async ({ 
   ok(after.h === before.h && after.d === before.d, 'the preview changed the undo history or the unsaved mark');
   await p.mouse.move(700, 450); await settle(p, 150);
   ok((await peekOf(p)).open === false, 'the preview stayed open after the mouse left');
-  await p.hover(poseBtn('Sit'));
+  await exactPoses(p); await p.hover(poseBtn('Sit'));
   await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.frames > 3; }, null, { timeout: 8000 });
   const k2 = await peekOf(p);
   ok(k2.src === 'pose' && k2.arg === 'sit', 'wrong source for Sit: ' + JSON.stringify(k2));
@@ -6800,7 +6842,7 @@ check('pose preview: hover a pose shows the selected person doing it', async ({ 
 check('pose preview: walk stays on the spot', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); S.select(o.id, 'single'); }); await settle(p, 600);
-  await p.hover(poseBtn('Walk'));
+  await exactPoses(p); await p.hover(poseBtn('Walk'));
   await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.frames > 2 && Array.isArray(k.poseRoot); }, null, { timeout: 8000 });
   const r0 = (await peekOf(p)).poseRoot, a = await p.evaluate(() => document.querySelector('#movePeek canvas').toDataURL());
   await sleep(1000);
@@ -6910,14 +6952,14 @@ check('one main button: Group, Copy prompt and a tree\'s Draw path are plain; a 
   await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await settle(p, 300);
   const person = await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => /Draw walk path/.test(x.textContent)); return b ? b.classList.contains('primary') : null; });
   ok(person === true, 'a person\'s Draw walk path is not the main button');
-  ok(await head() === false, 'a person\'s Move & face is folded');
+  ok(await head() === true, 'UX2 (16): a person\'s Move & face starts folded, under Appearance, Doing now and Position');
   await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[1].id, 'toggle'); }); await settle(p, 300);
   const grp = await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent.trim() === 'Group'); return b ? b.classList.contains('primary') : null; });
   ok(grp === false, 'Group is ' + (grp === null ? 'missing' : 'primary'));
   await exportDialog(p); await settle(p, 300);
   const cp = await p.evaluate(() => document.querySelector('#xoCopyPrompt') ? document.querySelector('#xoCopyPrompt').classList.contains('primary') : null);
   ok(cp === false, 'Copy prompt is ' + (cp === null ? 'missing' : 'primary'));
-  ok(await p.evaluate(() => document.querySelector('#xoVideo').classList.contains('primary')), 'Export video is no longer the main button');
+  ok(await p.evaluate(() => document.querySelector('#xoAI').classList.contains('primary') && !document.querySelector('#xoVideo').classList.contains('primary')), 'UX2: Export for AI is the main button');
   noErrors(p);
 });
 
@@ -7204,11 +7246,11 @@ check('guidance: Help has How do I…, Shortcuts and Tour (seven Quick start ste
   const q2 = await p.evaluate(() => ({ steps: document.querySelectorAll('#helpQuick ol.steps > li').length, quick: !document.querySelector('#helpQuick').hidden, tour: !!document.querySelector('#helpQuick #helpTourQuick'), note: !!document.querySelector('#helpQuick p.note') }));
   ok(q2.steps === 7 && q2.quick && q2.tour && q2.note, 'Tour tab: ' + JSON.stringify(q2));
   const first = await p.evaluate(() => document.querySelector('#helpQuick ol.steps > li').textContent);
-  ok(first === 'Start. Pick a template (File, then New), or add people and props from the Add tab: click a tile, then click the floor.', 'step 1 reads ' + first);
+  ok(first === 'Start. Choose File, then New for templates and Show me how. Or add people and props from the Add tab: click a tile, then click the floor.', 'step 1 reads ' + first);
   await p.click('#htKeys'); await settle(p, 150);
   const k = await p.evaluate(() => ({ grid: !!document.querySelector('#helpKeys:not([hidden]) .help-grid'), quick: document.querySelector('#helpQuick').hidden, rows: [...document.querySelectorAll('#helpKeys .help-grid > div:nth-child(odd)')].map(d => d.textContent) }));
   ok(k.grid && k.quick, 'the Shortcuts tab does not show the grid: ' + JSON.stringify(k));
-  for (const r of ['Space', 'Right-click', 'Middle-click', 'Drag onto a chair, sofa or bed', 'Pose later in the shot', 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
+  for (const r of ['Space', 'V', 'Right-click', 'Middle-click', 'Drag onto a chair, sofa or bed', /* (Pose later in the shot went with UX review B) */ 'Split view']) ok(k.rows.includes(r), 'the shortcuts lack ' + r);
   /* it opens on How do I… every time */
   await p.keyboard.press('Escape'); await settle(p, 200);
   await p.keyboard.press('?'); await settle(p, 200);
@@ -7390,11 +7432,11 @@ check('tooltips: a removed button takes its tooltip away, an empty title clears 
   ok(!u.show || u.txt === u.own, 'a stale tip is on screen: ' + JSON.stringify(u));
   noErrors(p);
 });
-check('first run: the end-of-tour words on the web page point to the gear button, not a Help menu', async ({ open }) => {
+check('first run: the end-of-tour words on the web page point to Help at top right, not a desktop menu', async ({ open }) => {
   const p = await open(); await settle(p, 400);
   const t = await p.evaluate(() => JSON.stringify(window.__shotref.basicStops ? window.__shotref.basicStops() : []));
   ok(t.length > 10, 'no basicStops hook: ' + t);
-  ok(/gear button, top right/.test(t) && !/Help menu/.test(t), 'tour words: ' + t);
+  ok(/Help, top right/.test(t) && !/Help menu/.test(t), 'tour words: ' + t);
   noErrors(p);
 });
 
@@ -7440,7 +7482,7 @@ check('one home: the camera panel has exactly Shot, Move, Lens; the photo is on 
   const s0 = await sec();
   ok(s0 && s0.closed, 'the Location photo section should be on the Shot tab and folded with no photo: ' + JSON.stringify(s0));
   const heads = await p.evaluate(() => [...document.querySelectorAll('#props .sec > h3')].map(h => h.firstChild.textContent.trim()));
-  ok(heads.indexOf('Shot size') < heads.indexOf('Subject') && heads.indexOf('Subject') < heads.indexOf('Location photo') && heads.indexOf('Location photo') < heads.indexOf('Mount'), 'order Shot size, Subject, Location photo, Mount: ' + heads.join());
+  ok(heads[0] === 'Framing' && heads.indexOf('Framing') < heads.indexOf('Subject') && heads.indexOf('Subject') < heads.indexOf('Location photo') && heads.indexOf('Location photo') < heads.indexOf('Mount'), 'order Shot size, Subject, Location photo, Mount: ' + heads.join());
   ok(!/Aspect|Guides|Render style/.test(await p.innerText('#props')), 'Aspect, Guides or Render style are still in the camera panel');
   await p.setInputFiles('#fPlate', path.join(FIX, 'location.jpg'));
   await p.waitForFunction(() => window.__shotref.state.plate, null, { timeout: 5000 }); await settle(p, 400);
@@ -7712,15 +7754,15 @@ check('fold: the step pills, keys 1/2/3, the View buttons, C, T and Look through
   await key('t'); await expect('T (nothing selected: Build)', 236);
   await p.evaluate(() => { window.__shotref.setView('editor'); window.__shotref.select('camera'); }); await settle(p, 300);
   await expect('camera selected (no re-decide)', 236);
-  await p.click('#props button:has-text("Look through camera")'); await settle(p, 300); await expect('Look through camera', 44);
+  await p.click('#viewSeg [data-v=camera]'); /* the Camera view button replaces the removed shortcut */ await settle(p, 300); await expect('Look through camera', 44);
   noErrors(p);
 });
 
 check('export finish: "Every shot" stops at a failed save and says how many videos were saved before it', async ({ freshContext }) => {
   const p = await desktopPage(freshContext); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.evaluate(() => { window.__dsk.blobFailAt = 2; });
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoAll');
   await p.waitForSelector('#exFail:not([hidden])', { timeout: 90000 });
@@ -7830,7 +7872,7 @@ check('fold: the quick tour ended by a scene swap puts the panel back; practice 
 check('final wave: gear wording on the web, one Copy prompt wording, "✓ Start" not orange, the camera bar before its tools, no double error announcement', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const g = await p.evaluate(() => { const b = document.querySelector('#bMenu'), st = window.__shotref.basicStops().find(x => x.id === 'b-gear'); return { label: b.getAttribute('aria-label'), tip: b.dataset.tip, stop: st.title }; });
-  ok(g.label === 'Settings and help' && g.tip === 'Settings and help' && g.stop === 'Advanced, Settings and help', 'the web gear wording changed: ' + JSON.stringify(g));
+  ok(g.label === 'Preferences' && g.tip === 'Preferences' && g.stop === 'Advanced, Preferences and Help', 'the web gear wording changed: ' + JSON.stringify(g));
   await p.evaluate(() => { navigator.clipboard.writeText = () => Promise.resolve(); window.__shotref.select('export'); }); await settle(p, 400);
   await p.click('#xoCopyPrompt'); await settle(p, 200);
   const tt = await p.evaluate(() => document.querySelector('#toast').textContent);
@@ -7988,7 +8030,7 @@ check('still: the mode is saved with the project and is never an undo step', asy
   await p.evaluate(() => { window.__shotref.still.set(true); window.__shotref.loadStarter('dialogue'); }); await settle(p, 400);
   m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'a starter set opened in Still mode: ' + JSON.stringify(m));
   await p.evaluate(() => window.__shotref.still.set(true));
-  await fileCmd(p, 'new'); await p.dblclick('#startGrid .card[data-kind="empty"]');
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind="empty"]');
   await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length === 0), 'setup: File > New did not open the empty stage');
   m = await stillMode(p); ok(!m.on && !m.cls && !m.field, 'File > New opened in Still mode: ' + JSON.stringify(m));
@@ -8311,7 +8353,7 @@ check('still: the Video | Still switch is in the top bar, shows the mode, and fi
 });
 check('still: Still mode hides every time control and Video mode shows them again', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.setClouds({ cover: 0.5 }); }); await settle(p, 500);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('walktalk'); S.setClouds({ cover: 0.5 }); S.newTake(true); }); /* (a second take: with one the Take menu stays hidden, UX2 25) */ await settle(p, 500);
   const hidden = ['#tlBar', '#tlBody', '#shotBar', '#shotSide', '#bTake', '#cbStart', '#cbEnd', '#cbRec'];
   const shownNow = () => p.evaluate(ids => Object.fromEntries(ids.map(s => [s, document.querySelector(s).offsetParent !== null])), hidden);
   const tabs = () => p.evaluate(() => ({ all: [...document.querySelectorAll('#props > .tabs button')].map(b => b.textContent.trim()).join(','), on: [...document.querySelectorAll('#props > .tabs button.on')].map(b => b.textContent.trim()).join(',') }));
@@ -9092,10 +9134,10 @@ check('still: the Export step shows only picture actions', async ({ open }) => {
   const p = await open(); await settle(p, 600);
   await exStep(p);
   const video0 = await exProps(p);
-  ok(video0.btns.includes('Export video (MP4)') && video0.heads.includes('Frame pack'), 'setup: the Video panel is not the Video panel: ' + video0.heads.join());
+  ok(video0.btns.includes('Export for AI') && video0.heads.includes('Or only one part') && await p.isVisible('#xoPack'), 'setup: the Video panel is not the Video panel: ' + video0.heads.join());
   await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400);
   const s = await exProps(p);
-  for (const id of ['xoVideo', 'xoOptions', 'xoPack', 'xoPng', 'xoAll', 'xoCopy']) ok(!(await p.evaluate(i => !!document.getElementById(i), id)), '#' + id + ' is in the Still panel');
+  for (const id of ['xoAI', 'xoVideo', 'xoOptions', 'xoPack', 'xoPng', 'xoAll', 'xoCopy']) ok(!(await p.evaluate(i => !!document.getElementById(i), id)), '#' + id + ' is in the Still panel');
   ok(!/video|fps|\d s\b|Frame pack|Every shot/i.test(s.text), 'a Video word in the Still panel: ' + (s.text.match(/video|fps|\d s\b|Frame pack|Every shot/i) || [])[0]);
   ok(await p.evaluate(() => !!document.getElementById('xoSummary') && !!document.getElementById('xoChange') && document.getElementById('xoChange').textContent === 'Change'), 'no summary line or Change');
   ok(/^1920×1080 · 16:9 · Shaded$/.test(await p.evaluate(() => document.getElementById('xoSummary').textContent)), 'summary: ' + await p.evaluate(() => document.getElementById('xoSummary').textContent));
@@ -9121,7 +9163,7 @@ check('still: with 0 or 1 picture Save picture is the main button; with 2 or mor
   ok(r.primary === 'xsSave' && !r.all && !r.sheet && !r.strip, '0 pictures: ' + JSON.stringify(r));
   await p.evaluate(() => window.__shotref.still.take()); await settle(p, 300);
   r = await seen();
-  ok(r.primary === 'xsSave' && !r.all && !r.sheet && !r.strip, '1 picture: ' + JSON.stringify(r));
+  ok(r.primary === 'xsSave' && !r.all && r.sheet && !r.strip, '1 picture: ' + JSON.stringify(r)); /* UX2: a sheet works for one picture too */
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 60; S.changed(true, true); S.still.take(); }); await settle(p, 300);
   r = await seen();
   ok(r.primary === 'xsAll' && r.all && r.sheet && r.strip, '2 pictures: ' + JSON.stringify(r));
@@ -9705,7 +9747,7 @@ check('still: a project with no animation is always at time 0 in Still mode', as
   ok(await p.evaluate(() => window.__shotref.history.length + ':' + window.__shotref.history.at + ':' + window.__shotref.docInfo().dirty) === histBefore, 'switching added an undo step or marked the project unsaved');
   const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.setView('editor'); S.select(o.id, 'single'); return o.id; }); await settle(p, 500);
   await p.evaluate(TOAST_LOG);
-  await p.click(poseBtn('Wave')); await settle(p, 300);
+  await exactPoses(p); await p.click(poseBtn('Wave')); await settle(p, 300);
   const w = await p.evaluate(i => { const o = window.__shotref.state.objects.find(q => q.id === i); return { pose: o.opts.pose, acts: o.acts || null }; }, id);
   ok(w.pose === 'wave' && !(w.acts && w.acts.length), 'the Wave pose was not the starting pose: ' + JSON.stringify(w));
   const a = await p.evaluate(() => window.__shotref.still.take().id);
@@ -9731,20 +9773,20 @@ check('still: messages in Still mode name no key and no time', async ({ open }) 
     await settle(p, 500);
     const out = {};
     const [x, y] = await personPt(p); await p.mouse.click(x, y, { button: 'middle' }); await settle(p, 400);
-    out.focus = await p.evaluate(() => window.__toasts.filter(t => /^Focus on/.test(t)).pop() || null);
+    out.focus = await p.evaluate(() => window.__toasts.filter(t => /^(Follow )?Focus on/.test(t)).pop() || null); /* (since the 1.21 review a middle-click on a person follows them) */
     await camTab(p, 'Shot');
-    await p.click('#props .posegrid button:text-is("Medium")'); await settle(p, 300);
-    out.shot = await p.evaluate(() => window.__toasts.filter(t => /^Medium on/.test(t)).pop() || null);
-    await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.select(o.id, 'single'); }); await settle(p, 500);
-    await p.click(poseBtn('Wave')); await settle(p, 300);
+    await p.click('#props .posegrid button:text-is("Medium")'); await settle(p, 300); if (!still) { await p.click('button:text-is("Use it")'); await settle(p, 300); } /* (since the 1.21 review: in Still for the picture only, in Video it asks where in the move it belongs) */
+    out.shot = await p.evaluate(() => window.__toasts.filter(t => /^Medium (?:on|of|for)/.test(t)).pop() || null);
+    await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.setT(1.5); S.select(o.id, 'single'); }); await settle(p, 500);
+    await exactPoses(p); await p.click(poseBtn('Wave')); await settle(p, 300);
     out.pose = await p.evaluate(() => window.__toasts.filter(t => /switches to|Wave/i.test(t)).pop() || null);
     return out;
   };
   const s = await run(true);
   ok(s.focus && s.shot && s.pose, 'a message did not show in Still mode: ' + JSON.stringify(s));
-  ok(!bad(s.focus) && !bad(s.shot) && !bad(s.pose), 'Still mode messages name a key or a time: ' + JSON.stringify(s));
+  ok(/for this picture only/.test(s.shot), 'the framing is the picture\u2019s: ' + s.shot); ok(!bad(s.focus) && !bad(s.shot) && !bad(s.pose), 'Still mode messages name a key or a time: ' + JSON.stringify(s));
   const v = await run(false);
-  ok(/Keyed at 1\.50 s/.test(v.focus) && /\(keyed at 1\.50 s\)/.test(v.shot) && /switches to (walk \+ )?wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
+  ok(/later in the shot/.test(v.focus) /* (Follow Focus sets no key; only Video speaks of later) */ && /^Medium of .* at the (start|end) of the move/.test(v.shot) && /switches to (walk \+ )?wave at 1\.50 s/.test(v.pose), 'Video messages changed: ' + JSON.stringify(v));
   noErrors(p);
 }, { timeout: 90000 });
 check('still: the editor grid is not part of a picture', async ({ open }) => {
@@ -11075,7 +11117,7 @@ check('follow: the starting distance is kept by a loop, cleared by a reset and b
   const fr = await p.evaluate(() => {
     const S = window.__shotref, f = S.follow, out = {};
     S.setT(0); f.reset(); f.step(1 / 60); out.before = f.info().depth0;
-    S.select('camera'); document.querySelector('#bFocus').click(); out.focus = f.info().depth0;
+    S.select('camera'); document.querySelector('#bViewMenu').click(); document.querySelector('#ctxMenu [data-cmd=zoom]').click(); out.focus = f.info().depth0;
     /* the camera may sit behind the view Focus made (its pose is from the last drawn frame): the distance is measured once the camera is in front */
     for (let i = 0; i < 180 && f.info().depth0 == null; i++) f.step(1 / 60);
     out.measured = f.info().depth0; S.addObject('person'); S.changed(true, true); S.frameEditorView(); out.framed = f.info().depth0; /* a stage with someone on it */
@@ -12059,7 +12101,7 @@ check('drive pose: a seated rider stays seated and keeps riding in the car', asy
   const sat = await jointsOf(p, man, 0);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
   ok(await poseBtnL(p, 'Drive').count() === 1, 'no Drive button in the pose list');
-  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Drive').click(); await settle(p, 300);
   o = await objOf(p, man);
   ok(o.opts.pose === 'drive' && o.opts.seated === car && o.parent === car, 'driving at 0 s lost the seat: ' + JSON.stringify([o.opts.pose, o.opts.seated, o.parent]));
   ok(await p.locator('#props button:has-text("Stand up")').count() > 0, 'a driver should still offer Stand up');
@@ -12074,7 +12116,7 @@ check('drive pose: a seated rider stays seated and keeps riding in the car', asy
   ok(Math.abs(drv.lHand[0] - drv.rHand[0]) > 0.2 && Math.abs(drv.lHand[0] - drv.rHand[0]) < 0.4, 'hands should be about 0.3 m apart: ' + (drv.lHand[0] - drv.rHand[0]));
   /* Sit at 0 s, Drive from 2 s: the seat stays */
   await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(x => x.id === i); m.opts.pose = 'sit'; S.changed(true, true); S.setT(2); }, man); await settle(p, 300);
-  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Drive').click(); await settle(p, 300);
   o = await objOf(p, man);
   ok(o.opts.pose === 'sit' && o.acts && o.acts.length === 1 && o.acts[0].pose === 'drive', 'no Drive action at 2 s: ' + JSON.stringify(o.acts));
   ok(o.opts.seated === car && o.parent === car && o.acts[0].at, 'the action at 2 s lost the seat: ' + JSON.stringify([o.opts.seated, o.parent, o.acts[0].at]));
@@ -12091,7 +12133,7 @@ check('drive pose: deleting the car stands the driver up', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const { car, man } = await sitDriver(p);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
-  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Drive').click(); await settle(p, 300);
   ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: not driving');
   await p.evaluate(i => { const S = window.__shotref; S.select(i); document.activeElement && document.activeElement.blur(); }, car);
   await p.keyboard.press('Delete'); await settle(p, 500);
@@ -12110,14 +12152,14 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   for (const l of ['Drive', 'Duck', 'Film with a phone', 'Talk on the phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
   const lowest = async () => Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, man)));
   for (const [label, key] of [['Duck', 'duck'], ['Film with a phone', 'film']]) {
-    await poseBtnL(p, label).click(); await settle(p, 300);
+    await exactPoses(p); await poseBtnL(p, label).click(); await settle(p, 300);
     ok((await objOf(p, man)).opts.pose === key, label + ' did not set the pose');
     ok(Math.abs(await lowest()) < 0.02, label + ': the feet are off the floor: ' + await lowest());
   }
-  await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
   const j = await jointsOf(p, man, 0);
   ok(j.rHand[1] > j.head[1] - 0.1 && j.rHand[1] < j.head[1] + 0.2 && j.rHand[2] > j.head[2] + 0.25 && j.rHand[2] < j.head[2] + 0.5, 'Film: the phone hand is not in front of the face: hand ' + j.rHand + ' head ' + j.head);
-  await poseBtnL(p, 'Duck').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Duck').click(); await settle(p, 300);
   const d = await jointsOf(p, man, 0);
   ok(d.head[1] < 1.5 && d.lHand[1] > d.head[1] - 0.05 && d.rHand[1] > d.head[1] - 0.05, 'Duck: crouched with the hands over the head: head ' + d.head + ' hands ' + d.lHand + ' ' + d.rHand);
   const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
@@ -12127,7 +12169,7 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   ok((await objOf(p, id)).opts.pose === 'duck', 'the Duck pose did not survive reopening');
   ok(Math.abs(Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, id)))) < 0.02, 'after reopening the feet are off the floor');
   await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
-  await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
   const text2 = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
   await openFile(p, 'film.shotref.json', text2); await settle(p, 400);
@@ -12271,7 +12313,7 @@ check('convertible: the driver holds the wheel sitting upright', async ({ open }
   const p = await open(); await settle(p, 300);
   const { car, man } = await sitDriver(p);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
-  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Drive').click(); await settle(p, 300);
   ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: not driving');
   const j = await jointsOf(p, man, 0), w = await p.evaluate(i => window.__shotref.viewOf(i).steer, car);
   ok(w && w.R > 0.15 && w.R < 0.19, 'the car has no steering wheel: ' + JSON.stringify(w));
@@ -12661,7 +12703,7 @@ check('natural motion: the slider sits above Handheld in the Lens tab and one dr
 
 check('natural motion: each shot keeps its own', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await addShotUI(p); await settle(p, 200);
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 0.6; S.changed(true, true); }); await settle(p, 200);
   const nat = () => p.evaluate(() => window.__shotref.state.camera.natural);
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
@@ -12832,7 +12874,7 @@ check('demo: starting it during the quick tour and on the practice stage ends th
   noErrors(p);
 });
 
-check('first run: Watch a 30-second demo first opens the car chase, with no guide', async ({ freshContext }) => {
+check('first run: Look around in an example opens the car chase, with no guide', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
   await waitOpen(p, 'mStart');
@@ -12884,7 +12926,7 @@ check('demo: pausing, editing or leaving the camera view without a click also en
   }
 }, { serial: true });
 
-check('first run: Watch the demo asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
+check('first run: Look around in an example asks first when the scene is no longer the one the window appeared over', async ({ freshContext }) => {
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
   await waitOpen(p, 'mStart');
@@ -13210,7 +13252,7 @@ check('operator lag: deleting or hiding the subject leaves a still, clean pictur
 
 check('operator lag: each shot keeps its own', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await addShotUI(p); await settle(p, 200);
   await p.evaluate(() => { const S = window.__shotref; S.state.camera.lag = 0.6; S.changed(true, true); }); await settle(p, 200);
   const lag = () => p.evaluate(() => window.__shotref.state.camera.lag);
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
@@ -15818,7 +15860,7 @@ check('export: a big picture gives its graphics memory back a few seconds later'
 check('export: cancelling "Every shot" after the first video says that video was saved', async ({ freshContext }) => {
   const p = await desktopPage(freshContext); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 2; S.changed(true, true); });
-  await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  await addShotUI(p); await settle(p, 150);
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoAll');
   await p.waitForFunction(() => /Shot 2 of 2/.test(document.querySelector('#exTxt').textContent) && /frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 60000 });
   await p.click('#exCancel'); await settle(p, 800);
@@ -17568,7 +17610,7 @@ check('AI camera_feel and set_focus: handheld and natural motion amounts, depth 
   ok(r.on.ok && r.d.on && !r.d.auto && r.d.fstop === 1.4 && Math.abs(r.fd - 12) < 0.3, 'focus on Bo: ' + JSON.stringify([r.on, r.d, r.fd]));
   ok(!r.behind.ok && /behind the camera/.test(r.behind.text) && r.aim.ok && r.auto === true && r.off.ok && r.offOn === false, 'behind, aim and off: ' + JSON.stringify([r.behind.text, r.auto, r.offOn]));
   ok(r.rack.ok && JSON.stringify(r.rd) === '[[6,6,12],true,false]' && /Focus by key/.test(r.rack.text), 'a rack focus by key: ' + JSON.stringify([r.rack, r.rd]));
-  ok(r.style.ok && /shaded and clay/.test(r.style.text) && /focus distance by key 0 s 6 m .* 4 s 1[12][.\d]* m .*not shown in the depth style/.test(r.text), 'the style is named: ' + JSON.stringify([r.style.text, r.text]));
+  ok(r.style.ok && /shaded and clay/.test(r.style.text) && /pull focus: starts on "\w+", to "\w+" at 2 s over 2 s .*not shown in the depth style/.test(r.text) /* (UX2: a focus by key on items is Pull focus now, so the text names them) */, 'the style is named: ' + JSON.stringify([r.style.text, r.text]));
   noErrors(p);
 });
 
@@ -17641,7 +17683,7 @@ check('AI scene text: the camera rig, feel, focus, render style, groups and the 
   ok(r.d[0] === 'Camera rig: not mounted, no subject, handheld off, natural motion off, operator lag off.' && r.d[1] === 'Focus: depth of field off.' && r.d[2] === 'Look: render style shaded, motion between keys smooth, shadows on.' && r.d[3] === null && r.d[4] === null, 'a new scene: ' + JSON.stringify(r.d));
   ok(r.m === 'Camera rig: mounted at the eyes of "Ann" (point of view), no subject, handheld 0.5, natural motion 1 (not used while mounted on a spot), operator lag off.', 'mounted: ' + r.m);
   ok(r.f === 'Camera rig: not mounted, keeps aiming at "Bo" and follows them, handheld 0.5, natural motion 1, operator lag 0.5.', 'lock-on: ' + r.f);
-  ok(/^Focus: depth of field on, f\/2, blur strength 3, focus distance [\d.]+ m\.$/.test(r.fo), 'focus: ' + r.fo);
+  ok(/^Focus: depth of field on, f\/2, blur strength 3, Follow Focus stays on "Bo"\.$/.test(r.fo) /* (UX2: focus on an item follows it) */, 'focus: ' + r.fo);
   ok(r.g[0] === 'Groups: "Crew" ("Ann", "Bo").' && r.g[1] === 'Location photo behind the scene: see-through 40%, ground hidden, not in exports.', 'groups and photo: ' + JSON.stringify(r.g));
   ok(/^Scene changes since you last saw it/.test(r.diff) && /handheld 1/.test(r.diff) && !/Focus:|Look:|Items/.test(r.diff), 'only the rig line changed: ' + r.diff);
   noErrors(p);
@@ -19469,8 +19511,8 @@ check('UX 1.13: the editor view cannot orbit or pan below the floor', async ({ o
   await p.evaluate(() => window.__shotref.setEditCam([0, -5, 1], [0, -5.5, 0])); await settle(p, 300); /* camera and target both under it, as a pan would leave them */
   y = await p.evaluate(() => window.__shotref.editCamPos()[1]);
   ok(y >= 0.099, 'a view panned under the floor is lifted above it, eye at ' + y);
-  /* a long upward drag orbits the view down: it stops at the floor */
-  const box = await p.evaluate(() => { const r = document.querySelector('#c').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 40 }; });
+  /* a long upward drag orbits the view down: it stops at the floor; it starts on empty floor left of the man (in the middle it met his head once the view grew with the thin time bar) */
+  const box = await p.evaluate(() => { const r = document.querySelector('#c').getBoundingClientRect(); return { x: r.left + r.width * 0.2, y: r.top + 40 }; });
   await p.evaluate(() => window.__shotref.setEditCam([6, 3, 6], [0, 0.2, 0])); await settle(p, 300);
   const y0 = await p.evaluate(() => window.__shotref.editCamPos()[1]);
   await p.mouse.move(box.x, box.y + 200); await p.mouse.down(); await p.mouse.move(box.x, box.y - 30, { steps: 10 }); await p.mouse.up();
@@ -19509,7 +19551,7 @@ check('UX 1.13: File > New opens in step 1 Build, and Ctrl+N runs New', async ({
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
   await p.keyboard.press('Control+n');
   await p.waitForSelector('#mStart:not(.hidden)', { timeout: 3000 }).catch(() => { throw new Error('Ctrl+N did not open New'); });
-  await p.dblclick('#startGrid .card[data-kind="empty"]');
+  await p.click('#startGrid .card[data-kind="empty"]');
   if (await p.evaluate(() => !document.querySelector('#mConfirm').classList.contains('hidden'))) await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 0);
   await settle(p, 200);
@@ -19522,7 +19564,7 @@ check('UX 1.13 desktop: Ctrl+N over unsaved changes asks to save first', async (
   await p.evaluate(() => document.activeElement && document.activeElement.blur());
   await p.keyboard.press('Control+n');
   await p.waitForSelector('#mStart:not(.hidden)');
-  await p.dblclick('#startGrid .card[data-kind="empty"]');
+  await p.click('#startGrid .card[data-kind="empty"]');
   await p.waitForSelector('#mConfirm:not(.hidden)');
   ok(/save changes/i.test(await p.textContent('#cfTitle')), 'expected the Save changes question');
 });
@@ -19669,7 +19711,8 @@ check('UX 1.13: Change shows Starts at / Ends at; Stretch to whole shot; a late 
   const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; S.changed(true, true); const c = S.evalObj(o, 0).p; S.drawPath(o.id, [[c[0], c[2] + 2]], false, 'new'); S.select(o.id); return o.id; });
   await settle(p, 300);
   const keys = () => p.evaluate(id => window.__shotref.state.objects.find(x => x.id === id).keys.map(k => k.t), id);
-  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Change').click()); await settle(p, 200);
+  /* UX2 (15): Doing now has Change buttons of its own; this one is the path's, under Move & face */
+  await p.evaluate(() => [...document.querySelectorAll('#props button:not([data-change])')].find(b => b.textContent === 'Change').click()); await settle(p, 200);
   const rows = await p.evaluate(() => [...document.querySelectorAll('#props .row label')].map(l => l.textContent));
   ok(rows.includes('Starts at') && rows.includes('Ends at'), 'Change did not show the fields: ' + rows.join('|'));
   await p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === 'Ends at'), i = r.querySelector('input'); i.value = '4'; i.dispatchEvent(new Event('change')); });
@@ -19728,11 +19771,12 @@ check('UX 1.13: a selected person\'s walk points are handles: "Drag to move this
 });
 check('UX 1.13: Reset view (Home) in the view toolbar puts the editor view back', async ({ open }) => {
   const p = await open(); await settle(p, 400);
-  ok(await p.getAttribute('#bHome', 'data-tip') === 'Reset view (Home)', 'button tip: ' + await p.getAttribute('#bHome', 'data-tip'));
-  await p.click('#bHome'); await settle(p, 200);
+  await p.click('#bViewMenu'); ok(await p.innerText('#ctxMenu [data-cmd=reset] kbd') === 'Home', 'Reset shortcut in View');
+  await p.keyboard.press('Escape');
+  await menuCmd(p, '#bViewMenu', 'reset'); await settle(p, 200);
   const home = await p.evaluate(() => window.__shotref.editCamPos());
   await p.evaluate(() => window.__shotref.setEditCam([20, 9, -14], [3, 0, 3])); await settle(p, 200);
-  await p.click('#bHome'); await settle(p, 200);
+  await menuCmd(p, '#bViewMenu', 'reset'); await settle(p, 200);
   const a = await p.evaluate(() => window.__shotref.editCamPos());
   ok(a.every((v, i) => Math.abs(v - home[i]) < 1e-3), 'the button did not reset the view: ' + JSON.stringify([home, a]));
   await p.evaluate(() => window.__shotref.setEditCam([20, 9, -14], [3, 0, 3])); await blurAll(p); await settle(p, 200);
@@ -19752,6 +19796,7 @@ check('UX 1.13: the Pose section has Moves (In place, Walk, Run) and Poses; a mo
   ok(JSON.stringify(s.on) === '["In place","Relaxed"]' && !s.off.length, 'in place: ' + JSON.stringify(s));
   const pose = () => p.evaluate(id => window.__shotref.state.objects.find(x => x.id === id).opts.pose, id);
   const click = t => p.evaluate(t => [...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === t).click(), t);
+  await p.evaluate(() => window.__shotref.setPref('askBox', false)); await settle(p, 200); /* (with the box on, Walk asks where to since UX review 10: checked in "UX2 walk") */
   await click('Walk'); await settle(p, 200);
   s = await panel();
   ok(await pose() === 'walk' && JSON.stringify(s.on) === '["Walk","Relaxed"]' && JSON.stringify(s.off) === '["Sit","Crouch","Drive","Duck"]', 'Walk: ' + JSON.stringify(s));
@@ -19801,7 +19846,7 @@ check('UX 1.13: the first run shows only the start screen; picking a set starts 
     cards: document.querySelectorAll('#startGrid .card').length, tour: window.__shotref.tour.active() }));
   ok(t.open.join() === 'mStart' && !t.tourBox && !t.tour, 'something else showed on the first run: ' + JSON.stringify(t));
   ok(t.h === 'Make a reference clip for your AI video' && t.line === 'Block the shot. Move the camera. Guide the AI.' && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
-  ok(t.links.join() === 'Watch a 30-second demo first,Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
+  ok(t.links.join() === 'Show me how, step by step,Look around in an example (car chase),Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
   await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400);
   const g = await tourBits(p);
   ok(g.id === 'g-add' && g.text === 'Add people and props: click one on the left, then click the floor.' && g.count === '1 of 3', 'the guide did not start at step 1: ' + JSON.stringify(g));
@@ -19851,15 +19896,15 @@ check('UX 1.13: the guide moves on as you do each step, through the real control
   ok(await p.evaluate(() => !document.querySelector('#right .movegrid')) && await framed(p, '#stepSeg [data-step=frame]'), 'step 2 with the moves off screen does not point at 2 Frame');
   await p.click('#stepSeg [data-step=frame]'); await settle(p, 700);
   ok(await framed(p, '#right .movegrid'), 'after 2 Frame, step 2 does not point at the camera moves');
-  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click();
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); /* (applied at once: the guide hides the box) */
   await p.waitForFunction(() => window.__shotref.tour.current() && window.__shotref.tour.current().stop.id === 'g-export', null, { timeout: 3000 }).catch(() => { throw new Error('a camera move did not move the guide on'); });
   await settle(p, 500);
   g = await tourBits(p);
-  ok(g.text === 'Click 3 Export, then Export video.' && g.count === '3 of 3', 'step 3: ' + JSON.stringify(g));
+  ok(g.text === 'Click 3 Export, then Export for AI to get the video, prompt and first and last frames in one zip.' && g.count === '3 of 3', 'step 3: ' + JSON.stringify(g));
   ok(await framed(p, '#bExport'), 'step 3 does not point at 3 Export');
   await p.click('#bExport'); await settle(p, 700);
-  ok(await framed(p, '#xoVideo'), 'after 3 Export, step 3 does not point at Export video');
-  await p.click('#xoVideo'); await settle(p, 300);
+  ok(await framed(p, '#xoAI'), 'after 3 Export, step 3 does not point at Export for AI');
+  await p.click('#xoAI'); await settle(p, 300);
   ok(await p.evaluate(() => !document.querySelector('#mExport').classList.contains('hidden') && (!window.__shotref.tour.active() || getComputedStyle(document.querySelector('#tour')).visibility === 'hidden')), 'the guide is drawn over the export window');
   await p.waitForFunction(() => !window.__shotref.tour.exporting(), null, { timeout: 60000 });
   await settle(p, 300);
@@ -19879,13 +19924,13 @@ check('UX 1.13: Follow a person in Camera moves sets Keep in frame and Move with
   await p.selectOption('#right [data-role=follow-who]', who.id);
   ok(await p.evaluate(() => !window.__shotref.state.camera.follow), 'picking from the list alone started following');
   const before = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
-  await p.locator('#right [data-role=follow-row] button').click(); await settle(p, 300);
+  await p.locator('#right [data-role=follow-row] button').click(); await settle(p, 300); await askDoIt(p); /* (each is shown first since the 1.21 review, finding 11) */
   let c = await p.evaluate(() => { const c = window.__shotref.state.camera; return { look: c.lookAtId, follow: c.follow, keys: c.keys.length, on: document.querySelector('#right [data-role=follow-row] button').classList.contains('on'), info: document.querySelector('#hud .shotdesc').textContent }; });
   ok(c.look === who.id && c.follow === true && c.on, 'Follow a person did not follow: ' + JSON.stringify(c));
   ok(c.info.endsWith('Following ' + who.name), 'info line: ' + c.info);
   const after = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
   ok(after.every((v, i) => Math.abs(v - before[i]) < 1e-3), 'the camera jumped: ' + JSON.stringify([before, after]));
-  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); await settle(p, 300);
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); await settle(p, 300); await askDoIt(p);
   c = await p.evaluate(() => ({ follow: window.__shotref.state.camera.follow, info: document.querySelector('#hud .shotdesc').textContent }));
   ok(c.follow && c.info.endsWith('Following ' + who.name + ' · dolly in'), 'a move on top: ' + JSON.stringify(c));
   const k0 = await p.evaluate(() => ({ keys: JSON.stringify(window.__shotref.state.camera.keys), undo: window.__shotref.history.length, at: window.__shotref.history.at }));
@@ -19893,20 +19938,20 @@ check('UX 1.13: Follow a person in Camera moves sets Keep in frame and Move with
   const k1 = await p.evaluate(() => ({ keys: JSON.stringify(window.__shotref.state.camera.keys), undo: window.__shotref.history.length, at: window.__shotref.history.at }));
   ok(k1.keys === k0.keys && k1.undo === k0.undo && k1.at === k0.at, 'a second Follow click changed the move or made an undo step');
   /* the Shot tab says the same in its words */
-  await p.locator('#right .tabs button', { hasText: 'Shot' }).click(); await settle(p, 300);
+  await p.locator('#props .tabs button', { hasText: 'Shot' }).click(); /* (the camera panel's own tabs: the right panel has a tab with the word shot too since UX review B) */ await settle(p, 300);
   const labels = await p.evaluate(() => [...document.querySelectorAll('#props label')].map(l => l.textContent));
   ok(labels.includes('Keep in frame') && labels.includes('Move with them') && !labels.includes('Look at') && !labels.includes('Follow subject'), 'Shot tab labels: ' + labels.join(' | '));
   ok(await p.evaluate(() => ![...document.querySelectorAll('#props button')].some(b => b.textContent === 'Back to editor')), 'Back to editor is still in the Shot camera card');
-  await p.locator('#right .tabs button', { hasText: 'Move' }).click(); await settle(p, 300);
+  await p.locator('#props .tabs button', { hasText: 'Move' }).click(); await settle(p, 300);
   await p.evaluate(() => window.__shotref.setT(0.4)); await settle(p, 100);
   const at = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
-  await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300);
+  await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300); await askDoIt(p);
   c = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return { follow: c.follow, keys: c.keys.length, p: S.evalCam(S.T).p, p2: S.evalCam(S.T + 1).p, info: document.querySelector('#hud .shotdesc').textContent }; });
   ok(!c.follow && c.keys === 0 && !/Following/.test(c.info), 'Static did not stop following: ' + JSON.stringify(c));
   /* an unfollowed zoom stopped half way keeps the half-way framing */
   await p.evaluate(() => { const S = window.__shotref; S.applyMove('zoomIn'); S.setT(S.state.settings.duration / 2); });
   const mid = await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); return { p: e.p, f: e.f }; });
-  await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300);
+  await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300); await askDoIt(p);
   const st2 = await p.evaluate(() => { const S = window.__shotref, e = S.evalCam(S.T); return { p: e.p, f: e.f }; });
   ok(Math.abs(st2.f - mid.f) < 0.01 && st2.p.every((v, i) => Math.abs(v - mid.p[i]) < 1e-3), 'Static jumped back to the start framing: ' + JSON.stringify([mid, st2]));
   ok(c.p.every((v, i) => Math.abs(v - at[i]) < 1e-3) && c.p2.every((v, i) => Math.abs(v - at[i]) < 1e-3), 'Static did not keep the camera where it was: ' + JSON.stringify([at, c.p, c.p2]));
@@ -19950,7 +19995,7 @@ check('UX 1.13: a camera move or a key does not open the tracks; a project with 
   const geo = () => p.evaluate(() => ({ open: window.__shotref.tour.tracksOpen(), closed: document.querySelector('#tl').classList.contains('closed'), vp: Math.round(document.querySelector('#vp').getBoundingClientRect().bottom), play: Math.round(document.querySelector('#bPlay').getBoundingClientRect().top) }));
   const a = await geo();
   ok(!a.open && a.closed, 'a new scene opened with tracks: ' + JSON.stringify(a));
-  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); await settle(p, 500);
+  await p.locator('#right .movegrid button', { hasText: 'Dolly in' }).click(); await settle(p, 300); await askDoIt(p); await settle(p, 300); /* (a move is shown first since the 1.21 review, finding 11) */
   const b = await geo();
   ok(!b.open && b.closed && b.vp === a.vp && b.play === a.play, 'the camera move moved the screen: ' + JSON.stringify([a, b]));
   const st = await stateOf(p);
@@ -19969,7 +20014,7 @@ check('UX 1.13: Help opens on How do I…; Show me switches to the right place a
   const h = await p.evaluate(() => ({ title: document.querySelector('#mHelpT').textContent, tabs: [...document.querySelectorAll('#helpTabs button')].map(b => b.textContent), on: document.querySelector('#helpTabs .on').textContent,
     rows: [...document.querySelectorAll('#howList .howrow')].map(r => r.querySelector('span').textContent + '|' + r.querySelector('button').textContent), how: !document.querySelector('#helpHow').hidden }));
   ok(h.title === 'Help' && h.tabs.join() === 'How do I…,Shortcuts,Tour' && h.on === 'How do I…' && h.how, 'Help window: ' + JSON.stringify(h));
-  ok(h.rows.join() === ['Make someone walk', 'Make the camera follow a person', 'Give the camera a move', 'Change the lens', 'Make it rain or snow', 'Take a picture of one moment', 'Export a video for the AI model', 'Save and reopen my work'].map(x => x + '|Show me').join(), 'rows: ' + h.rows.join());
+  ok(h.rows.join() === ['Make someone walk', 'Make the camera follow a person', 'Give the camera a move', 'Change the lens', 'Make it rain or snow', 'Take a picture of one moment', 'Export a video and prompt for AI', 'Save and reopen my work'].map(x => x + '|Show me').join(), 'rows: ' + h.rows.join());
   await p.click('#htTour'); await settle(p, 100);
   ok(await p.evaluate(() => !document.querySelector('#helpQuick').hidden && document.querySelectorAll('#helpQuick ol.steps li').length === 7 && document.querySelector('#helpTourQuick').offsetWidth > 0), 'the Tour tab has no tour button or Quick start steps');
   const show = async (k, sel, what) => {
@@ -20003,7 +20048,7 @@ check('UX 1.13: Help opens on How do I…; Show me switches to the right place a
   await show('lens', '#right [data-role=lens]');
   ok(await p.evaluate(() => window.__shotref.getPref('camTab') === 'lens'), 'lens: not on the Lens tab');
   await p.keyboard.press('Escape'); await settle(p, 150);
-  await show('export', '#xoVideo');
+  await show('export', '#xoAI');
   await p.keyboard.press('Escape'); await settle(p, 150);
   await show('picture', '#modeSeg [data-mode=still]');
   await p.keyboard.press('Escape'); await settle(p, 150);
@@ -20094,13 +20139,13 @@ check('UX 1.13 batch 3a: the prompt places two people in one third against each 
   noErrors(p);
 });
 
-check('UX 1.13 batch 3a: the Take menu explains takes in one line; New take says "Now on Take 2, a copy of Take 1."', async ({ open }) => {
+check('UX 1.13 batch 3a: the Take menu explains takes in one line; New take names the original and offers Compare', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#bTake'); await settle(p, 150);
+  await p.click('#shotBar .add', { button: 'right' }); await settle(p, 150);
   const m = await p.evaluate(() => ({ head: document.querySelector('#ctxMenu .head').textContent, note: (document.querySelector('#ctxMenu .mnote') || {}).textContent }));
   ok(m.head === 'Takes' && m.note === 'Each take is a full copy of the scene and its shots.', 'menu header: ' + JSON.stringify(m));
   await p.click('#ctxMenu [data-cmd=newtake]'); await settle(p, 200);
-  ok(await toastText(p) === 'Now on Take 2, a copy of Take 1.', 'toast: ' + await toastText(p));
+  ok(await toastText(p) === 'Take 2 is ready. Change what you like; Take 1 stays as it is.Compare with Take 1', 'toast: ' + await toastText(p));
   noErrors(p);
 });
 
@@ -20117,7 +20162,7 @@ check('UX 1.13 batch 3a: Delete and Clear move messages have Undo; the undo says
   await p.evaluate(() => { window.__shotref.applyMove('dollyIn'); window.__shotref.select('camera'); }); await settle(p, 300);
   await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent.trim() === 'Clear move'); b.click(); }); await settle(p, 250);
   const c = await p.evaluate(() => ({ text: document.querySelector('#toast').firstChild.textContent, btns: [...document.querySelectorAll('#toast button')].map(b => b.textContent), keys: window.__shotref.state.camera.keys.length }));
-  ok(c.text === 'Camera move cleared' && c.btns.join() === 'Undo' && c.keys === 0, 'clear message: ' + JSON.stringify(c));
+  ok(c.text === 'Camera move cleared. It still turns after Man 1.' && c.btns.join() === 'Undo' && c.keys === 0, 'clear message: ' + JSON.stringify(c));
   await p.click('#toast button'); await settle(p, 250);
   ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) === 2 && await toastText(p) === 'Undo: clear camera move', 'undo of Clear move: ' + await toastText(p));
   /* an Undo button whose step is no longer the latest does nothing */
@@ -20133,11 +20178,12 @@ check('UX 1.13 batch 3a: Delete and Clear move messages have Undo; the undo says
 check('UX 1.13 batch 3a: a camera move over another says which it replaced, only when there was one', async ({ open }) => {
   const p = await open(); await promptScene(p);
   await p.evaluate(() => window.__shotref.applyMove('orbitL')); await settle(p, 150);
-  ok(await toastText(p) === 'Orbit left added. The camera goes round Man 1 and keeps them in frame. Press Space to play.', 'first move: ' + await toastText(p));
+  /* (each has Undo since the 1.21 review, finding 11) */
+  ok(await toastText(p) === 'Orbit left added. The camera goes round Man 1 and keeps them in frame. Press Space to play.Undo', 'first move: ' + await toastText(p));
   await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 150);
-  ok(await toastText(p) === 'Dolly in replaced Orbit left. Press Space to play.', 'second move: ' + await toastText(p));
+  ok(await toastText(p) === 'Dolly in replaced Orbit left. Press Space to play.Undo', 'second move: ' + await toastText(p));
   await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 150);
-  ok(await toastText(p) === 'Dolly in added. Press Space to play.', 'the same move again: ' + await toastText(p));
+  ok(await toastText(p) === 'Dolly in added. Press Space to play.Undo', 'the same move again: ' + await toastText(p));
   noErrors(p);
 });
 
@@ -20225,11 +20271,11 @@ check('UX 1.13 batch 3b: a person\'s right-click menu says Look into the lens, T
   noErrors(p);
 });
 
-check('UX 1.13 batch 3b follow-ups: the gear menu says Help; How do I… has its note; the first-run start screen shows the three steps', async ({ open, freshContext }) => {
+check('UX 1.13 batch 3b follow-ups: the ? menu says How do I; How do I… has its note; the first-run start screen shows the three steps', async ({ open, freshContext }) => {
   const p = await open();
-  const items = await p.evaluate(() => { document.querySelector('#bMenu').click(); return [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent); });
+  const items = await p.evaluate(() => { document.querySelector('#bHelp').click(); return [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent); });
   await p.keyboard.press('Escape');
-  ok(items.includes('help=Help') && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
+  ok(items.includes('help=How do I…') /* (UX2 fix B look: named for what it opens) */ && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
   await gearCmd(p, 'help'); await settle(p, 200);
   ok(await p.evaluate(() => { const n = document.querySelector('#howNote'); return n.textContent === 'Show me points at the control on screen.' && n.getClientRects().length > 0 && n.previousElementSibling.id === 'howList'; }), 'How do I note');
   /* a later start screen (File > New) has no step row */
@@ -20779,10 +20825,11 @@ check('panels: Placement is the first section of an item panel in both modes, ab
   await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300);
   ok(await first() === 'Placement', 'Advanced item panel: ' + JSON.stringify(await heads()));
   await p.evaluate(() => { const S = window.__shotref; S.select(S.addObject('person').id); }); await settle(p, 300);
-  ok(await first() === 'Placement', 'Advanced person panel: ' + JSON.stringify(await heads()));
+  /* Ali chose Appearance first for people alone. The redundant camera heading is gone. */
+  ok((await heads()).slice(0,3).join() === 'Appearance,Doing now,Position', 'Advanced person panel: ' + JSON.stringify(await heads()));
   for (const tab of ['shot', 'move', 'lens']) {
     await p.evaluate(t => { const S = window.__shotref; S.setPref('camTab', t); S.select('camera'); }, tab); await settle(p, 300);
-    ok(await first() === 'Shot camera' && (await heads()).pop() === 'Placement', 'camera ' + tab + ' tab: ' + JSON.stringify(await heads()));
+    ok(await first() === ({ shot: 'Framing', move: 'Camera move', lens: 'Lens' })[tab] && (await heads()).pop() === 'Placement', 'camera ' + tab + ' tab: ' + JSON.stringify(await heads()));
   }
   ok((await heads()).filter(x => x === 'Placement').length === 1, 'the camera Placement shows once');
   await p.evaluate(() => window.__shotref.setSimple(true)); await settle(p, 300);
@@ -20873,15 +20920,15 @@ check('camera preview right-click offers the aspect (and the usual size once res
   await p.locator('#ctxMenu').getByText('Preview at its usual size').click(); await settle(p, 200);
   ok(await p.evaluate(() => window.__shotref.getPref('pipScale', null)) === null, 'the usual size is back');
   /* Look from the shot camera */
-  ok(await p.locator('#bViewCam').isVisible(), 'the build view has the button');
-  await p.click('#bViewCam'); await settle(p, 400);
+  ok(await p.locator('#bViewMenu').isVisible(), 'the build view has the button');
+  await menuCmd(p, '#bViewMenu', 'from'); await settle(p, 400);
   const r = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(S.T), e = S.edView(); return { c: c.p, tg: c.tg, e }; });
   ok(!r.e.body, 'the camera body hides while the view stands in it');
   ok(Math.hypot(r.e.tg[0] - r.tg[0], r.e.tg[1] - r.tg[1], r.e.tg[2] - r.tg[2]) < 0.01, 'it looks at the aim point: ' + JSON.stringify(r));
   ok(Math.hypot(r.e.p[0] - r.c[0], r.e.p[1] - r.c[1], r.e.p[2] - r.c[2]) < 0.01, 'the build view stands at the camera: ' + JSON.stringify(r));
   ok(/looks from the shot camera/.test(await p.evaluate(() => document.querySelector('#toast').textContent)), 'no message');
   await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 200);
-  ok(!(await p.locator('#bViewCam').isVisible()), 'the button hides in the camera view');
+  ok(!(await p.locator('#bViewMenu').isVisible()), 'the button hides in the camera view');
   noErrors(p);
 });
 check('assistant: roads take a length (add and change, metres as they stand, kept in range), only roads take it, and the scene text says how long a road is', async ({ open }) => {
@@ -21220,6 +21267,7 @@ check('bikes: the prompt says who rides or pedals, the Ride pose shows only on a
   ok(st.camera.mount === bike && st.camera.mountSpot === 'dash', 'the camera is not on the handlebars: ' + JSON.stringify([st.camera.mount, st.camera.mountSpot]));
   ok(/handlebar camera view/.test(await p.evaluate(() => window.__shotref.promptText())), 'the prompt does not call it a handlebar camera');
   await p.evaluate(i => { const S = window.__shotref; S.select(i); }, man); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); await settle(p, 200); await p.locator('#props button', { hasText: /^Change$/ }).first().click(); await settle(p, 200); /* (UX2 16: Get off and the poses open in the panel with Change where the box is off; else the box has them) */
   await p.click('#props button:has-text("Get off")'); await settle(p, 300);
   const m = await objOf(p, man);
   ok(!m.parent && !m.opts.seated && m.opts.pose === 'stand', 'Get off left them on the bike: ' + JSON.stringify([m.parent, m.opts]));
@@ -21829,24 +21877,22 @@ check('trying models out leaves nothing behind: opening a project frees the ones
   ok(r.kept === 't1,t4,t5' && r.undo === 't1', 'the deleted one can still be undone, the newest two wait, then all unused ones go: ' + JSON.stringify(r));
 });
 
-check('Size goes from a twentieth to twenty times on the slider, with normal size in the middle, and any size from 0.01 up to 250 m can be typed', async ({ open }) => {
+/* UX2 24 replaces the multiplier slider. Keep its range, shape, precision, invalid input, upper bound and Advanced checks. */
+check('Size in metres keeps the full range and thin proportions in Simple and Advanced', async ({ open }) => {
   const p = await open();
-  const r = await p.evaluate(async () => {
-    const S = window.__shotref, rest = () => new Promise(r => setTimeout(r, 80)), o = S.addObject('box', {}); o.base.s = [1, 2, 1]; S.select(o.id); S.changed(true, true); await rest();
-    const row = () => document.querySelector('#props [data-role=size]'), range = () => row().querySelector('input[type=range]'), box = () => row().querySelector('input[type=text]');
-    const drag = async f => { const e = range(); e.value = f(+e.min, +e.max); e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); await rest(); return S.state.objects.find(x => x.id === o.id).base.s.slice(); };
-    const type = async v => { const e = box(); e.focus(); e.value = v; e.dispatchEvent(new Event('change')); e.blur(); await rest(); return S.state.objects.find(x => x.id === o.id).base.s.slice(); };
-    const out = { start: box().value, mid: Math.abs(+range().value - (+range().min + +range().max) / 2) < 0.02 };
-    out.big = await drag((a, b) => b); out.small = await drag((a, b) => a); out.one = await drag((a, b) => (a + b) / 2);
-    out.typed = await type('37.5'); out.shown = box().value; out.pinned = +range().value === +range().max; out.tiny = await type('0.001'); out.huge = await type('99999'); out.told = document.querySelector('#toast').textContent; o.base.s = [1, 0.01, 1]; S.syncScene(); S.changed(true, true); await rest(); await type('0.05'); out.thin = await type('1'); await type('99999'); out.bad = await type('abc'); out.back = box().value;
-    return out;
-  });
+  await p.evaluate(() => { const S = window.__shotref, o = S.addObject('box'); o.base.s = [1, 2, 1]; S.select(o.id); S.changed(true, true); });
+  const w = '#props [data-role=size] input:first-of-type', type = async v => {
+    const e = p.locator(w).first(); await e.fill(v); await e.press('Enter'); await settle(p, 100);
+    return p.evaluate(() => window.__shotref.state.objects.at(-1).base.s);
+  };
   const is = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < b[i] * 0.011 + 1e-6);
-  ok(r.start === '1.00' && r.mid, 'normal size sits in the middle: ' + JSON.stringify(r));
-  ok(is(r.big, [20, 40, 20]) && is(r.small, [0.05, 0.1, 0.05]) && is(r.one, [1, 2, 1]), 'the slider\'s ends and middle, the shape kept: ' + JSON.stringify(r));
-  ok(is(r.typed, [37.5, 75, 37.5]) && r.shown === '37.50' && r.pinned, 'a typed size goes past the slider: ' + JSON.stringify(r));
-  ok(r.tiny[0] === 0.01 && Math.abs(r.huge[1] - 250) < 1 && /as big as it goes: 250 m/.test(r.told) && Math.abs(r.thin[1] - 0.01) < 1e-6 && r.bad[0] === 250 && r.back === '250.00', 'an item stops at 250 m, a thin one keeps its shape, nonsense is ignored: ' + JSON.stringify(r));
-  await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300); ok(await p.evaluate(() => !!document.querySelector('#props [data-role=size] input[type=range]')), 'Advanced has the same control');
+  for (const v of [20, 0.05, 1, 37.5, 0.01]) ok(is(await type(String(v)), [v, 2 * v, v]) && await p.locator(w).first().inputValue() === v.toFixed(2), 'wrong size at ' + v);
+  ok(is(await type('99999'), [125, 250, 125]) && /as big as it goes: 250 m/.test(await toastText(p)), 'size cap');
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.at(-1).base.s = [1, 0.01, 1]; S.changed(true, true); }); await settle(p, 200);
+  await type('0.05'); ok(is(await type('1'), [1, 0.01, 1]), 'thin shape'); await type('99999');
+  ok(is(await type('abc'), [250, 2.5, 250]) && await p.locator(w).first().inputValue() === '250.00', 'invalid size');
+  await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300);
+  ok(await p.locator(w).count() === 3, 'Advanced lacks metre fields'); noErrors(p);
 });
 
 /* ---- part colours of imported models (src/paint.js; fixtures chair.glb by Kenney and hatchback.glb by Kay Lousberg, both CC0 from Poly Pizza) ---- */
@@ -21970,7 +22016,9 @@ const askScene = () => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: {
 const askOpen = async (open, opts) => { const p = await open(opts); await settle(p, 300); await openFile(p, 'ask.shotref', JSON.stringify(askScene())); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'words'); S.setView('editor'); S.select('w', 'single'); }); await p.waitForSelector('#askIn', { state: 'visible' }); await settle(p, 200); return p; };
 const askType = async (p, s) => { await p.fill('#askIn', s); await settle(p, 350); };
 /* clicks the choices with these labels, one after another: a tile (opening More when one waits there) or, once it has a time, one of the times under the strip */
-const askPick = async (p, ...labels) => { for (const l of labels) { const re = new RegExp('^' + l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'), when = p.locator('#askFoot .pre').filter({ hasText: re }); if (await when.count()) { await when.first().click(); await settle(p, 250); continue; } const b = p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: re }) }).first(); if (!(await b.isVisible()) && await p.$('#askOpts .more')) await p.click('#askOpts .more'); await b.click(); await settle(p, 250); } };
+/* The full tiles open from the new slim row. Keep testing them, including More and their hover previews. */
+const openActions = async p => { if (await p.isVisible('#askAll')) { await p.click('#askAll'); await settle(p, 160); } };
+const askPick = async (p, ...labels) => { for (const l of labels) { await openActions(p); if (l === 'Edit its path') { await p.click('#askEdit'); await settle(p, 250); continue; } const re = new RegExp('^' + l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'), when = p.locator('#askFoot .pre').filter({ hasText: re }); if (await when.count()) { await when.first().click(); await settle(p, 250); continue; } const b = p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: re }) }).first(); if (!(await b.isVisible()) && await p.$('#askOpts .more')) await p.click('#askOpts .more'); await b.click(); await settle(p, 250); } };
 const askDoIt = async p => { await p.click('[data-role=ask-do]'); await settle(p, 350); };
 const askMake = async (p, ...labels) => { await askPick(p, ...labels); await askDoIt(p); };
 /* back to the start: Cancel when a sentence is ready, else Esc in the search */
@@ -21979,6 +22027,7 @@ const askEsc = async p => { if (await p.isVisible('[data-role=ask-cancel]')) awa
 const askSearch = async (p, s) => { if (!(await p.isVisible('#askIn'))) await askEsc(p); await askType(p, s); await p.press('#askIn', 'Enter'); await settle(p, 250); };
 /* the time fields under the strip: askTime(p, 2) or, for a walk, askTime(p, 1, 3); one time for a seat they walk to is when they sit (the second field) */
 const askTime = async (p, ...t) => { const f = p.locator('#askFoot .num input'), set = async (i, v) => { await f.nth(i).fill(String(v)); await f.nth(i).press('Enter'); await settle(p, 250); }; if (t.length > 1) await set(1, t[1]); await set(t.length < 2 && await p.locator('#askFoot [aria-label^="Sits at"], #askFoot [aria-label^="Gets "]').count() ? 1 : 0, t[0]); };
+const askTiles = async p => { await openActions(p); return askLabels(p); }; /* (a folded box makes no tiles: UX2 fix C Q16) */
 const askLabels = p => p.$$eval('#askOpts .opt .cap, #askFoot .pre', l => l.filter(x => !x.closest('#askOpts[hidden]')).map(x => x.textContent));
 const askWords = p => p.$$eval('.wl', ls => ls.map(l => (l.className.replace('wl', '').replace(' on', '').trim() + ' ' + l.querySelector('.wt').textContent + ' ' + l.querySelector('.ws').textContent).trim()));
 
@@ -21986,7 +22035,8 @@ check('ask box: there on a first start, without experimental features; its switc
   const p = await (await freshContext({ keepFolds: true })).open(); await settle(p, 300);
   const vis = () => p.evaluate(() => ['#askBox', '#rightTabs', '#words', '#props'].map(s => !!document.querySelector(s).offsetParent));
   ok((await vis()).join() === 'true,true,true,false', 'on by default, with Words first: ' + await vis());
-  await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); ok((await vis()).join() === 'true,true,false,true', 'the Settings tab shows the panel as it was: ' + await vis());
+  /* No selection has Scene instead of Settings. */
+  await p.click('#rightTabs [data-rt=scene]'); await settle(p, 200); ok((await vis()).join() === 'true,true,false,true', 'the Settings tab shows the panel as it was: ' + await vis());
   await p.click('#stepbar [data-step=export], [data-step=export]'); await settle(p, 400); ok((await vis()).join() === 'false,false,false,true', 'Export shows only its own panel: ' + await vis());
   await p.click('[data-step=build]'); await settle(p, 300); ok((await vis())[0], 'back in Build the box is there');
   await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400); ok((await vis()).slice(0, 3).join() === 'false,false,false', 'Still mode hides it: ' + await vis());
@@ -22001,6 +22051,8 @@ check('ask box: the camera picture keeps its place at the top right: pulled by i
   const a = await rect('#pipFrame'), g = await rect('#pipGrip'), x = (g[0] + g[2]) / 2, y = (g[1] + g[3]) / 2;
   await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 60, y - 30, { steps: 4 }); await p.mouse.up(); await settle(p, 300);
   const b = await rect('#pipFrame'); ok(b[1] === a[1] && b[2] === a[2] && b[2] - b[0] < a[2] - a[0] - 20, 'pulled smaller, its top right corner stays: ' + JSON.stringify([a, b]));
+  // UX2: the person's path tools start folded under Move & face.
+  if (await p.isVisible('#props .sec.closed:has-text("Move & face")')) await p.click('#props .sec.closed:has-text("Move & face") > h3');
   await p.locator('#props').getByRole('button', { name: /Draw .*path/ }).click(); await settle(p, 300);
   ok(!(await p.isVisible('#askBox')) && String(await rect('#pipFrame')) === String(b), 'drawing a path moved it: ' + JSON.stringify([b, await rect('#pipFrame')]));
   await p.keyboard.press('Escape'); await settle(p, 300);
@@ -22130,7 +22182,7 @@ check('ask box: the box, the camera picture and the hint never cover each other,
     await p.setViewportSize({ width: w, height: h }); await p.evaluate(([ar, v]) => { const S = window.__shotref; S.state.settings.aspect = ar; S.changed(true, true); S.setView(v); }, [ar, v]); await p.evaluate(() => window.__shotref.select('w', 'single')); await settle(p, 200);
     const look = () => p.evaluate(() => { const q = s => { const e = document.querySelector(s); if (!e || !e.offsetParent && getComputedStyle(e).position !== 'fixed') return null; const b = e.getBoundingClientRect(); return b.width ? b : null; }, hit = (a, b) => a && b && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1; const box = q('#askBox'), vp = q('#vp'), pip = q('#pipFrame'), hint = q('#hint'); return { box: !!box, inside: box && box.left >= vp.left && box.right <= vp.right && box.top >= vp.top, pip: hit(box, pip), hint: hit(box, hint), hp: hit(hint, pip) || hit(hint, q('#vpRight')), wide: document.querySelector('#words').scrollWidth > document.querySelector('#right').clientWidth, cut: [...document.querySelectorAll('#askBox .cap')].filter(x => x.offsetParent && x.scrollHeight > x.clientHeight + 1 && !/very long/.test(x.textContent)).map(x => x.textContent).join() }; });
     const see = async s => { const r = await look(); if (!r.box || !r.inside || r.pip || r.hint || r.hp || r.wide || r.cut) bad.push(w + 'x' + h + ' ' + ar + ' ' + v + ' ' + s + ' ' + JSON.stringify(r)); };
-    await see('tiles'); await p.click('#askOpts .more'); await settle(p, 200); await see('all tiles'); await askSearch(p, 'walk to table'); await settle(p, 250); await see('strip'); await askEsc(p);
+    await see('slim row'); await openActions(p); await see('tiles'); await p.click('#askOpts .more'); await settle(p, 200); await see('all tiles'); await askSearch(p, 'walk to table'); await settle(p, 250); await see('strip'); await askEsc(p);
   }
   ok(!bad.length, bad.join(' ; ')); ok(!(await p.evaluate(() => window.__pwn)), 'a name ran as markup'); noErrors(p);
 });
@@ -22254,7 +22306,7 @@ check('ask box: a preview never starts over or goes missing: pointed at and then
 
 check('ask box: what is on the screen is what gets done: a choice with no preview never leaves the last one playing, and Enter never does what is not shown', async ({ open }) => {
   const p = await askOpen(open), g = () => askGhost(p), tile = t => p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: new RegExp('^' + t + '$') }) }).first(), over = async t => { const b = await tile(t).boundingBox(); await p.mouse.move(b.x + 8, b.y + 8); await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 3 }); await settle(p, 450); };
-  await over('Wave'); ok((await g()).figures === 1, 'Wave is shown'); await over('Point\u2026'); ok((await g()).figures === 0, 'and gone on the next choice: ' + JSON.stringify(await g()));
+  await openActions(p); await over('Wave'); ok((await g()).figures === 1, 'Wave is shown'); await over('Point\u2026'); ok((await g()).figures === 0, 'and gone on the next choice: ' + JSON.stringify(await g()));
   await p.evaluate(() => window.__shotref.setView('camera')); await askPick(p, 'Wave'); const cv = await (await p.$('#c')).boundingBox(), was = await p.evaluate(() => JSON.stringify(window.__shotref.state)); await p.mouse.move(cv.x + cv.width / 2, cv.y + 160); await p.mouse.down(); await p.mouse.move(cv.x + cv.width / 2 + 80, cv.y + 170, { steps: 4 }); await p.mouse.up(); await p.mouse.wheel(0, 200); await settle(p, 250); ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === was && /This is a preview/.test(await p.textContent('#toast')), 'the camera view moved the real scene behind the preview'); await askEsc(p); await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 250);
   await askPick(p, 'Delete Woman 1'); await p.focus('[data-role=ask-do]'); await over('Wave'); ok((await g()).figures === 1 && !(await g()).gone.length, 'pointing at Wave shows a wave'); await p.keyboard.press('Enter'); await settle(p, 300); ok(await p.evaluate(() => !!window.__shotref.state.objects.find(o => o.id === 'w')), 'Enter deleted her while a wave was on the screen'); ok((await g()).gone.join() === 'w', 'it shows the delete instead'); await p.keyboard.press('Enter'); await settle(p, 350); ok(await p.evaluate(() => !window.__shotref.state.objects.find(o => o.id === 'w')), 'and the next Enter does it');
   /* a chair somebody sits on */
@@ -22272,26 +22324,27 @@ check('ask box: a seat taken part way through in a moving car goes along with it
   await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 2); await askDoIt(p); const gap = t => p.evaluate(t => { const S = window.__shotref, a = S.shownObj('w', t).p, b = S.shownObj('k', t).p; return [a[0] - b[0], a[2] - b[2], b[0]]; }, t);
   const a = await gap(3.4), b = await gap(5.5); /* (getting in takes her a second) */ ok(b[2] - a[2] > 5 && Math.hypot(a[0], a[1]) < 1.2 && Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05, 'still in her seat: ' + a + ' then ' + b);
   const again = await p.evaluate(() => { const S = window.__shotref; return S.normalize(JSON.parse(JSON.stringify({ app: 'ShotRef', version: 2, state: S.state, assets: {} }))).state.objects.find(o => o.id === 'w').acts[0].at; }); ok(again.on === 'k' && again.seat.length === 4, 'kept in the file: ' + JSON.stringify(again));
-  await askPick(p, 'Wave'); await askTime(p, 4); await askDoIt(p); const out = await gap(4.2), r = await p.evaluate(() => [4, 5.5, 5.9].map(t => window.__shotref.shownObj('w', t).p)); ok(Math.hypot(r[1][0] - r[0][0], r[1][2] - r[0][2]) < 3.5 && r[1][1] < 0.02 && Math.hypot(r[2][0] - r[1][0], r[2][2] - r[1][2]) < 0.01, /* (the car goes on while she gets out) */ 'she gets out beside it, where it is by then: ' + JSON.stringify([out, r])); noErrors(p);
+  /* (UX review 1: a wave is done in the seat now, so a cheer gets her out) */ await askPick(p, 'Cheer'); await askTime(p, 4); await askDoIt(p); const out = await gap(4.2), r = await p.evaluate(() => [4, 5.5, 5.9].map(t => window.__shotref.shownObj('w', t).p)); ok(Math.hypot(r[1][0] - r[0][0], r[1][2] - r[0][2]) < 3.5 && r[1][1] < 0.02 && Math.hypot(r[2][0] - r[1][0], r[2][2] - r[1][2]) < 0.01, /* (the car goes on while she gets out) */ 'she gets out beside it, where it is by then: ' + JSON.stringify([out, r])); noErrors(p);
 });
 
 check('ask box: a seat in a moving car holds when the car is sent another way, when they get out and walk later, when both are copied, and when two seats hang on each other', async ({ open }) => {
   const p = await askOpen(open), car = (s, O) => { s.objects.push(O('k', 'car', 'Car 1', -6, 5, { keys: [askKey(0, -6, 5, 90), askKey(6, 12, 5, 90)] })); s.objects.find(o => o.id === 'w').base.p = [-2, 0, 3.4]; };
   await askLoad(p, car, 'w'); await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 2); await askDoIt(p); const at = (t, id = 'w') => p.evaluate(([t, id]) => window.__shotref.shownObj(id, t).p, [t, id]), gap = async t => { const a = await at(t), b = await at(t, 'k'); return [a[0] - b[0], a[2] - b[2]]; };
   const g0 = await gap(3); await p.evaluate(() => { const S = window.__shotref, k = S.state.objects.find(o => o.id === 'k'); k.keys.forEach(q => { q.p[2] += 5; }); S.changed(true, true); }); const g1 = await gap(3); ok(Math.hypot(g0[0] - g1[0], g0[1] - g1[1]) < 0.02, 'in her seat on the new way: ' + [g0, g1]);
-  await askPick(p, 'Wave'); await askTime(p, 3.5); await askDoIt(p); const out = await at(4.4); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 5, 6); await askDoIt(p);
+  /* (UX review 1: a wave is done in the seat now, so a cheer gets her out) */ await askPick(p, 'Cheer'); await askTime(p, 3.5); await askDoIt(p); const out = await at(4.4); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 5, 6); await askDoIt(p);
   const was = await at(4.4), l = await at(4.94), f = await at(5), e = await at(5.06); ok(Math.hypot(out[0] - was[0], out[2] - was[2]) < 0.02, 'a later walk leaves her where she got out: ' + [out, was]); ok(Math.hypot(l[0] - f[0], l[2] - f[2]) < 0.1 && Math.hypot(e[0] - f[0], e[2] - f[2]) < 1.5, 'and starts there: ' + JSON.stringify([l, f, e]));
   const two = await p.evaluate(() => { const S = window.__shotref; S.select('w', 'single'); S.select('k', 'toggle'); const n = S.state.objects.length; document.activeElement.blur(); return n; }); await p.keyboard.press('Control+d'); await settle(p, 300); const c = await p.evaluate(n => { const l = window.__shotref.state.objects.slice(n), w = l.find(o => o.type === 'person'), k = l.find(o => o.type === 'car'); return [l.length, w && w.acts[0].at.on === (k && k.id)]; }, two); ok(c[0] === 2 && c[1], 'the copy sits in the copied car: ' + c);
   await askLoad(p, car, 'w'); await askPick(p, 'Get in\u2026', 'Car 1', 'For the whole shot'); await askDoIt(p); const w0 = await gap(0); await askPick(p, 'Walk\u2026', 'Table 1'); await askTime(p, 3, 5); await askDoIt(p); const r0 = await gap(0), r2 = await gap(2.9), o3 = await at(3.5), o5 = await at(5);
   ok(Math.hypot(w0[0] - r0[0], w0[1] - r0[1]) < 0.05 && Math.hypot(w0[0] - r2[0], w0[1] - r2[1]) < 0.05 && Math.hypot(o5[0], o5[2]) < 2 && o3[1] < 0.02, 'in the car from the start, she rides until she gets out: ' + JSON.stringify([w0, r0, r2, o3, o5]));
   await p.evaluate(() => { const S = window.__shotref, k = S.state.objects.find(o => o.id === 'k'); k.keys.forEach(q => { q.p[2] += 2; }); S.state.settings.fps = 60; S.changed(true, true); }); const z = []; for (const t of [0, 1.5, 2.95, 2.99, 3.01, 3.05]) z.push(await at(t)); const r6 = await gap(0), hop = Math.max(...z.slice(3).map((q, i) => Math.hypot(q[0] - z[i + 2][0], q[2] - z[i + 2][2]))); ok(Math.hypot(w0[0] - r6[0], w0[1] - r6[1]) < 0.05 && hop < 0.6, 'another way for the car and another frame rate: no jump when she gets out: ' + hop + ' ' + JSON.stringify(z));
-  await askLoad(p, (s, O) => { s.objects.push(O('k', 'bicycle', 'Bike 1', -6, 5, { keys: [askKey(0, -6, 5, 90), askKey(6, 6, 5, 90)] })); }, 'w'); await askPick(p, 'Get on\u2026', 'Bike 1', 'For the whole shot'); await askDoIt(p); const hips = async () => { await p.evaluate(() => window.__shotref.setT(1.5)); await settle(p, 200); return p.evaluate(() => window.__shotref.midOf('w')); }, h0 = await hips(), b0 = await p.evaluate(() => document.querySelector('#toast').textContent); await askPick(p, 'Wave'); await askTime(p, 4); await askDoIt(p); const h1 = await hips(), bk = await p.evaluate(() => { const w = window.__shotref.state.objects.find(o => o.id === 'w'); return (w.acts || []).map(a => a.pose + (a.start ? '*' : '')).join(); }); ok(Math.hypot(...h0.map((v, i) => v - h1[i])) < 0.04 && bk === 'ride*,wave', 'she still rides her bike until then: ' + JSON.stringify([h0, h1, bk, b0]));
+  await askLoad(p, (s, O) => { s.objects.push(O('k', 'bicycle', 'Bike 1', -6, 5, { keys: [askKey(0, -6, 5, 90), askKey(6, 6, 5, 90)] })); }, 'w'); await askPick(p, 'Get on\u2026', 'Bike 1', 'For the whole shot'); await askDoIt(p); const hips = async () => { await p.evaluate(() => window.__shotref.setT(1.5)); await settle(p, 200); return p.evaluate(() => window.__shotref.midOf('w')); }, h0 = await hips(), b0 = await p.evaluate(() => document.querySelector('#toast').textContent); await askPick(p, 'Cheer'); await askTime(p, 4); await askDoIt(p); const h1 = await hips(), bk = await p.evaluate(() => { const w = window.__shotref.state.objects.find(o => o.id === 'w'); return (w.acts || []).map(a => a.pose + (a.start ? '*' : '')).join(); }); ok(Math.hypot(...h0.map((v, i) => v - h1[i])) < 0.04 && bk === 'ride*,cheer', 'she still rides her bike until then: ' + JSON.stringify([h0, h1, bk, b0]));
   await askLoad(p, (s, O) => { const M = s.objects.find(o => o.id === 'm'), W = s.objects.find(o => o.id === 'w'), seat = on => [{ t: 1, pose: 'sit', at: { p: [0, 0, 0], yaw: 0, on, seat: [0, 0, 0, 0] } }]; s.objects.push(O('x1', 'chair', 'Chair A', 0, 1, { parent: 'm', keys: [askKey(0, 0, 1), askKey(5, 0, 2)] }), O('x2', 'chair', 'Chair B', 0, 1, { parent: 'w', keys: [askKey(0, 0, 1), askKey(5, 0, 2)] })); M.acts = seat('x2'); W.acts = seat('x1'); }, 'w'); ok((await at(3)).every(Number.isFinite), 'two seats that hang on each other'); noErrors(p);
 });
 
 check('ask box: Enter pressed twice on a time first shows that time; a camera move worked out while the shot plays is the one that was shown', async ({ open }) => {
-  const p = await askOpen(open); await askPick(p, 'Walk\u2026', 'Table 1'); const n = await p.evaluate(() => window.__shotref.history.length), f = p.locator('#askFoot .num input').first(); await f.fill('2'); await p.evaluate(() => { const i = document.querySelector('#askFoot .num input'); i.focus(); const k = el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); k(i); document.querySelector('[data-role=ask-do]').click(); });
-  ok(await p.evaluate(() => window.__shotref.history.length) === n && (await askGhost(p)).play.t0 > 1.5, 'not done unseen: ' + JSON.stringify(await askGhost(p))); await settle(p, 200); await askEsc(p);
+  const p = await askOpen(open); await askPick(p, 'Walk\u2026', 'Table 1'); const n = await p.evaluate(() => window.__shotref.history.length), f = p.locator('#askFoot .num input').first(); await f.fill('2'); ok((await askGhost(p)).play.t0 > 1.5 && await p.evaluate(() => window.__shotref.history.length) === n, 'the new time is already previewed'); await p.evaluate(() => { const i = document.querySelector('#askFoot .num input'); i.focus(); const k = el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); k(i); document.querySelector('[data-role=ask-do]').click(); });
+  /* The input event already showed the new time, so one Do it commits that exact walk. */
+  await settle(p, 250); ok(await p.evaluate(() => window.__shotref.history.length) === n + 1 && (await objOf(p,'w')).keys.some(k => k.t === 2), 'committed once at the previewed time');
   await askLoad(p, s => { const k = (t, x) => ({ t, p: [x, 1.7, 7], tg: [x, 0.9, 0], f: 30, roll: 0, fd: 6 }); s.camera = { base: k(0, 0), keys: [k(0, -3), k(6, 3)] }; }, null); await askPick(p, 'Camera\u2026', 'Move\u2026', 'Dolly in'); const trials = (await askGhost(p)).trials; await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('Space'); await settle(p, 900); ok((await askGhost(p)).trials === trials, 'playing does not plan it again');
   const shown = await askGhost(p); await p.keyboard.press('Space'); await settle(p, 350); ok((await askGhost(p)).trials === trials, 'nor does stopping'); await askDoIt(p); const a = await p.evaluate(t => window.__shotref.evalCam(t).p, shown.play.t); ok(Math.hypot(...a.map((v, i) => v - shown.play.eye[i])) < 0.12, 'the camera goes the way it was shown: ' + a + " / " + shown.play.eye); noErrors(p);
 });
@@ -22372,8 +22425,8 @@ check('ask box: a tile that stands for something in the scene shows that very th
 });
 
 check('ask box: the first row keeps what is in the scene (people, vehicles, the rest) apart from Camera, Add, Templates and Shot settings, which never move; a narrow box has them by the search', async ({ open }) => {
-  const p = await askOpen(open), row = () => p.evaluate(() => { const t = l => [...document.querySelectorAll(l)].filter(b => b.offsetParent), x = b => Math.round(b.getBoundingClientRect().x), txt = b => b.querySelector('.cap').textContent; return { things: t('#askOpts .things button').map(txt), tools: t('#askOpts .tools button').map(b => [txt(b), x(b)]), quick: t('#askQuick button').map(b => b.getAttribute('aria-label')), wide: document.querySelector('#askBox').scrollWidth <= document.querySelector('#askBox').clientWidth }; });
-  const fill = (...l) => askLoad(p, (s, o) => { s.objects = l.map(([type, name], i) => o('i' + i, type, name, i * 2 - 6, 0)); }, null), TOOLS = ['Camera\u2026', 'Add\u2026', 'Templates\u2026', 'Shot settings\u2026'];
+  const p = await askOpen(open), row = () => openActions(p).then(() => p.evaluate(() => { const t = l => [...document.querySelectorAll(l)].filter(b => b.offsetParent), x = b => Math.round(b.getBoundingClientRect().x), txt = b => b.querySelector('.cap').textContent; return { things: t('#askOpts .things button').map(txt), tools: t('#askOpts .tools button').map(b => [txt(b), x(b)]), quick: t('#askQuick button').map(b => b.getAttribute('aria-label')), wide: document.querySelector('#askBox').scrollWidth <= document.querySelector('#askBox').clientWidth }; }));
+  const fill = (...l) => askLoad(p, (s, o) => { s.objects = l.map(([type, name], i) => o('i' + i, type, name, i * 2 - 6, 0)); }, null), TOOLS = ['Camera\u2026', 'Add\u2026', 'Templates\u2026', 'Length and size\u2026'];
   await fill(['chair', 'Chair 1'], ['person', 'Ann'], ['car', 'Car 1'], ['person', 'Bob']); const few = await row();
   ok(few.things.join() === 'Ann,Bob,Car 1,Chair 1', 'people, vehicles, the rest: ' + few.things); ok(few.tools.map(t => t[0]).join() === TOOLS.join() && !few.quick.length, 'then the tools: ' + JSON.stringify(few));
   await fill(...Array.from({ length: 14 }, (_, i) => ['box', 'Box ' + i])); const many = await row(); ok(/more$/.test(many.things[many.things.length - 1]) && JSON.stringify(many.tools) === JSON.stringify(few.tools), 'a full scene: More ends the scene items, the tools stay where they were: ' + JSON.stringify(many));
@@ -22382,7 +22435,7 @@ check('ask box: the first row keeps what is in the scene (people, vehicles, the 
   await p.setViewportSize({ width: 1100, height: 640 }); await settle(p, 500); const low = await row(); ok(!low.tools.length && low.quick.join() === TOOLS.join() && low.things.length >= 5 && low.wide, 'a narrow box: ' + JSON.stringify(low));
   await p.click('#askQuick button >> nth=1'); await settle(p, 250); ok((await askLabels(p)).includes('Man') && !(await row()).quick.length, 'its Add button does what the tile does: ' + (await askLabels(p))); await askEsc(p);
   await p.setViewportSize({ width: 1440, height: 900 }); await settle(p, 500); ok((await row()).tools.length === 4 && !(await row()).quick.length, 'wide again: tiles again');
-  await fill(); const none = await askLabels(p); ok(none.join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Shot settings\u2026'].join(), 'an empty stage starts with Templates or Add: ' + none); noErrors(p);
+  await fill(); const none = await askLabels(p); ok(none.join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Length and size\u2026'].join(), 'an empty stage starts with Templates or Add: ' + none); noErrors(p);
 });
 
 check('ask box: a new thing can be dragged to its place before Do it: in the editor, the top view and the camera picture, onto a table, several at once; Escape puts it back', async ({ open }) => {
@@ -22394,10 +22447,10 @@ check('ask box: a new thing can be dragged to its place before Do it: in the edi
   ok(!near(e.from.p, e.mid[0].p, 0.3) && near(e.mid[0].p, e.to[0].p) && Math.abs(e.mid[0].x - e.from.x - 130) < 6 && Math.abs(e.mid[0].y - e.from.y - 40) < 6, 'it stays under the pointer and where it was let go: ' + JSON.stringify(e)); ok(await said() === 'Add a chair here', 'the sentence: ' + await said()); ok(await snap() === s0, 'the project is untouched until Do it');
   const esc = await drag(-90, 20, 'esc'); ok(near(esc.to[0].p, e.to[0].p) && !near(esc.mid[0].p, e.to[0].p, 0.2) && await said() === 'Add a chair here', 'Escape puts it back: ' + JSON.stringify(esc));
   await askDoIt(p); const c = await p.evaluate(() => { const o = window.__shotref.state.objects.slice(-1)[0]; return [o.type, o.base.p, window.__shotref.state.objects.length]; }); ok(c[0] === 'chair' && near(c[1], e.to[0].p) && c[2] === 5, 'Do it puts it there: ' + JSON.stringify(c)); await p.keyboard.press('Control+z'); await settle(p, 300); ok(JSON.parse(await snap())[0].length === 4, 'one undo');
-  for (const v of ['top', 'camera']) { await p.evaluate(v => { window.__shotref.setView(v); window.__shotref.select(null); }, v); await settle(p, 400); await askEsc(p).catch(() => {}); await p.evaluate(() => window.__shotref.ask.made()); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Add\u2026', 'Man'); const r = await drag(70, 15); ok(near(r.mid[0].p, r.to[0].p) && !near(r.from.p, r.to[0].p, 0.1) && await said() === 'Add a man here', v + ': ' + JSON.stringify(r)); const cam = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera)); ok(cam === JSON.stringify(JSON.parse(s0)[1]), v + ': the camera stays'); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } }
+  for (const v of ['top', 'camera']) { await p.evaluate(v => { window.__shotref.setView(v); window.__shotref.select(null); }, v); await settle(p, 400); await askEsc(p).catch(() => {}); await p.evaluate(() => window.__shotref.ask.made()); await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Add\u2026', 'Man'); const r = await drag(70, 15); ok(near(r.mid[0].p, r.to[0].p) && !near(r.from.p, r.to[0].p, 0.1) && await said() === 'Add a man here', v + ': ' + JSON.stringify(r)); const cam = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera)); ok(cam === JSON.stringify(JSON.parse(s0)[1]), v + ': the camera stays'); await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } }
   await p.evaluate(() => { window.__shotref.setView('editor'); window.__shotref.select(null); }); await settle(p, 400);
   await askSearch(p, 'add 3 men'); const t0 = await made(); ok(t0.length === 3, 'three: ' + t0.length); const m3 = await drag(60, 30), gap = l => Math.hypot(l[0].p[0] - l[1].p[0], l[0].p[2] - l[1].p[2]); ok(m3.to.length === 3 && m3.to.every((q, i) => near(q.p, m3.mid[i].p) && Math.abs(q.r[1] - t0[i].r[1]) < 0.1) && Math.abs(gap(m3.to) - gap(t0)) < 0.01, 'they move together: ' + JSON.stringify([t0, m3.mid, m3.to]));
-  while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); }
+  await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); }
   const k = await p.evaluate(() => { const S = window.__shotref, L = S.ask.at(['add', 'chair', 'at:0,0,0.75']).done.steps; S.ask.step({ ...L[0], type: 'ball' }); return S.state.objects.slice(-1)[0].base.p; }); ok(k[1] > 0.6, 'what was dropped on the table stays on it: ' + k); noErrors(p);
 });
 
@@ -22405,12 +22458,12 @@ check('ask box: an empty stage offers templates, each with its own picture; one 
   const p = await askOpen(open); await askLoad(p, s => { s.objects = []; }, null);
   const cam = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state.objects.length, S.state.settings, S.state.camera]); }), hint = () => p.evaluate(() => getComputedStyle(document.querySelector('#emptyHint')).display);
   const ed = () => p.evaluate(() => { return window.__shotref.edView().p.map(v => +v.toFixed(2)).join(); });
-  ok((await askLabels(p)).join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Shot settings\u2026'].join(), 'the first row: ' + await askLabels(p)); const s0 = await cam(), e0 = await ed(); ok(await hint() === 'block', 'the empty stage says what to do');
+  ok((await askLabels(p)).join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Length and size\u2026'].join(), 'the first row: ' + await askLabels(p)); const s0 = await cam(), e0 = await ed(); ok(await hint() === 'block', 'the empty stage says what to do');
   await askPick(p, 'Templates\u2026'); await p.waitForFunction(() => { const l = [...document.querySelectorAll('#askOpts .opt')]; return l.length > 4 && l.every(b => b.querySelector('img')); }, null, { timeout: 15000 });
   const pics = await p.$$eval('#askOpts .opt img', l => l.map(i => i.src)); ok(pics.every(s => s.startsWith('data:image/')) && new Set(pics).size === pics.length, 'every template has a picture of its own'); ok(await p.evaluate(() => { const l = document.querySelector('#askOpts'); return l.scrollWidth <= l.clientWidth; }), 'the pictures fit the box'); ok(await cam() === s0, 'making them changes nothing');
   await askPick(p, 'Conversation'); const g = await askGhost(p); ok(g.play && g.play.on && g.play.t1 > 4, 'the template plays: ' + JSON.stringify(g.play)); ok(await cam() === s0 && await hint() === 'none', 'only a preview, and no word about an empty stage');
   await p.mouse.move(5, 5); await askHeldAt(p, 2.4); const a = await askPic(p), e1 = await ed(); await askEsc(p); ok(await cam() === s0 && await ed() === e0 && await hint() === 'block', 'Cancel: all as it was, the view too: ' + await ed() + ' / ' + e0);
-  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Templates\u2026', 'Conversation'); await askDoIt(p); await settle(p, 500); const made = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').length); ok(made === 2, 'Do it opens it: ' + made + ' people');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Templates\u2026', 'Conversation'); await askDoIt(p); await settle(p, 500); const made = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').length); ok(made === 2, 'Do it opens it: ' + made + ' people');
   ok(await ed() === e1 && e1 !== e0, 'seen from where it opens: ' + await ed() + ' / ' + e1); await p.evaluate(() => window.__shotref.setT(2.4)); const d = await askDiff(p, a, await askPic(p)); ok(d < 0.01, 'the preview picture is what opened: ' + (d * 100).toFixed(2) + '%');
   await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300); const was = await cam(); await askPick(p, 'Templates\u2026', 'Enter and sit'); ok((await p.textContent('#askSaid')).startsWith('Replace this scene with'), 'it says that it replaces the scene'); await askDoIt(p); ok(!(await p.isVisible('#mConfirm')) && await cam() !== was, 'no second question'); await p.click('#toast .tact'); await settle(p, 400); ok(await cam() === was, 'Undo brings the scene back');
   noErrors(p);
@@ -22636,7 +22689,9 @@ check('getting in: the walk ends at the door wherever the car is by then: a driv
   await askPick(p, 'Get in\u2026', 'Car 1'); await askTime(p, 2); await askDoIt(p); const end = () => p.evaluate(() => { const S = window.__shotref, m = S.state.objects.find(o => o.id === 'm'), k = m.keys[m.keys.length - 1], c = S.shownObj('k', k.t).p; return { t: k.t, in: k.in === true, dx: k.p[0] - c[0], dz: k.p[2] - c[2], goal: (m.opts.goals || []).some(g => Math.hypot(g.p[0] - k.p[0], g.p[1] - k.p[2]) < 0.05) }; }), e0 = await end();
   ok(e0.in && Math.abs(e0.t - 2) < 0.03 && Math.abs(e0.dx) > 1 && Math.abs(e0.dx) < 1.6, 'the walk ends beside the door: ' + JSON.stringify(e0));
   await p.evaluate(() => window.__shotref.select('k', 'single')); await settle(p, 300); await askPick(p, 'Drive\u2026', 'Straight ahead'); const def = await p.evaluate(() => window.__shotref.ask.at(['#k', 'walk', 'ahead']).done.steps[0].t0); ok(def > 3.5, 'left alone, the car sets off once he is in: ' + def);
-  await askTime(p, 0, 2); await settle(p, 400); ok(/Man 1 can.t get to Car 1 in time/.test(await askSay(p)), 'the preview says he cannot make it: ' + await askSay(p)); await askDoIt(p); await settle(p, 200);
+  /* before he is in, nobody drives: the box asks who does (UX2 fix D R5: judged for the drive's own seconds, also when they change; it used to drive off by itself). Nobody: as before */
+  await askTime(p, 0, 2); await settle(p, 400); ok(await p.isDisabled('[data-role=ask-do]') && /^Nobody is at the wheel then/.test(await askSay(p)), 'asks who drives: ' + await askSay(p)); await p.click('#askFoot .seats button:text-is("Nobody")'); await settle(p, 400);
+  ok(/Man 1 can.t get to Car 1 in time/.test(await askSay(p)), 'the preview says he cannot make it: ' + await askSay(p)); await askDoIt(p); await settle(p, 200);
   const e1 = await end(), hop = await askHop(p, 'm'), said = await p.$eval('#toast', e => e.textContent), w = await askOf(p, 'm');
   ok(e1.in && Math.abs(e1.dx - e0.dx) < 0.02 && Math.abs(e1.dz - e0.dz) < 0.02 && e1.goal, 'the end of the walk went with the car: ' + JSON.stringify([e0, e1])); ok(hop[0] < 0.3, 'he is thrown ' + hop[0].toFixed(2) + ' m in one frame at ' + hop[1].toFixed(2) + ' s');
   ok(/can.t get to Car 1 in time/.test(said) && /Undo/.test(said), 'and Do it says so, with Undo: ' + said); ok(/walks to Car 1/.test(w[0][2]), 'Words still says where he walks: ' + JSON.stringify(w)); noErrors(p);
@@ -22678,12 +22733,12 @@ check('times: after somebody sits down in a car the next thing waits until they 
   await askPick(p, 'Walk\u2026', 'Towards the camera'); await p.click('[data-role=ask-longer]'); await settle(p, 700); await askDoIt(p); const two = await askOf(p, 'm'); ok(two.length === 2 && two[0][1] <= two[1][0] + 0.05 && /left/.test(two[0][2]) && /camera/.test(two[1][2]) && Math.abs(two[0][1] - 5) < 0.1, 'a longer shot: the second walk comes after the first, which keeps its time: ' + JSON.stringify(two)); noErrors(p);
 });
 
-check('ask box: a new length fits what is in the shot into it, as the timeline\'s Length field does, and the preview reads with the new times', async ({ open }) => {
+check('ask box: Squeeze everything fits what is in the shot into the new length, as the timeline\'s Length field does, and the preview reads with the new times', async ({ open }) => {
   const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-sit'); S.setPref('rightTab', 'words'); S.setView('editor'); }); await settle(p, 600);
   const at = () => p.evaluate(() => { const S = window.__shotref, w = S.state.objects.find(o => o.acts); return [S.state.settings.duration, w.acts[0].t, w.keys[w.keys.length - 1].t, ...S.state.camera.keys.map(k => k.t)]; }), a = await at();
-  await askSearch(p, '3 seconds'); await settle(p, 600); const pre = await askWords(p); ok(pre.some(l => /1\.6 to 3 s Woman 1 sits on Sofa 1$/.test(l)) && !pre.some(l => /^gone/.test(l)) && JSON.stringify(await at()) === JSON.stringify(a), 'the preview has the new times and changes nothing: ' + JSON.stringify(pre));
+  await askSearch(p, '3 seconds'); await askPick(p, 'Squeeze everything'); await settle(p, 600); const pre = await askWords(p); ok(pre.some(l => /1\.6 to 3 s Woman 1 sits on Sofa 1$/.test(l)) && !pre.some(l => /^gone/.test(l)) && JSON.stringify(await at()) === JSON.stringify(a), 'the preview has the new times and changes nothing: ' + JSON.stringify(pre));
   await askDoIt(p); const b = await at(), w = await askWords(p); ok(b[0] === 3 && Math.abs(b[1] - 1.5833) < 0.01 && b[1] < 2.96, 'she sits inside the shot: ' + b); ok(w.every(l => { const m = /^([\d.]+) to ([\d.]+) s/.exec(l); return m && +m[1] < +m[2]; }), 'no line runs backwards: ' + JSON.stringify(w));
-  await p.evaluate(() => window.__shotref.undo()); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(a), 'one undo step'); await p.fill('#inDur', '3'); await p.press('#inDur', 'Enter'); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(b), 'the same as the timeline\'s Length: ' + JSON.stringify([b, await at()])); noErrors(p);
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(a), 'one undo step'); await setDur(p, 3); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(b), 'the same as the timeline\'s Length: ' + JSON.stringify([b, await at()])); noErrors(p);
 });
 check('talk to: each conversation keeps who they look at: a second one leaves the first alone, removing it gives the first eyeline back, an older file plays as before', async ({ open }) => {
   const p = await open(); await settle(p, 300); const per = (id, name, x) => ({ id, type: 'person', name, color: '#3d6fd8', base: { p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'man', pose: 'stand' }, visible: true });
@@ -22703,12 +22758,12 @@ const askFinds = (p, from, q) => p.evaluate(([from, q]) => { const f = window.__
 const askSaid = p => p.$$eval('#askSaid .tok', l => l.map(x => x.textContent).join(' '));
 
 check('ask box: Get in and Get on are choices of their own where a vehicle has a seat, Get out or Get off comes first once inside, and Sit keeps to chairs', async ({ open }) => {
-  const p = await askOpen(open); ok(!(await askLabels(p)).some(l => /^Get/.test(l)), 'no vehicle, no Get in'); await askCars(p);
-  const a = await askLabels(p); ok(a.slice(0, 4).join() === 'Walk\u2026,Get in\u2026,Get on\u2026,Sit\u2026', 'the first tiles: ' + a.slice(0, 5));
-  await askPick(p, 'Sit\u2026'); ok((await askLabels(p)).join() === 'Chair 1', 'Sit offers ' + await askLabels(p)); await askEsc(p); await askPick(p, 'Get in\u2026'); ok((await askLabels(p)).sort().join() === 'Car 1,SUV 1', 'Get in offers ' + await askLabels(p));
-  await askPick(p, 'SUV 1', 'For the whole shot'); await askDoIt(p); ok((await askLabels(p))[0] === 'Get out', 'inside: ' + (await askLabels(p))[0]);
-  await askPick(p, 'Get out'); ok(/^Soon after the start/.test((await askLabels(p))[0]), 'when: ' + await askLabels(p)); await askDoIt(p); const w = await askWords(p); ok(w.some(l => /^0 to 1 s Woman 1 sits at the wheel of SUV 1$/.test(l)) && w.some(l => /^1 to .* Woman 1 gets out of SUV 1$/.test(l)), 'the shot: ' + w.join(' | '));
-  ok((await askLabels(p))[0] === 'Walk\u2026', 'out again'); await askPick(p, 'Get on\u2026', 'Bike 1'); await askDoIt(p); ok((await askLabels(p))[0] === 'Get off', 'on the bike: ' + (await askLabels(p))[0]); noErrors(p);
+  const p = await askOpen(open); const none = await askTiles(p); ok(none.length > 3 && !none.some(l => /^Get/.test(l)), 'no vehicle, no Get in'); await askCars(p);
+  const a = await askTiles(p); ok(a.slice(0, 4).join() === 'Walk\u2026,Get in\u2026,Get on\u2026,Sit\u2026', 'the first tiles: ' + a.slice(0, 5));
+  await askPick(p, 'Sit\u2026'); ok((await askTiles(p)).join() === 'Chair 1', 'Sit offers ' + await askTiles(p)); await askEsc(p); await askPick(p, 'Get in\u2026'); ok((await askTiles(p)).sort().join() === 'Car 1,SUV 1', 'Get in offers ' + await askTiles(p));
+  await askPick(p, 'SUV 1', 'For the whole shot'); await askDoIt(p); ok((await askTiles(p))[0] === 'Get out', 'inside: ' + (await askTiles(p))[0]);
+  await askPick(p, 'Get out'); ok(/^Soon after the start/.test((await askTiles(p))[0]), 'when: ' + await askTiles(p)); await askDoIt(p); const w = await askWords(p); ok(w.some(l => /^0 to 1 s Woman 1 sits at the wheel of SUV 1$/.test(l)) && w.some(l => /^1 to .* Woman 1 gets out of SUV 1$/.test(l)), 'the shot: ' + w.join(' | '));
+  ok((await askTiles(p))[0] === 'Walk\u2026', 'out again'); await askPick(p, 'Get on\u2026', 'Bike 1'); await askDoIt(p); ok((await askTiles(p))[0] === 'Get off', 'on the bike: ' + (await askTiles(p))[0]); noErrors(p);
 });
 
 check('ask box: every kind of vehicle can be added and is found by name and by everyday words; Delete is offered only to who types it', async ({ open }) => {
@@ -22760,17 +22815,17 @@ check('prompt: getting out of one vehicle and into another, and a walk there and
 check('ask box: in a seat the Words menu offers what can be done there, with the one in use ticked, and the way out', async ({ open }) => {
   const p = await askOpen(open); await askCars(p); await p.evaluate(() => window.__shotref.setPref('rightTab', 'words')); await askPick(p, 'Get in\u2026', 'SUV 1', 'For the whole shot'); await askDoIt(p);
   const menu = async re => { await p.locator('.wl', { hasText: re }).locator('.ed').first().click(); await settle(p, 200); return p.$$eval('#ctxMenu button', l => l.map(b => b.textContent)); };
-  const a = await menu(/Woman 1 sits/); ok(a.length === 3 && /Sit/.test(a[0]) && /\u2713\s*Drive/.test(a[1]) && a[a.length - 1].trim() === 'Get out', 'the menu: ' + a); await p.locator('#ctxMenu button', { hasText: 'Get out' }).click(); await settle(p, 400); ok((await askWords(p)).some(l => /Woman 1 gets out of SUV 1/.test(l)), 'she gets out: ' + await askWords(p));
-  await p.evaluate(() => window.__shotref.select('m')); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1', 'For the whole shot'); await askDoIt(p); const b = await menu(/Man 1 sits/); ok(b.length === 2 && /Sit/.test(b[0]) && b[1].trim() === 'Stand up', 'on a chair: ' + b); noErrors(p);
+  const a = await menu(/Woman 1 sits/); ok(a.length === 7 && /Talk,Wave,Point,Talk on the phone/.test(a) /* (what can be done in the seat, UX review 1) */ && /Sit/.test(a[0]) && /Drive\s*\u2713/.test(a[1]) && a[a.length - 1].trim() === 'Get out', 'the menu: ' + a); await p.locator('#ctxMenu button', { hasText: 'Get out' }).click(); await settle(p, 400); ok((await askWords(p)).some(l => /Woman 1 gets out of SUV 1/.test(l)), 'she gets out: ' + await askWords(p));
+  await p.evaluate(() => window.__shotref.select('m')); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1', 'For the whole shot'); await askDoIt(p); const b = await menu(/Man 1 sits/); ok(b.length === 6 && /Sit/.test(b[0]) && b[5].trim() === 'Stand up', 'on a chair: ' + b); noErrors(p);
 });
 
 check('ask box: one name per pose, in the box, Settings and the Words menu; labels fit; the sentence from a thing reads in order', async ({ open }) => {
-  const p = await askOpen(open); const box = await askLabels(p); for (const n of ['Talk on the phone', 'Arms out', 'Arms folded', 'Hands in pockets', 'Hands behind back', 'Hands in front', 'Film with a phone', 'Carry something']) ok(box.includes(n), 'the box has no ' + n);
+  const p = await askOpen(open); const box = await askTiles(p); for (const n of ['Talk on the phone', 'Arms out', 'Arms folded', 'Hands in pockets', 'Hands behind back', 'Hands in front', 'Film with a phone', 'Carry something']) ok(box.includes(n), 'the box has no ' + n);
   await p.locator('.wl', { hasText: 'Woman 1 stands' }).locator('.ed').first().click(); await settle(p, 200); const words = await p.$$eval('#ctxMenu button', l => l.map(b => b.textContent.replace('\u2713', '').trim())); await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings')); await settle(p, 300); const set = await p.$$eval('#props .posegrid button', l => l.map(b => b.textContent));
   for (const n of ['Talk on the phone', 'Arms folded', 'Hands behind back', 'Film with a phone', 'Carry something']) ok(words.includes(n) && set.includes(n), n + ': ' + words + ' / ' + set);
   const over = await p.$$eval('#props .posegrid button', l => l.filter(b => b.scrollWidth > b.clientWidth || b.scrollHeight > b.clientHeight).map(b => b.textContent)); ok(!over.length, 'cut off in Settings: ' + over);
-  const cut = () => p.$$eval('#askOpts .cap', l => l.filter(c => c.offsetParent && c.scrollHeight > c.clientHeight + 1).map(c => c.textContent)); await p.click('#askOpts .more'); await settle(p, 200); ok(!(await cut()).length, 'cut off: ' + await cut());
-  await p.evaluate(() => window.__shotref.select('c')); await settle(p, 300); ok(!(await cut()).length && (await askLabels(p)).includes('Someone walks here\u2026'), 'a chair: ' + await askLabels(p)); await askPick(p, 'Someone walks here\u2026', 'Man 1'); ok(await askSaid(p) === 'Man 1 walks to Chair 1', 'the sentence: ' + await askSaid(p)); noErrors(p);
+  const cut = () => p.$$eval('#askOpts .cap', l => l.filter(c => c.offsetParent && c.scrollHeight > c.clientHeight + 1).map(c => c.textContent)); await openActions(p); await p.click('#askOpts .more'); await settle(p, 200); ok(!(await cut()).length, 'cut off: ' + await cut());
+  await p.evaluate(() => window.__shotref.select('c')); await settle(p, 300); ok(!(await cut()).length && (await askTiles(p)).includes('Someone walks here\u2026'), 'a chair: ' + await askTiles(p)); await askPick(p, 'Someone walks here\u2026', 'Man 1'); ok(await askSaid(p) === 'Man 1 walks to Chair 1', 'the sentence: ' + await askSaid(p)); noErrors(p);
 });
 
 check('ask box: a seat they walk to has a start too; the times say what they are, and another start keeps the length that was set', async ({ open }) => {
@@ -22783,7 +22838,7 @@ check('ask box: a seat they walk to has a start too; the times say what they are
 
 check('ask box: a template replaces the scene without a second question, and its Undo brings back everything: every shot, the takes, and the file it was saved in', async ({ freshContext }) => {
   const p = await askOpen(() => desktopPage(freshContext)); const all = () => p.evaluate(() => { const S = window.__shotref, { aiNotes, ...s } = JSON.parse(JSON.stringify(S.state)); return JSON.stringify(s, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(x => [x, v[x]])) : v)); }), title = () => p.evaluate(() => window.__shotref.docInfo().path);
-  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.applyMove('orbitL'); }); await settle(p, 400); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await fileCmd(p, 'saveas'); await p.waitForFunction(() => window.__shotref.docInfo().path); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].color = '#2a8f5b'; S.changed(true, true); }); await settle(p, 300); const a = await all(), n = await title(); ok(JSON.parse(a).shots.length === 2 && /\.shotref$/.test(n) && await p.evaluate(() => window.__shotref.docInfo().dirty), 'setup: two shots, saved in a file, then changed: ' + n);
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.applyMove('orbitL'); }); await settle(p, 400); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await fileCmd(p, 'saveas'); await p.waitForFunction(() => window.__shotref.docInfo().path); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].color = '#2a8f5b'; S.changed(true, true); }); await settle(p, 300); const a = await all(), n = await title(); ok(JSON.parse(a).shots.length === 2 && /\.shotref$/.test(n) && await p.evaluate(() => window.__shotref.docInfo().dirty), 'setup: two shots, saved in a file, then changed: ' + n);
   await askPick(p, 'Templates\u2026', 'Conversation'); ok((await askSaid(p)).startsWith('Replace this scene with'), 'the sentence: ' + await askSaid(p)); await askDoIt(p); await settle(p, 300); ok(!(await p.isVisible('#mConfirm')) && await all() !== a && !(await title()), 'done at once, as a scene with no file: ' + await title());
   await p.click('#toast .tact'); await settle(p, 400); ok(await all() === a, 'Undo brings the scene and both shots back'); ok(await title() === n, 'and the file: ' + await title() + ' / ' + n); ok(await p.evaluate(() => window.__shotref.docInfo().dirty), 'still marked as not saved'); noErrors(p);
 });
@@ -22807,7 +22862,7 @@ check('ask box: in the camera view left and right are the picture\u2019s; in the
 });
 
 check('ask box: the remove button can be seen, dark colours have a light ring, the field shows its key, and a message never covers the view tools', async ({ open }) => {
-  const p = await askOpen(open); ok(await p.textContent('#askFind .key') === '/' && await p.isVisible('#askFind .key'), 'the key'); await p.focus('#askIn'); ok(!(await p.isVisible('#askFind .key')), 'gone once typing'); await askPick(p, 'Wave'); await askTime(p, 2); await askDoIt(p);
+  const p = await askOpen(open); await openActions(p); /* UX2: the search hint is in the expanded row. */ ok(await p.textContent('#askFind .key') === '/' && await p.isVisible('#askFind .key'), 'the key'); await p.focus('#askIn'); ok(!(await p.isVisible('#askFind .key')), 'gone once typing'); await askPick(p, 'Wave'); await askTime(p, 2); await askDoIt(p);
   await p.hover('.wl:has(.wx)'); const x = await p.evaluate(() => { const b = document.querySelector('.wl .wx'), s = getComputedStyle(b); return [parseFloat(s.fontSize), s.opacity, s.color]; }); ok(x[0] >= 18 && x[1] === '1' && Math.min(...x[2].match(/\d+/g).slice(0, 3).map(Number)) > 140, 'the button: ' + x);
   await askPick(p, 'Wear\u2026'); const r = await p.$$eval('#askOpts .dot', l => getComputedStyle(l[0]).borderTopColor); ok(/25[0-5], 25[0-5], 25[0-5]/.test(r), 'the ring: ' + r); await askEsc(p);
   for (const s of ['Saved', 'Woman 1 walks to the red convertible and gets in, 2.5 to 7 s']) { await p.evaluate(s => window.__shotref.toast(s), s); await settle(p, 300); const hit = await p.evaluate(() => { const t = document.querySelector('#toast').getBoundingClientRect(); return ['#vpRight', '#pipFrame'].filter(q => { const r = document.querySelector(q).getBoundingClientRect(); return r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top; }); }); ok(!hit.length, '"' + s + '" covers ' + hit); } noErrors(p);
@@ -22971,7 +23026,7 @@ const tplCards = p => p.evaluate(() => [...document.querySelectorAll('#startGrid
 const tplStripOf = p => p.evaluate(() => { const v = s => { const e = document.querySelector(s); return e.offsetWidth && getComputedStyle(e).visibility === 'visible' ? (e.tagName === 'INPUT' ? e.value : e.textContent) : null; }; return { title: v('#tplTitle'), name: v('#tplName'), note: v('#tplNote'), file: v('#tplFile'), del: v('#tplDel'), go: v('#tplGo') }; });
 const tplToast = p => p.evaluate(() => document.querySelector('#toast').textContent);
 
-check('my templates: File > Save as template keeps the project under a name; it comes first in the Templates window, and Start from this opens it', async ({ open }) => {
+check('my templates: File > Save as template keeps the project under a name; it comes first in My templates, and Start from this opens it', async ({ open }) => {
   const p = await open(); await settle(p, 300); await openFile(p, 'My project.shotref', tplProject()); await settle(p, 800);
   await fileCmd(p, 'savetpl'); await p.waitForSelector('#mTpl:not(.hidden)');
   const box = await p.evaluate(() => ({ name: document.querySelector('#tsName').value, focus: document.activeElement.id, pic: !!document.querySelector('#tsPic img'), note: document.querySelector('#tsNote').textContent, go: document.querySelector('#tsSave').textContent }));
@@ -22983,11 +23038,12 @@ check('my templates: File > Save as template keeps the project under a name; it 
   /* the same name again replaces it, and the box says so first */
   await fileCmd(p, 'savetpl'); await p.fill('#tsName', 'cube <i>and</i> BALL'); ok(await p.textContent('#tsSave') === 'Replace template' && /Saving replaces it/.test(await p.textContent('#tsNote')), 'replacing is not announced'); await p.fill('#tsAbout', 'A ball waits by a cube'); await p.click('#tsSave'); await p.waitForSelector('#mTpl', { state: 'hidden' });
   await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
-  await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); let c = await tplCards(p);
-  ok(c.length === 17 && c[0] === 'cube <i>and</i> BALL (mine) *' && c[1] === 'Walk to camera', 'the cards: ' + JSON.stringify(c.slice(0, 3)));
-  let s = await tplStripOf(p); ok(s.name === 'cube <i>and</i> BALL' && s.title === null && s.note === '3 s · A ball waits by a cube' && s.file && s.del === 'Delete' && s.go === 'Start from this', 'the strip: ' + JSON.stringify(s));
-  await p.click('#startGrid .card[data-kind="t-talk"]').catch(() => p.click('#startGrid .card:has-text("Conversation")')); s = await tplStripOf(p); ok(s.title === 'Conversation' && !s.name && !s.file && !s.del && /3 shots · /.test(s.note), 'a built-in one: ' + JSON.stringify(s));
-  ok(await p.isVisible('#mStart'), 'one click already starts from it');
+  await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
+  const built = await tplCards(p);
+  ok(built.length === 16 && built[0] === 'Walk to camera *' && /3 shots · /.test(await p.getAttribute('#startGrid .card:has-text("Conversation")', 'title')), 'built-in cards and facts: ' + JSON.stringify([built.slice(0, 2), await p.getAttribute('#startGrid .card:has-text("Conversation")', 'title')]));
+  await p.click('[data-tv=mine]'); const c = await tplCards(p);
+  ok(c.length === 1 && c[0] === 'cube <i>and</i> BALL *', 'my cards: ' + JSON.stringify(c));
+  const s = await tplStripOf(p); ok(s.name === 'cube <i>and</i> BALL' && s.title === null && s.note === '3 s · A ball waits by a cube' && s.file && s.del === 'Delete' && s.go === 'Start from this', 'the strip: ' + JSON.stringify(s));
   await p.click('#startGrid .card >> nth=0'); await p.click('#tplGo'); await settle(p, 500); if (await p.isVisible('#mConfirm')) await p.click('#cfOk'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.map(o => o.type).join()) === 'model,ball' && !(await p.isVisible('#mStart')), 'it did not open');
   noErrors(p);
@@ -23007,7 +23063,7 @@ check('my templates: the list shows all, the built-in or the person\'s own; one 
   await p.click('#tplDel'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.keyboard.press('Escape'); ok(await p.isVisible('#mStart') && !(await p.isVisible('#mConfirm')) && (await tplCards(p)).length === 2 && await p.evaluate(() => document.activeElement.id) === 'tplDel', 'Escape on the question closes more than the question');
   await p.click('#tplDel'); await p.click('#cfOk'); await settle(p, 200); ok(JSON.stringify(await tplCards(p)) === '["Kitchen *"]' && await p.evaluate(() => document.activeElement.classList.contains('card')), 'deleted: ' + JSON.stringify(await tplCards(p)));
   await p.click('#tplSide [data-tv=built]'); const c0 = await tplCards(p); ok(c0.length === 16 && c0[0] === 'Walk to camera *', 'built-in: ' + JSON.stringify(c0.slice(0, 2)));
-  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500); await fileCmd(p, 'new'); ok((await tplCards(p))[0] === 'Kitchen (mine) *', 'after a reload');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500); await fileCmd(p, 'new'); await p.click('[data-tv=mine]'); ok((await tplCards(p))[0] === 'Kitchen *', 'after a reload');
   noPageErrors(p, 'after a damaged file');
 });
 
@@ -23039,7 +23095,7 @@ check('my templates: another tab\'s newer project survives a rename here; a name
   await a.evaluate(async id => { const S = window.__shotref; S.loadStarter('cafe'); await S.tpls.save('Shared', id, 'newer'); }, id);
   ok(await b.evaluate(async id => { const S = window.__shotref; await S.tpls.rename(id, 'Renamed'); const t = S.tpls.list()[0]; return t.name === 'Renamed' && t.about === 'newer' && JSON.parse(S.tpls.file(id)).state.objects.length > 3; }, id), 'the older project was written back');
   /* a name typed, then straight to Save as file */
-  await fileCmd(b, 'new'); await b.click('#startGrid .card >> nth=0'); await b.fill('#tplName', 'Typed'); await b.evaluate(() => { HTMLAnchorElement.prototype.click = function () { window.__file = this.download; }; }); await b.click('#tplFile'); await b.waitForFunction(() => window.__file); ok(await b.evaluate(() => window.__file) === 'Typed.shotref', 'the file has the old name'); await b.keyboard.press('Escape');
+  await fileCmd(b, 'new'); await b.click('[data-tv=mine]'); await b.click('#startGrid .card >> nth=0'); await b.fill('#tplName', 'Typed'); await b.evaluate(() => { HTMLAnchorElement.prototype.click = function () { window.__file = this.download; }; }); await b.click('#tplFile'); await b.waitForFunction(() => window.__file); ok(await b.evaluate(() => window.__file) === 'Typed.shotref', 'the file has the old name'); await b.keyboard.press('Escape');
   /* a slow first read of the names */
   const c = await fc.ctx.newPage(); await c.addInitScript(() => { const g = IDBObjectStore.prototype.getAll; IDBObjectStore.prototype.getAll = function (q) { if (q) { const st = this, hold = () => { if (!window.__go) st.count().onsuccess = hold; }; hold(); } return g.apply(this, arguments); }; });
   await c.goto(b.url()); await c.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(c, 500); await fileCmd(c, 'savetpl'); await c.waitForSelector('#mTpl:not(.hidden)');
@@ -23264,7 +23320,7 @@ check('export: Every shot saves each shot\'s own picture, movement and length (t
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 1; const o = S.addObject('box'); S.setKey(o.keys, 0, { p: [-3, 0, 1], r: [0, 0, 0], s: [1, 1, 1] }); S.setKey(o.keys, 0.95, { p: [3, 0, 1], r: [0, 0, 0], s: [1, 1, 1] }); S.changed(true, true); });
   const refs = name => p.evaluate(([name, ts]) => { window.__ref = window.__ref || {}; window.__ref[name] = ts.map(t => Uint8ClampedArray.from(window.__shotref.shotPixels(t, 240))); }, [name, T3]);
   await refs('one');
-  await p.click('#shotBar .shotchip.add'); await settle(p, 200);
+  await addShotUI(p); await settle(p, 200);
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 2; S.state.camera.keys = []; S.state.camera.base = { ...S.state.camera.base, p: [-5, 2.5, 5], tg: [0, 0.5, 1] }; S.changed(true, true); }); await settle(p, 200);
   await refs('two');
   await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
@@ -23340,7 +23396,7 @@ check('simple and advanced: a fresh scene in Simple shows none of the Advanced c
     await p.evaluate(k => window.__shotref.pickEnv(k), look); await settle(p, 250);
     ok(!(await p.$('#props [data-role=put-back], #props .morerow .tdot')), look + ' shows a way back');
     const t = await panelRows(p); ok(!t.some(x => /Amount|Edges|Wind direction|Look|Drift|Fog amount|Sky colour|Colour|Softness|Shadow depth|Sun strength|Sun colour/.test(x)), look + ': ' + t.join(' | '));
-    ok(t.includes('Sky/Fog / haze'), look + ' has no Fog / haze');
+    ok(t.includes('Weather/Fog') && !t.includes('Sky/Fog / haze'), look + ' needs one Fog row in Weather');
   }
   await camTab(p, 'Lens');
   const l = (await panelRows(p)).join(' | '); ok(!/Aperture|Strength|f\/|Dutch roll|Natural motion|Anamorphic|Distance/.test(l) && /Cinematic/.test(l) && /Handheld/.test(l), 'Lens tab: ' + l);
@@ -23355,7 +23411,7 @@ check('simple and advanced: a camera setting left from Advanced shows in Simple 
   const cam = () => p.evaluate(() => { const c = window.__shotref.state.camera; return { roll: c.keys.map(k => k.roll), natural: c.natural, lag: c.lag, fstop: c.dof.fstop, auto: c.dof.auto, h: window.__shotref.history.length }; });
   let c = await cam(); ok(await hasRow(p, 'Dutch roll'), 'a roll later in the shot does not show at 0:00'); /* the playhead is on a level key */
   await putBack(p, 'Dutch roll'); let n = await cam(); ok(n.roll.join() === '0,0' && n.h === c.h + 1 && !(await hasRow(p, 'Dutch roll')), 'Level: ' + JSON.stringify(n));
-  await putBack(p, 'Natural motion'); await putBack(p, 'Aperture'); await putBack(p, 'Focus'); n = await cam();
+  await putBack(p, 'Natural motion'); await putBack(p, 'Aperture'); await putBack(p, 'Distance'); /* (UX2: the row under Follow Focus is called Distance, as in Advanced) */ n = await cam();
   ok(n.natural === 0 && n.fstop === 2.8 && n.auto === true && n.h === c.h + 4, 'resets: ' + JSON.stringify(n));
   ok(await hasRow(p, 'Strength'), 'a strength between the four looks is hidden'); await p.click('#props [data-role=blur-look] button:has-text("Soft")'); await settle(p, 200); ok(!(await hasRow(p, 'Strength')), 'Strength stays after picking a look');
   await p.click('#props label:has-text("Anamorphic look")'); await settle(p, 200); ok(!/Anamorphic/.test(await p.textContent('#props')), 'Anamorphic stays after the tick is off');
@@ -23370,7 +23426,10 @@ check('simple and advanced: light and sky set by hand show in Simple, with a dot
   ok(await p.locator('#props').getByText('Look', { exact: true }).count() === 1, 'Look is hidden');
   ok(await hasRow(p, 'Amount'), 'Amount is hidden');
   await p.evaluate(() => [...document.querySelectorAll('#props .row')].find(r => r.querySelector('.shuffle')).querySelector('[data-role=put-back]').click()); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.settings.clouds.seed) === 1 && !(await p.$('#props .shuffle')), 'the shuffled clouds stay');
-  for (const l of ['Edges', 'Wind direction', 'Fog amount', 'Colour', 'Softness', 'Shadow depth', 'Sun strength', 'Sun colour']) { await putBack(p, l); ok(!(await hasRow(p, l)), l + ' still shows after its reset'); }
+  /* Its own zero end now removes hand-set fog. The slider remains reachable. */
+  ok(/Thick/.test(await rowText(p, 'Fog')), 'thick fog'); await setRange(p, 'Fog', 0); await settle(p, 220);
+  ok(!await p.evaluate(() => window.__shotref.state.settings.fog) && /Off/.test(await rowText(p, 'Fog')), 'Fog off');
+  for (const l of ['Edges', 'Wind direction', 'Colour', 'Softness', 'Shadow depth', 'Sun strength', 'Sun colour']) { await putBack(p, l); ok(!(await hasRow(p, l)), l + ' still shows after its reset'); }
   await p.locator('#props').getByRole('button', { name: 'Fluffy', exact: true }).click(); await p.locator('#props').getByRole('button', { name: 'Few', exact: true }).click(); await settle(p, 250);
   ok(!(await p.$('#props .morerow .tdot')) && !(await p.$('#props [data-role=put-back]')), 'something is still marked: ' + (await panelRows(p)).join(' | '));
   /* a little cloud still reads Clear, but it is drawn: its amount shows */
@@ -24487,7 +24546,9 @@ check('check my shot: finds a slide and a cut-off head in plain words, goes ther
   const p = await open(); const ids = await lookScene(p);
   await p.evaluate(ids => { const S = window.__shotref, o = S.state.objects.find(x => x.id === ids.a); o.name = 'Bo <b>'; const k = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1], ease: 'linear' }); o.keys = [k(0, -2), k(4, 2)]; o.opts.pose = 'stand'; S.changed(true, true); }, ids); await openExport(p);
   const run = async () => { await checkShot(p); }, says = () => p.$$eval('.cksay', l => l.map(x => x.textContent));
-  ok(await p.textContent('#xoCheck') === 'Check for problems' && !await p.$('.cklist'), 'nothing before the button'); await run();
+  /* UX2 scans on entry, keeping the list folded until requested. */
+  await p.waitForSelector('#xoScan [aria-expanded=false]');
+  ok(await p.textContent('#xoCheck') === 'Check again' && !await p.$('.cklist'), 'no summary before expanding'); await run();
   const l = await says(); ok(l.includes('Bo <b> slides without taking steps') && l.length <= 3, JSON.stringify(l)); ok(!/looks_at|set_|pose stand/.test(await p.textContent('#props')), 'assistant wording');
   const i = l.indexOf('Bo <b> slides without taking steps'); await p.click(`.cklist li:nth-child(${i + 1}) .ckgo`); await settle(p, 300);
   const at = await p.evaluate(() => [window.__shotref.T ?? window.__shotref.t(), document.querySelector('.ckrow.on .ckfix').textContent]).catch(() => null); ok(at && at[0] > 0.5 && /Pick Walk or Run/.test(at[1]), 'go there: ' + JSON.stringify(at));
@@ -24499,13 +24560,15 @@ check('check my shot: finds a slide and a cut-off head in plain words, goes ther
 
 check('check my shot: a clean shot says so and what was looked at; each shot has its own list; the button never changes the project', async ({ open }) => {
   const p = await open(); await lookScene(p); await openExport(p); const a = await p.evaluate(() => JSON.stringify(window.__shotref.state));
-  await p.click('#xoCheck'); await p.waitForSelector('#xoCheckNone'); ok(/^No problems found\. It looked for/.test(await p.textContent('#xoCheckNone')) && !/good|perfect/i.test(await p.textContent('#xoCheckNone')), await p.textContent('#xoCheckNone'));
+  await checkShot(p); await p.waitForSelector('#xoCheckNone'); ok(await p.textContent('#xoCheckNone') === 'No problems found' && /^It looked for/.test(await p.getAttribute('#xoCheckNone', 'title')), await p.textContent('#xoCheckNone'));
   ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === a, 'the check changed the project');
-  await p.evaluate(() => window.__shotref.newShot(false)); await openExport(p); ok(!await p.$('#xoCheckNone') && await p.textContent('#xoCheck') === 'Check for problems', 'the other shot shows this list'); noErrors(p);
+  /* A different shot with a problem must replace the clean result automatically. */
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); const o = S.state.objects.find(x => x.type === 'person'); o.keys = [0, 4].map(t => ({ t, p: [t - 2, 0, 0], r: [0, 0, 0], s: [1, 1, 1], ease: 'linear' })); S.changed(true, true); });
+  await openExport(p); await p.waitForSelector('#xoScan [aria-expanded=false]'); ok(!await p.$('#xoCheckNone') && await p.textContent('#xoCheck') === 'Check again', 'the other shot shows this list'); noErrors(p);
 });
 
 check('check my shot: every kind of finding the scan can give has words for a person', async () => {
-  const src = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8'), a = src.indexOf('function aiFramingNotes(list)'), b = src.indexOf('function aiLookNotes('), c = src.indexOf('function aiScanShotNow(most)'), d = src.indexOf('\n}\n', c), body = src.slice(a, b) + src.slice(c, d);
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8'), a = src.indexOf('function aiFramingNotes(list)'), b = src.indexOf('function aiLookNotes('), c = src.indexOf('function* aiScanShotNow(most, sliced = false)'), d = src.indexOf('\n}\n', c), body = src.slice(a, b) + src.slice(c, d);
   const { sayFinding } = await import('file:///' + path.join(ROOT, 'src', 'shot-check.js').replace(/\\/g, '/'));
   const kinds = [...new Set([...body.matchAll(/(?:o\.id|roomy\.o\.id) \+ ':([a-z]+)'/g)].map(m => 'x:' + m[1]).concat([...body.matchAll(/'(cam:[a-z]+)'/g)].map(m => m[1])))].filter(k => !['x:f', 'x:rev', 'cam:cut'].includes(k));
   ok(kinds.length >= 20, 'too few found in the source: ' + kinds.join()); const bad = kinds.concat(['a>b', 'a+b', 'cam>a', 'lens>a', 'headroom', 'nobody']).filter(k => { const r = sayFinding({ key: k, kind: 'move', v: 1, d: [1, 2, 3] }, id => 'Item'); return !r || !r.say || !r.fix || /undefined|NaN/.test(r.say + r.fix); });
@@ -24575,7 +24638,7 @@ check('real look: two things that differ in colour only are told apart by it', a
 check('check my shot: a new way of moving between keys makes the list old; everything found can be reached; the keyboard stays in the list', async ({ open }) => {
   const p = await open(); await lookScene(p);
   await p.evaluate(() => { const S = window.__shotref; for (let i = 0; i < 24; i++) { const o = S.addObject('person'), z = -3 - i * 1.2, k = (t, x) => ({ t, p: [x, 0, z], r: [0, 90, 0], s: [1, 1, 1], ease: 'linear' }); o.keys = [k(0, -2), k(4, 2)]; o.opts.pose = 'stand'; } S.changed(true, true); }); await openExport(p);
-  await p.focus('#xoCheck'); await p.keyboard.press('Enter'); await p.waitForSelector('.cklist', { timeout: 30000 }); await settle(p, 200);
+  await p.waitForSelector('#xoCheck:not(:disabled)'); await p.focus('#xoCheck'); await p.keyboard.press('Enter'); await p.waitForSelector('.cklist', { timeout: 30000 }); await settle(p, 200);
   ok(await p.evaluate(() => document.activeElement.classList.contains('ckgo')), 'focus is lost after the check');
   await p.click('#xoCheckMore'); await settle(p, 300); ok((await p.$$('.cklist .ckrow')).length >= 24, 'only ' + (await p.$$('.cklist .ckrow')).length + ' of them');
   await p.focus('.ckrow:nth-child(2) .ckgo'); await p.keyboard.press('Enter'); await settle(p, 300); ok(await p.evaluate(() => !!document.activeElement.closest('.ckrow.on')), 'focus is lost after opening a row');
@@ -25096,14 +25159,14 @@ check('animals: the prompt says who walks, trots, runs or gallops, and which way
 
 check('animals: the assistant sets kind, pose and path; what they can\'t do is refused in plain words', async ({ open }) => {
   const p = await open(), r = await beasts(p, [{ type: 'animal', kind: 'horse', x: 0, z: 0 }, { type: 'chair', x: 3, z: 0 }], [{ id: 'Horse 1', points: [{ x: 0, z: 0 }, { x: 6, z: 0 }], pose: 'walk' }]); animalEq(r.bad, [], 'the tools');
-  const q = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], say = (n, a) => { const x = S.ai.run(n, a); return (x.ok ? 'ok ' : 'no ') + x.text; }; const out = { face: o.opts.faceTravel, keys: o.keys.length, scene: S.ai.run('look_at_scene', {}).text, cat: say('change_items', { items: [{ id: o.id, kind: 'cat' }] }), name: S.state.objects[0].name, bad: [say('change_items', { items: [{ id: o.id, pose: 'wave' }] }), say('change_items', { items: [{ id: o.id, kind: 'pine' }] }), say('change_items', { items: [{ id: o.id, height: 2 }] }), say('add_action', { id: o.id, t: 1, pose: 'sit' })] }; S.ai.finish(true); return out; });
+  const q = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], say = (n, a) => { const x = S.ai.run(n, a); return (x.ok ? 'ok ' : 'no ') + x.text; }; const out = { face: o.opts.faceTravel, keys: o.keys.length, scene: S.ai.run('look_at_scene', {}).text, cat: say('change_items', { items: [{ id: o.id, kind: 'cat' }] }), name: S.state.objects[0].name, bad: [say('change_items', { items: [{ id: o.id, pose: 'wave' }] }), say('change_items', { items: [{ id: o.id, kind: 'pine' }] }), say('change_items', { items: [{ id: o.id, height: 2 }] }), say('add_action', { id: o.id, t: 1, pose: 'wave' })] /* (sit and stand it takes since UX review 43) */ }; S.ai.finish(true); return out; });
   ok(q.face === true && q.keys > 2, 'it faces where it goes and goes round the chair: ' + q.keys + ' keys'); ok(/kind horse, pose walk, walks on its path/.test(q.scene), 'the scene text: ' + q.scene); ok(q.cat.startsWith('ok') && q.name === 'Cat 1', 'it becomes a cat, name and all: ' + q.name); ok(q.bad.every(x => x.startsWith('no ')), 'refused: ' + q.bad.join(' | ')); ok(/stand, sit, walk, run/.test(q.bad[0]) && /cat, dog, horse/.test(q.bad[1]) && /scale/.test(q.bad[2]), 'with what does work: ' + q.bad.join(' | '));
 });
 
 check('animals: the box offers walk, run and sit, does them, and the Words list says so', async ({ open }) => {
   const p = await open(); await beasts(p, [{ type: 'animal', kind: 'horse', x: 0, z: 0 }]);
   const r = await p.evaluate(() => { const S = window.__shotref, A = S.ask, id = '#' + S.state.objects[0].id, l = A.at([id]).options.map(o => o.label), d = A.at([id, 'run', 'left']).done, sit = A.at([id, 'sit']).done; return { l, d, sit, runs: A.at([id, 'run']).options.map(o => [o.label, o.picks]), add: ['cat', 'dog', 'horse'].map(k => { const f = A.find([], 'add a ' + k), d = f.options[0] && A.at(f.options[0].picks).done; return d && d.steps[0].type + ' ' + d.steps[0].kind; }) }; });
-  ok(['Walk…', 'Gallop…', 'Lie down'].every(x => r.l.includes(x)), 'the choices: ' + r.l); ok(/Horse 1 gallops to the left/.test(r.d.say), r.d.say); animalEq(r.sit.steps[0].op, 'animal', 'sit'); animalEq(r.add, ['animal cat', 'animal dog', 'animal horse'], 'typing finds each'); ok(/lies down/.test(r.sit.say), r.sit.say);
+  ok(['Walk…', 'Gallop…', 'Lie down'].every(x => r.l.includes(x)), 'the choices: ' + r.l); ok(/Horse 1 gallops to the left/.test(r.d.say), r.d.say); animalEq(r.sit.steps[0].op, 'pose', 'sit') /* (with a time, UX review 43) */; animalEq(r.add, ['animal cat', 'animal dog', 'animal horse'], 'typing finds each'); ok(/lies down/.test(r.sit.say), r.sit.say);
   const done = await p.evaluate(d => { const S = window.__shotref; d.steps.forEach(x => S.ask.step(x)); const o = S.state.objects[0]; return { keys: o.keys.length, gait: S.animalMotion(o, (o.keys[0].t + o.keys.at(-1).t) / 2).speed, says: S.ask.lines().map(l => l.parts.map(x => x.text || x).join('')).join(' | ') }; }, r.d);
   await p.evaluate(() => { const S = window.__shotref; S.changed(true, true); }); const n0 = await p.evaluate(() => window.__shotref.history.at); const lies = await p.evaluate(s => { const S = window.__shotref; S.ask.step(s); return [S.state.objects[0].opts.pose, S.history.at]; }, r.sit.steps[0]); ok(lies[0] === 'sit' && lies[1] === n0 + 1, 'Lie down is one undo step: ' + JSON.stringify(lies)); await p.keyboard.press('Control+z'); ok(await p.evaluate(() => window.__shotref.state.objects[0].opts.pose) !== 'sit', 'undo takes it back');
   ok(done.keys === 2 && done.gait > 6.5, 'it gallops: ' + JSON.stringify(done)); ok(/Horse 1 gallops/.test(done.says), 'the list: ' + done.says);
@@ -25286,7 +25349,7 @@ check('camera path tool: a line half drawn belongs to its shot; another frame ra
   const at = () => p.evaluate(() => { const S = window.__shotref; return { end: S.state.camera.keys.at(-1).t, last: S.state.settings.duration - 1 / S.state.settings.fps, sp: S.line.info().ways.map(w => w.sp).join(), fits: S.line.tab().fits, n: S.state.camera.keys.length }; }); let q = await at(); ok(q.end <= q.last + 1e-6 && q.sp === '1,0.5,1' && q.fits, '24 fps: ' + JSON.stringify(q));
   await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 3; S.changed(true, true); }); await settle(p, 200); q = await at(); ok(Math.abs(q.end - q.last) < 1e-6 && q.sp === '1,0.5,1' && q.fits && q.n === 4, 'the length set as the assistant does it: ' + JSON.stringify(q));
   await p.evaluate(() => window.__shotref.line.start()); const h = await p.evaluate(() => window.__shotref.evalCam(0).p[1]); for (const g of [[-3, 5], [3, 5]]) { const [x, y] = await lineAt(p, [g[0], h, g[1]]); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.up(); } ok(await p.evaluate(() => window.__shotref.line.drawing()) === 2, 'two stops drawn');
-  await p.click('text=New shot'); await settle(p, 300); const r = await p.evaluate(() => { const S = window.__shotref; S.line.finish(); return { n: (S.state.shots || []).length, d: S.line.drawing(), keys: S.state.camera.keys.length }; }); ok(r.n === 2 && r.d === null && r.keys !== 2, 'the new shot does not get it: ' + JSON.stringify(r)); noErrors(p);
+  await addShotUI(p); await settle(p, 300); const r = await p.evaluate(() => { const S = window.__shotref; S.line.finish(); return { n: (S.state.shots || []).length, d: S.line.drawing(), keys: S.state.camera.keys.length }; }); ok(r.n === 2 && r.d === null && r.keys !== 2, 'the new shot does not get it: ' + JSON.stringify(r)); noErrors(p);
 }, { serial: true });
 check('camera path tool: the line is pulled over a prop behind it; a stop never lands on another; 14 stops at most; Space plays, whatever button has the focus', async ({ open }) => {
   const p = await open(); await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type !== 'person'); o.base.p = [0.8, 0, 3]; o.base.s = [6, 0.2, 6]; S.changed(true, true); }); await drawnLine(p); await p.keyboard.press('Enter'); await settle(p, 200);
@@ -25372,7 +25435,7 @@ check('camera path tool: the row knows its place: a recorded move, no path, draw
   for (const [on, off, name] of [[S => S.setView('camera'), S => S.setView('editor'), 'Camera view'], [S => S.still.set(true), S => { S.still.set(false); S.select('camera'); S.line.open(); }, 'Still mode'], [S => S.line.start(), null, 'drawing']]) { await p.evaluate(`(${on})(window.__shotref)`); await settle(p, 300); ok((await rowState(p)).hidden, 'away in ' + name); if (off) await p.evaluate(`(${off})(window.__shotref)`); else await p.keyboard.press('Escape'); await settle(p, 300); for (let i = 0; i < 20 && (await rowState(p)).hidden; i++) await settle(p, 100); ok(!(await rowState(p)).hidden, 'back after ' + name); }
   await p.setViewportSize({ width: 1100, height: 600 }); await p.evaluate(() => { const S = window.__shotref; S.state.settings.aspect = '9:16'; S.changed(true, true); }); await settle(p, 400); await rowReady(p); const box = await p.evaluate(() => { const g = s => document.querySelector(s).getBoundingClientRect(), i = document.querySelector('.scard img'); return { vp: g('#vp').height, row: g('#stopRow'), tl: g('#tl').top, add: g('.sadd'), page: document.documentElement.scrollHeight, bar: g('#lineBar'), r: i.naturalWidth / i.naturalHeight }; }); ok(box.vp > 250 && box.row.bottom <= box.tl + 1 && box.page <= 600 && box.bar.bottom <= box.row.top, 'it all fits: ' + JSON.stringify(box)); ok(box.add.right <= box.row.right && box.add.width > 60, 'Add a stop is in reach'); ok(Math.abs(box.r - 9 / 16) < 0.02, 'an upright picture');
   await p.focus('.scard >> nth=0 >> .pic'); await p.keyboard.press('Tab'); await p.keyboard.press('Shift+Tab'); await p.evaluate(() => window.__shotref.line.sel(3)); await p.keyboard.press(' '); await settle(p, 200); ok((await rowState(p)).line === 3 && await p.evaluate(() => window.__shotref.playing), 'Space plays, the pick stays'); await p.keyboard.press(' '); await settle(p, 200);
-  await p.click('text=New shot'); await settle(p, 400); let r = await rowState(p); ok(r.hidden || r.line === -1, 'another shot: ' + JSON.stringify([r.hidden, r.line])); noErrors(p);
+  await addShotUI(p); await settle(p, 400); let r = await rowState(p); ok(r.hidden || r.line === -1, 'another shot: ' + JSON.stringify([r.hidden, r.line])); noErrors(p);
 }, { serial: true });
 check('camera path tool: a picture shows what the CAMERA picture shows at that stop, also in an older move and on something that moves; a change made there goes into the stop', async ({ open }) => {
   const p = await open(); for (const ride of [false, true]) {
@@ -25525,7 +25588,7 @@ check('camera path audit: Natural motion starts afresh after a cut, as at the st
 });
 check('camera path audit: Move with them moves the whole path along and adds no stop; off again brings it back', async ({ open }) => {
   const p = await open(); await auditKeys(p, evenly(AL4)); await p.evaluate(() => { const S = window.__shotref, m = S.state.objects.find(o => o.type === 'person'), tr = x => ({ p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }); m.keys = []; S.setKey(m.keys, 0, tr(-2)); S.setKey(m.keys, 4, tr(2)); S.state.camera.lookAtId = m.id; S.changed(true, true); S.setT(2); });
-  const a = await lineKeys(p), at = () => p.evaluate(() => { const S = window.__shotref; return S.evalCam(2).p; }), pa = await at(); await p.evaluate(() => { const S = window.__shotref; S.select('camera'); if (S.setCamTab) S.setCamTab('shot'); }); await p.locator('#right button:has-text("Shot"), #right [role=tab]:has-text("Shot")').first().click().catch(() => {}); await settle(p, 200);
+  const a = await lineKeys(p), at = () => p.evaluate(() => { const S = window.__shotref; return S.evalCam(2).p; }), pa = await at(); await p.evaluate(() => { const S = window.__shotref; S.select('camera'); if (S.setCamTab) S.setCamTab('shot'); }); await p.locator('#props [role=tab]:text-is("Shot")').click(); await settle(p, 200);
   const box = p.locator('#right label:has-text("Move with them")').first(); await box.click(); await settle(p, 250); let k = await lineKeys(p); ok(await p.evaluate(() => window.__shotref.state.camera.follow) === true && k.length === 4 && canon(k.map(q => q.t)) === canon(a.map(q => q.t)) && dist(await at(), pa) < 0.01, 'on: ' + JSON.stringify([k.length, pa, await at()]));
   await p.locator('#right label:has-text("Move with them")').first().click(); await settle(p, 250); k = await lineKeys(p); ok(k.length === 4 && k.every((q, i) => dist(q.p, a[i].p) < 0.002), 'off: ' + JSON.stringify(k.map(q => q.p))); noErrors(p);
 });
@@ -25561,7 +25624,7 @@ check('camera path ease: seconds that no longer fit are said, and come back in a
 });
 check('camera path ease: Edit path comes first where a move exists (the box, the right-click menu, the bar); without one it is Draw', async ({ open }) => {
   const p = await open(); await auditKeys(p, evenly(AL4)); await p.evaluate(() => { const S = window.__shotref; S.line.close(); S.select(null); }); await settle(p, 200);
-  const tiles = () => p.evaluate(() => [...document.querySelectorAll('#askBox button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim())); await askPick(p, 'Camera…'); let t = await tiles(); const a = t.findIndex(x => /Edit its path/.test(x)), b = t.findIndex(x => /Draw a new path/.test(x)); ok(a >= 0 && b > a && a < t.findIndex(x => /^Move/.test(x)), 'the box: ' + t);
+  const tiles = () => p.evaluate(() => [...document.querySelectorAll('#askBox button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim())); await askPick(p, 'Camera…'); let t = await tiles(); const a = t.findIndex(x => /Edit its path/.test(x)), b = t.findIndex(x => /Draw its path/.test(x)); ok(a >= 0 && b > a && a < t.findIndex(x => /^Move/.test(x)), 'the box: ' + t);
   await askPick(p, 'Edit its path'); await settle(p, 300); ok(await p.evaluate(() => window.__shotref.line.on()) && canon((await lineKeys(p)).map(k => k.p)) === canon(AL4), 'opens it and changes nothing');
   const bar = await p.evaluate(() => [...document.querySelectorAll('#lineBar button')].map(b => [b.textContent.trim(), b.classList.contains('primary')])), names = bar.map(x => x[0]); ok(!bar.some(x => x[1]) && names.indexOf('Fit path') >= 0 && names.indexOf('Fit path') < names.indexOf('Draw a new path') && names[names.length - 1] === 'Done', 'the bar: ' + JSON.stringify(bar));
   await p.click('#lineBar button:has-text("Draw a new path")'); await settle(p, 150); ok(/Click to place stops/.test(await p.textContent('#lineBar')), 'the other one starts over'); await p.keyboard.press('Escape'); noErrors(p);
@@ -26251,7 +26314,7 @@ check('audit A18: Save as template while an item is being placed: the template d
 });
 
 check('audit A20: Every shot that is cancelled or fails in a browser says the earlier videos were sent, not saved', async ({ open }) => {
-  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 2; S.changed(true, true); }); await p.click('#shotBar .shotchip.add'); await settle(p, 150);
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.size = 1280; S.state.settings.duration = 2; S.changed(true, true); }); await addShotUI(p); await settle(p, 150);
   await p.click('#bExport'); await settle(p, 200); await p.click('#xoAll'); await p.waitForFunction(() => /Shot 2 of 2/.test(document.querySelector('#exTxt').textContent) && /frame/.test(document.querySelector('#exTxt').textContent), null, { timeout: 60000 }); await p.click('#exCancel'); await settle(p, 800);
   const t = await filesToast(p); ok(/Export cancelled\. 1 video was sent to your downloads before it\./.test(t), t); noErrors(p);
   /* the second shot fails halfway */
@@ -26793,7 +26856,7 @@ check('audit A2: in a project with nothing unsaved an edit still under way (a he
   const send = async (path = P, mtime = 1) => { await p.evaluate(([path, t, m]) => window.__dsk.openCb({ text: t, name: path.split('/').pop(), path, mtime: m }), [path, B, mtime]); await settle(p, 400); }, cancel = () => p.click('#mConfirm [data-close]');
   await save(); await hold(61); await send(); ok((await info()).path !== P && await f() === 61 && await isOpen(p, 'mConfirm'), 'Open: the held slider is gone: ' + await f()); await cancel();
   await save(); await hold(62); await p.evaluate(() => window.__dsk.menu('close-request')); await settle(p, 300); ok(!(await p.evaluate(() => window.__dsk.closed)) && await isOpen(p, 'mConfirm') && await f() === 62, 'closing the window: not asked'); await cancel();
-  await save(); await hold(63); await fileCmd(p, 'new'); await p.dblclick('#startGrid .card:has-text("Empty stage")'); await settle(p, 400); ok(await f() === 63 && await isOpen(p, 'mConfirm') && /Save changes/.test(await p.textContent('#cfTitle')), 'a template: ' + await f() + ' ' + await p.textContent('#cfTitle')); await cancel();
+  await save(); await hold(63); await fileCmd(p, 'new'); await p.click('#startGrid .card:has-text("Empty stage")'); await settle(p, 400); ok(await f() === 63 && await isOpen(p, 'mConfirm') && /Save changes/.test(await p.textContent('#cfTitle')), 'a template: ' + await f() + ' ' + await p.textContent('#cfTitle')); await cancel();
   /* another app's edit, waiting for its look */
   await save(); await p.evaluate(async () => { const S = window.__shotref, g = window.createImageBitmap.bind(window), L = window.__link = S.ai.linkWith({ idle: 0, check: () => [] }); await L.call('look_at_scene', {}, { from: 1 }); await L.call('add_items', { items: [{ type: 'box', name: 'Late', x: 1, z: 1 }] }, { from: 1 }); void g; });
   const late = () => p.evaluate(() => window.__shotref.state.objects.filter(o => o.name === 'Late').length); ok(await late() === 1, 'set-up: it built'); await send(); ok((await info()).path !== P && await late() === 1 && await isOpen(p, 'mConfirm'), 'the other app\'s edit is gone: ' + await late()); await cancel(); await p.evaluate(() => window.__link.stop());
@@ -26951,7 +27014,7 @@ check('audit A13: the shots shown for a moment by Every shot and the contact she
 check('audit A12: no export starts while a camera move is recorded or the camera is in hand: it says why and the recording goes on', async ({ open, downloads }) => {
   const p = await open(); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 6; S.state.settings.size = 640; S.changed(true, true); S.newShot(false); S.select('export', 'single'); }); await p.waitForSelector('#xoAll'); await p.evaluate(() => document.activeElement.blur());
   await p.keyboard.press('r'); await p.waitForFunction(() => /Recording/.test((document.querySelector('#modeBar') || document.body).textContent), null, { timeout: 8000 }); await settle(p, 300);
-  for (const b of ['#xoVideo', '#xoAll', '#xoSheet', '#xoPack', '#xoPng', '#xoCopy', 'Control+c']) {
+  for (const b of ['#xoAI', '#xoVideo', '#xoAll', '#xoSheet', '#xoPack', '#xoPng', '#xoCopy', 'Control+c']) {
     await p.evaluate(() => { document.querySelector('#toast').textContent = ''; }); if (b[0] === '#') await p.click(b, { timeout: 3000 }); else await p.keyboard.press(b); await settle(p, 120);
     const r = await p.evaluate(() => ({ t: document.querySelector('#toast').textContent, open: !document.querySelector('#mExport').classList.contains('hidden'), playing: document.querySelector('#bPlay').classList.contains('on'), locked: [...document.body.children].some(e => e.inert) }));
     ok(/Finish the recording first\./.test(r.t) && !r.open && r.playing && !r.locked, b + ': ' + JSON.stringify(r));
@@ -27091,20 +27154,21 @@ check('audit A8: angles wrap in one step to what the old loop gave, and anything
   const spin = [0, 3600, 86400, -720000], f = JSON.parse(crafted([boxK('spin', spin)])); f.state.objects[0].keys.forEach((k, i) => { k.r = [0, spin[i], 0]; k.t = i; }); f.state.objects.push(boxK('bad', [0, 1]), { ...boxK('seat', []), type: 'car' }, oneP('p', { acts: [{ t: 1, pose: 'sit', at: { p: [0, 0, 0], yaw: 0, on: 'seat', seat: [0.4, 0, 0, 1e20] } }] })); f.state.objects[1].keys[1].r = [0, 1e20, 5]; f.state.camera.base.roll = 1e30;
   const st = P.normalizeProject(f, {}).state; ok(st.objects[0].keys.map(k => k.r[1]).join() === spin.join(), 'many turns stay: ' + JSON.stringify(st.objects[0].keys)); ok(st.objects[1].keys[1].r.join() === '0,0,0', 'a senseless turn counts as missing'); ok(st.objects[3].acts[0].at.seat[3] === 0 && st.camera.base.roll === 0, 'a seat and the camera\'s roll');
 });
+/* (UX2 review A10: Stretch everything takes what is hidden past the end along now, checked in "UX2 review A10"; the answer that keeps every time is Add time at the end, 'keep' here) */
 check('audit A9: animation that runs on past the last shot left keeps its times at any length, and is there again after saving and opening', async ({ open }) => {
   const p = await open(); await openFile(p, 'long.shotref', crafted([boxK('far', [0, 0.5, 100]), oneP('late', { keys: [0, 0.8].map((t, i) => ({ t, p: [i, 0, 2], r: [0, 0, 0], s: [1, 1, 1] })), acts: [{ t: 90, pose: 'wave' }] })], { state: { settings: { duration: 120, fps: 24 } } }));
-  await p.click('text=New shot'); await settle(p, 300); await setDur(p, 1); const first = await p.evaluate(() => { const S = window.__shotref; return S.state.shots.find(s => s.id !== S.state.shotId).id; });
+  await addShotUI(p); await settle(p, 300); await setDur(p, 1); const first = await p.evaluate(() => { const S = window.__shotref; return S.state.shots.find(s => s.id !== S.state.shotId).id; });
   await p.evaluate(id => window.__shotref.deleteShot(id), first); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.shots.length) === 1, 'one shot left'); const T0 = [await tsOf(p, 'far'), await tsOf(p, 'late')], h = await p.evaluate(() => window.__shotref.history.length);
-  await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = [0, 0.5].map((t, i) => ({ t, p: [i, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 })); S.changed(true, true); }); await setDur(p, 120);
-  const T1 = [await tsOf(p, 'far'), await tsOf(p, 'late')]; ok(canon(T1) === canon(T0) && near6(T1[0].k, [0, 0.5, 100]), 'the times stay: ' + JSON.stringify(T1)); const cam = (await lineKeys(p)).map(k => k.t); ok(cam[1] > 50 && cam[1] < 120, 'the shot\'s own camera is stretched: ' + cam);
-  await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.settings.duration) === 1 && canon(await tsOf(p, 'far')) === canon(T0[0]) && (await lineKeys(p))[1].t === 0.5, 'one undo step'); await setDur(p, 60); await setDur(p, 120); ok(canon([await tsOf(p, 'far'), await tsOf(p, 'late')]) === canon(T0), 'in two steps too');
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = [0, 0.5].map((t, i) => ({ t, p: [i, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 })); S.changed(true, true); }); await setDur(p, 120, 'keep');
+  const T1 = [await tsOf(p, 'far'), await tsOf(p, 'late')]; ok(canon(T1) === canon(T0) && near6(T1[0].k, [0, 0.5, 100]), 'the times stay: ' + JSON.stringify(T1)); const cam = (await lineKeys(p)).map(k => k.t); ok(near6(cam, [0, 0.5]), 'the camera too: ' + cam);
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.settings.duration) === 1 && canon(await tsOf(p, 'far')) === canon(T0[0]) && (await lineKeys(p))[1].t === 0.5, 'one undo step'); await setDur(p, 60, 'keep'); await setDur(p, 120, 'keep'); ok(canon([await tsOf(p, 'far'), await tsOf(p, 'late')]) === canon(T0), 'in two steps too');
   const file = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} })); await openFile(p, 'again.shotref', file); ok(canon([await tsOf(p, 'far'), await tsOf(p, 'late')]) === canon(T0), 'nothing is dropped on opening'); await setDur(p, 60); await setDur(p, 120); ok((await tsOf(p, 'far')).k.every((t, i) => Math.abs(t - [0, 0.5, 100][i]) < 0.05), 'all of it inside, a single shot stretches it there and back: ' + JSON.stringify(await tsOf(p, 'far'))); noErrors(p);
 });
 check('audit A9: a camera move that runs on past the end keeps its times too, and a single shot whose animation is all inside is still stretched with it', async ({ open }) => {
   const p = await open(); const ck = ts => ts.map((t, i) => ({ t, p: [i, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 }));
   await openFile(p, 'in.shotref', crafted([boxK('a', [0, 2, 3.95833333]), oneP('b', { acts: [{ t: 2, pose: 'wave' }] })], { state: { settings: { duration: 4, fps: 24 } } })); await p.evaluate(k => { const S = window.__shotref; S.state.camera.keys = k; S.changed(true, true); }, ck([0, 2])); await setDur(p, 8);
   let a = await tsOf(p, 'a'), b = await tsOf(p, 'b'), c = (await lineKeys(p)).map(k => k.t); ok(Math.abs(a.k[1] - 4) < 0.05 && Math.abs(a.k[2] - 191 / 24) < 1e-6 && Math.abs(b.a[0] - 4) < 0.05 && Math.abs(c[1] - 4) < 0.05, 'stretched: ' + JSON.stringify([a, b, c]));
-  await p.evaluate(k => { const S = window.__shotref; S.state.settings.duration = 1; S.state.objects = S.state.objects.filter(o => o.id === 'b'); S.state.camera.keys = k; S.changed(true, true); }, ck([0, 0.5, 100])); await setDur(p, 120); c = (await lineKeys(p)).map(k => k.t); ok(near6(c, [0, 0.5, 100]), 'the camera\'s own late key: ' + c); noErrors(p);
+  await p.evaluate(k => { const S = window.__shotref; S.state.settings.duration = 1; S.state.objects = S.state.objects.filter(o => o.id === 'b'); S.state.camera.keys = k; S.changed(true, true); }, ck([0, 0.5, 100])); await setDur(p, 120, 'keep'); c = (await lineKeys(p)).map(k => k.t); ok(near6(c, [0, 0.5, 100]), 'the camera\'s own late key: ' + c); noErrors(p);
 });
 check('audit A28: what stood on a visible frame stays on one at another frame rate: the playhead, keys and pose changes, in every shot', async ({ open }) => {
   const p = await open(), RATES = [24, 25, 30, 60], bad = [];
@@ -27180,7 +27244,7 @@ check('audit A28: undo and redo of another frame rate or length leave the playhe
 check('audit A9: a camera path with speeds that runs on past the end keeps its times too: another length, the box\'s Length, the assistant, any edit, a duplicate, another shot, another frame rate', async ({ open }) => {
   const p = await open(), TS = [0, 0.5, 2, 60, 100], ts = async () => (await lineKeys(p)).map(k => k.t), same = async (what, by = 1e-6) => { const t = await ts(); ok(t.length === TS.length && t.every((x, i) => Math.abs(x - TS[i]) <= by), what + ': ' + JSON.stringify(t)); };
   const fresh = () => openFile(p, 'path.shotref', camFile(pacedK(TS), { duration: 1 }));
-  for (const wait of [0, 300]) { await fresh(); await settle(p, wait); await setDur(p, 3); await same('longer, still not all of it'); await setDur(p, 120); await same('long enough'); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.undo(); }); await same('undone'); await setDur(p, 2); await same('after an undo'); }
+  for (const wait of [0, 300]) { await fresh(); await settle(p, wait); await setDur(p, 3, 'keep'); await same('longer, still not all of it'); await setDur(p, 120, 'keep'); await same('long enough'); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.undo(); }); await same('undone'); await setDur(p, 2, 'keep'); await same('after an undo'); }
   await fresh(); await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); }); await settle(p, 100); await same('an edit of something else'); await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys[1].p[1] += 0.5; S.changed(true, true); }); await settle(p, 100); { const t = await ts(); ok(t.length === 5 && t[4] === 100, 'a stop moved: ' + t); }
   await fresh(); await p.evaluate(() => window.__shotref.newShot(true)); await settle(p, 200); await same('a duplicate'); await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await settle(p, 200); await same('back on the first');
   await p.evaluate(() => window.__shotref.setFps(30)); await settle(p, 200); await same('another rate'); ok(near6(await p.evaluate(() => { const S = window.__shotref; return S.state.shots.find(s => s.id !== S.state.shotId).camera.keys.map(k => k.t); }), TS), 'and in the other shot');
@@ -27206,7 +27270,7 @@ check('audit A28: at a lower rate only the keys that don\'t fit in a short shot 
 check('audit A9: a camera path with speeds that ran on past the end keeps its times also when the new length or frame rate leaves it one frame over, and at the edits after that', async ({ open }) => {
   const p = await open(), more = async (what, T) => { const same = async w => { const t = (await lineKeys(p)).map(k => k.t); ok(near6(t, T), what + ', ' + w + ': ' + JSON.stringify(t)); }; await same('the edit'); await p.evaluate(() => window.__shotref.addObject('box')); await settle(p, 150); await same('another edit'); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.undo(); S.redo(); S.redo(); }); await settle(p, 100); await same('undone and redone'); };
   const TS = [0, 0.5, 2, 4], long = () => openFile(p, 'path.shotref', camFile(pacedK(TS), { duration: 1 }));
-  await long(); await setDur(p, 4); await more('the Length field', TS); await setDur(p, 6); { const t = (await lineKeys(p)).map(k => k.t); ok(t[3] > 5.8 && t[3] <= 143 / 24 + 1e-6, 'all of it inside, a longer shot stretches it: ' + t); }
+  await long(); await setDur(p, 4, 'keep'); await more('the Length field', TS); await setDur(p, 6); { const t = (await lineKeys(p)).map(k => k.t); ok(t[3] > 5.8 && t[3] <= 143 / 24 + 1e-6, 'all of it inside, a longer shot stretches it: ' + t); }
   await long(); await p.evaluate(() => window.__shotref.ask.step({ op: 'length', s: 4 })); await settle(p, 200); await more('the box', TS);
   await long(); await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_scene', { duration: 4 }); S.changed(true, true); }); await settle(p, 200); await more('the assistant', TS);
   /* 61 of 60 frames: two past the last one; at 24 it is 1 s, one past the last. In this shot and in another */
@@ -27494,6 +27558,7 @@ check('audit A42: a release is only the files of one packaging run, built from t
 /* Find a model's drawer on its own, with libraries that answer from a script: each search is noted in window.__asks, and answers come from window.__reply(q, opts) */
 const drawerPage = async freshContext => {
   const p = await (await freshContext()).ctx.newPage();
+  p.__errors = []; p.on('pageerror', e => p.__errors.push(e.message));
   await p.addScriptTag({ type: 'module', content: fs.readFileSync(path.join(ROOT, 'src', 'find-model.js'), 'utf8') + `
     const h = (t, a, ...k) => { const e = document.createElement(t); for (const [n, v] of Object.entries(a || {})) if (v == null) continue; else if (n === 'html') e.innerHTML = v; else if (n.startsWith('on')) e[n] = v; else e.setAttribute(n, v); e.append(...k.flat().filter(x => x != null)); return e; };
     window.__asks = []; const api = site => ({ available: () => true, status: async () => ({ signedIn: true, name: '' }), onProgress() {}, open() {}, thumb: async () => null, search: async (q, o) => { window.__asks.push([q, o.next || o.page || 0]); await new Promise(r => setTimeout(r, 20)); return window.__reply(q, o, site); } });
@@ -27621,3 +27686,2976 @@ check('audit I4: the recent list shows its cards before it reads big stored proj
   ok(/can't be opened here/i.test(await p.evaluate(() => document.querySelector('#toast').textContent)) && await p.evaluate(() => window.__shotref.recentId()) === was, 'clicked at once: a plain message, nothing opened'); noErrors(p);
 });
 /* end of audit: speed */
+/* ==== UX review of 1.21.0, group A: people (items 1, 7, 10, 38, 39, 41, 42, 43) ==== */
+const uxCafe = async open => { const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setPref('rightTab', 'words'); S.setView('editor'); }); await settle(p, 400); const id = await p.evaluate(() => { const S = window.__shotref, f = b => S.state.objects.find(o => o.type === 'person' && o.opts.body === b).id; S.select(f('woman'), 'single'); return { w: f('woman'), m: f('man') }; }); await settle(p, 250); return { p, ...id }; };
+const uxHips = (p, id, t) => p.evaluate(([id, t]) => window.__shotref.shownObj(id, t).p.map(v => Math.round(v * 1000) / 1000), [id, t]);
+const uxOne = (p, id) => p.evaluate(id => JSON.parse(JSON.stringify(window.__shotref.state.objects.find(o => o.id === id))), id);
+/* a dotted word (word) in the line of the Words list that matches line: its menu's names, and a click on the one that matches pick */
+const uxMenu = async (p, line, word, pick = null) => { await p.locator('.wl', { hasText: line }).locator('.ed', { hasText: word }).first().click(); await settle(p, 200); const l = await p.$$eval('#ctxMenu button', l => l.map(b => b.textContent.replace(/\s+/g, ' ').trim())); if (pick) await p.locator('#ctxMenu button', { hasText: pick }).first().click(); else await p.keyboard.press('Escape'); await settle(p, 300); return l; };
+check('UX2 seated: somebody on a chair talks, waves, points and phones in the seat, from the start or later; Words keeps "sits", Undo and the saved file bring it back', async ({ open }) => {
+  const { p, w } = await uxCafe(open), at = await uxHips(p, w, 0);
+  await askPick(p, 'Talk to…', 'Man 1'); const pre = await askWords(p); ok(!pre.some(x => /^gone/.test(x)) && pre.some(x => /^new 0 to 5 sWoman 1 talks to Man 1, still sitting$|^new 0 to 5 s Woman 1 talks to Man 1, still sitting$/.test(x)), 'the preview: ' + pre.join(' / '));
+  await askDoIt(p); let o = await uxOne(p, w); ok(o.opts.pose === 'sit+talk' && o.opts.seated, 'still on the chair: ' + o.opts.pose); ok((await uxHips(p, w, 2)).join() === at.join(), 'moved');
+  ok(/sits, talking to the man in a blue top/.test(await p.evaluate(() => window.__shotref.promptText())), await p.evaluate(() => window.__shotref.promptText()));
+  await askPick(p, 'Wave'); await askTime(p, 2); ok((await askWords(p)).some(x => /^new .*waves, still sitting/.test(x)), (await askWords(p)).join(' / ')); await askDoIt(p); await askPick(p, 'Just sit'); await askTime(p, 4); await askDoIt(p); o = await uxOne(p, w);
+  ok(o.acts.map(a => a.pose).join() === 'sit+wave,sit' && o.acts.every(a => a.at && a.at.on === o.opts.seated), JSON.stringify(o.acts)); for (const t of [1, 2.2, 3, 4.2, 4.9]) ok((await uxHips(p, w, t)).every((v, i) => Math.abs(v - at[i]) < 0.002), 'moved at ' + t);
+  const l = (await askOf(p, w)).map(x => x.join(' ')); ok(l[0].startsWith('0 5 Woman 1 sits on Chair') && l.some(x => x === '2 4 Woman 1 waves, still sitting') && l.some(x => x === '4 5 Woman 1 just sits'), l.join(' / '));
+  const pr = await p.evaluate(() => window.__shotref.promptText()); ok(/then at 2\.0 s waves, still sitting, then at 4\.0 s stops and just sits/.test(pr), pr);
+  const text = await p.evaluate(() => window.__shotref.projectText()); await p.evaluate(() => window.__shotref.undo()); ok((await uxOne(p, w)).acts.length === 1, 'undo'); await p.evaluate(() => window.__shotref.redo()); ok((await uxOne(p, w)).acts.length === 2, 'redo');
+  await openFile(p, 'sit.shotref', text); await settle(p, 300); o = await uxOne(p, w); ok(o.opts.pose === 'sit+talk' && o.acts.map(a => a.pose).join() === 'sit+wave,sit', 'opened again'); noErrors(p);
+});
+check('UX2 seated: a pose that can\'t be done sitting still gets them up, and says so first', async ({ open }) => {
+  const { p, w } = await uxCafe(open); await askPick(p, 'Cheer'); ok(/Woman 1 gets up for this/.test(await askSay(p)), 'said before: ' + await askSay(p)); await askDoIt(p); const o = await uxOne(p, w); ok(o.opts.pose === 'cheer' && !o.opts.seated, o.opts.pose); noErrors(p);
+});
+check('UX2 seated: the chair deleted, they stand up, another chair, a copy: the gesture goes along or is done standing', async ({ open }) => {
+  const { p, w } = await uxCafe(open); const chairs = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'chair').map(o => o.id)); await askPick(p, 'Talk to…', 'Man 1'); await askTime(p, 2); await askDoIt(p); const text = await p.evaluate(() => window.__shotref.projectText()), seat = (await uxOne(p, w)).opts.seated;
+  await p.evaluate(([w, seat]) => { const S = window.__shotref; S.select(seat, 'single'); }, [w, seat]); await p.keyboard.press('Delete'); await settle(p, 250); let o = await uxOne(p, w); ok(!o.opts.seated && o.opts.pose === 'stand' && o.acts.length === 1 && o.acts[0].pose === 'talk' && !o.acts[0].at, 'chair gone: ' + JSON.stringify([o.opts, o.acts]));
+  await openFile(p, 'a.shotref', text); await settle(p, 300); await p.evaluate(w => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.select(w, 'single'); S.setT(0); }, w); await settle(p, 200); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); /* UX2: Stand up is in the exact action picker under Doing now. */ await exactPoses(p); await p.locator('#props .poseChoices button', { hasText: /^Stand up$/ }).click(); await settle(p, 250); o = await uxOne(p, w); ok(!o.opts.seated && o.acts[0].pose === 'talk' && !o.acts[0].at, 'stood up: ' + JSON.stringify(o.acts));
+  await openFile(p, 'a.shotref', text); await settle(p, 300); await p.evaluate(w => window.__shotref.select(w, 'single'), w); await p.evaluate(() => { const S = window.__shotref; S.ai.run('add_items', { items: [{ type: 'sofa', x: 4, z: 0, name: 'Sofa 1' }] }); S.changed(true, true); S.setPref('rightTab', 'words'); }); await p.click('#rightTabs [data-rt=words]'); await settle(p, 250); await uxMenu(p, /Woman 1 sits/, /Chair/, /^Sofa 1$/); const n = await uxOne(p, w); ok(n.opts.pose === 'sit' && n.acts && n.acts[0].pose === 'sit+talk' && n.acts[0].at.on === n.opts.seated && n.opts.seated !== seat, 'another seat: ' + JSON.stringify([n.opts.seated, n.acts])); ok((await uxHips(p, w, 0)).join() === (await uxHips(p, w, 3)).join(), 'they stay on the sofa'); ok(chairs.length === 2, 'setup'); noErrors(p);
+});
+check('UX2 seated: at the wheel one hand stays on it, on a bike there is no phone; getting in, the ride and getting out go on as before', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const r = await p.evaluate(() => {
+    const S = window.__shotref, run = (n, a) => { const r = S.ai.run(n, a); if (!r.ok) throw new Error(r.text); return r.text; }; run('add_items', { items: [{ type: 'car', x: 0, z: 0, name: 'Car' }, { type: 'bicycle', x: 5, z: 0, name: 'Bike' }, { type: 'person', x: 3, z: 0, name: 'A' }, { type: 'person', x: 7, z: 0, name: 'B' }] });
+    run('seat_person', { person: 'A', on: 'Car', pose: 'drive' }); run('seat_person', { person: 'B', on: 'Bike' }); run('set_path', { id: 'Car', points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 20, t: 5 }] });
+    const say = [run('add_action', { id: 'A', t: 2, pose: 'phone' }), run('add_action', { id: 'B', t: 2, pose: 'wave' }), run('add_action', { id: 'B', t: 4, pose: 'phone' })]; S.changed(true, true); const o = n => S.state.objects.find(x => x.name === n), rel = t => { const a = S.shownObj(o('A').id, t).p, c = S.shownObj(o('Car').id, t).p; return a.map((v, i) => +(v - c[i]).toFixed(3)); };
+    return { say, a: o('A'), b: o('B').acts.map(a => a.pose), rel: [0, 1.9, 2.1, 4].map(rel), text: S.promptText() };
+  });
+  ok(r.a.acts[0].pose === 'drive+phone' && r.a.opts.seated, JSON.stringify(r.a.acts)); ok(r.rel.every(x => x.join() === r.rel[0].join()), 'left the seat: ' + JSON.stringify(r.rel)); ok(r.b.join() === 'ride+wave,phone', 'the bike: ' + r.b); ok(/answers the phone, still at the wheel/.test(r.text), r.text); noErrors(p);
+});
+/* Man 1 at (0,0,0) facing the camera, and a chair three metres away: turn 0 has its back to him, 180 its front */
+const uxWalkSit = (p, turn = 0, t = 3) => p.evaluate(([turn, t]) => { const S = window.__shotref; S.loadStarter('empty'); S.ai.run('add_items', { items: [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, turn, name: 'Chair 1' }] }); S.setPref('rightTab', 'words'); S.setView('editor'); S.changed(true, true); const f = n => S.state.objects.find(o => o.name === n).id; S.select(f('Man 1'), 'single'); return { m: f('Man 1'), c: f('Chair 1') }; }, [turn, t]);
+const uxSeat = o => (o.acts || []).find(a => a.at);
+/* how near they come to the chair's middle while they are on foot, and on which side of it they stand as they sit (metres in front of it) */
+const uxRound = (p, m, c) => p.evaluate(([m, c]) => { const S = window.__shotref, o = S.state.objects.find(o => o.id === m), a = o.acts.find(a => a.at), C = S.shownObj(c, a.t), y = C.r[1] * Math.PI / 180; let near = 9; for (let t = 0; t <= a.t; t += 1 / 24) { const q = S.shownObj(m, t).p; near = Math.min(near, Math.hypot(q[0] - C.p[0], q[2] - C.p[2])); } const q = S.shownObj(m, a.t - 0.001).p; return { near, front: (q[0] - C.p[0]) * Math.sin(y) + (q[2] - C.p[2]) * Math.cos(y), t: a.t }; }, [m, c]);
+check('UX2 arrival: dragged on the timeline or changed in Words, the sitting down goes with it and it says so; the tag alone moves alone; no room is refused; Undo puts both back', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const { m } = await uxWalkSit(p, 180); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1'); await askTime(p, 3); await askDoIt(p);
+  const at = async () => { const o = await uxOne(p, m); return [o.keys[o.keys.length - 1].t, uxSeat(o).t]; }, dia = i => p.evaluate(i => { const l = [...document.querySelectorAll('#tlRows .dia')].filter(d => d._id !== 'camera'), b = (i === 'act' ? document.querySelector('#tlRows .act') : l[l.length - 1]).getBoundingClientRect(), r = l[0].parentElement.getBoundingClientRect(); return { x: i === 'act' ? b.x + b.width / 2 : b.x + 3, y: b.y + b.height / 2, w: r.width }; }, i);
+  if (!(await p.locator('#tlRows .dia').count()) || !(await p.locator('#tlRows .dia').first().isVisible())) { await p.locator('button', { hasText: /^Tracks/ }).first().click(); await settle(p, 300); }
+  const a0 = await at(); ok(Math.abs(a0[0] - 3) < 0.05 && Math.abs(a0[1] - 3) < 0.05, 'setup: ' + a0); const d = await dia(); await p.mouse.move(d.x, d.y); await p.mouse.down(); await p.mouse.move(d.x + d.w * 0.1, d.y, { steps: 4 }); await p.mouse.move(d.x + d.w * 0.2, d.y, { steps: 4 }); await p.mouse.up(); await settle(p, 300);
+  const a1 = await at(), said = await askToast(p); ok(a1[0] > 3.6 && Math.abs(a1[0] - a1[1]) < 0.05, 'together: ' + a1); ok(said.text === 'Sitting down moved with the arrival.' && said.acts.join() === 'Undo', JSON.stringify(said));
+  await askAct(p, 'Undo'); ok((await at()).join() === a0.join(), 'undone: ' + await at());
+  const w = p.locator('.wl', { hasText: 'walks to' }).first(); await w.locator('.wt.ed').click(); const f = p.locator('.wl .wt.in input'); await f.nth(1).fill('2.5'); await f.nth(1).press('Enter'); await settle(p, 300); const a2 = await at(); ok(Math.abs(a2[0] - 2.5) < 0.05 && Math.abs(a2[1] - 2.5) < 0.05 && (await askToast(p)).text === 'Sitting down moved with the arrival.', 'in Words: ' + a2);
+  const g = await dia('act'); await p.mouse.move(g.x, g.y); await p.mouse.down(); await p.mouse.move(g.x + g.w * 0.05, g.y, { steps: 4 }); await p.mouse.move(g.x + g.w * 0.08, g.y, { steps: 4 }); await p.mouse.up(); await settle(p, 300); const a3 = await at(); ok(Math.abs(a3[0] - a2[0]) < 0.01 && a3[1] > a2[1] + 0.2, 'the tag alone: ' + a3);
+  await p.evaluate(m => { const S = window.__shotref; S.ai.run('add_action', { id: m, t: 4, pose: 'cheer' }); S.changed(true, true); }, m); await settle(p, 200); const h = await dia(); await p.mouse.move(h.x, h.y); await p.mouse.down(); await p.mouse.move(h.x + h.w * 0.2, h.y, { steps: 4 }); await p.mouse.move(h.x + h.w * 0.36, h.y, { steps: 4 }); await p.mouse.up(); await settle(p, 300); const a4 = await at(); /* (review round 1, A2: it stops before what they do next, where it used to jump back) */ ok(a4[1] < 4 && a4[1] > 3.8 && Math.abs(a4[1] - a4[0] - a3[1] + a3[0]) < 0.05 && /It stops there: Man 1 has something else to do then/.test((await askToast(p)).text), 'stops there: ' + a4 + ' ' + (await askToast(p)).text); noErrors(p);
+});
+check('UX2 walk: Walk and Run in the Pose panel ask where to; on the way they only change the gait; Advanced and a switched-off box can still walk on the spot', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const { m } = await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); const tile = async (l, k = 0) => { await exactPoses(p); await p.locator('#props .posegrid button', { hasText: new RegExp('^' + l + '$') }).nth(k).click(); await settle(p, 300); };
+  await tile('Walk'); let o = await uxOne(p, m); ok(o.opts.pose === 'stand' && !o.keys.length, 'nothing yet: ' + o.opts.pose); ok(await askSaid(p) === 'Man 1 walks' && (await askLabels(p)).includes('Chair 1'), 'asks where to: ' + await askSaid(p)); await tile('Run'); ok(await askSaid(p) === 'Man 1 runs', await askSaid(p));
+  await askPick(p, 'To the left'); await askDoIt(p); await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 200); await tile('Walk'); o = await uxOne(p, m); ok(o.opts.pose === 'walk' && o.keys.length > 1, 'on the way: only the gait: ' + o.opts.pose);
+  await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); ok(!(await p.locator('#props button', { hasText: 'on the spot' }).count()), 'not in Simple'); await goAdvanced(p); await settle(p, 300); await exactPoses(p); await p.locator('#props button', { hasText: 'Walk on the spot' }).click(); await settle(p, 250); ok(await p.evaluate(() => window.__shotref.state.objects.find(o => o.name === 'Man 1').opts.pose) === 'walk', 'Advanced: on the spot');
+  const f = await p.evaluate(() => window.__shotref.shotCheck ? JSON.stringify(window.__shotref.shotCheck()) : JSON.stringify(window.__shotref.ai.run('check_shot', {}))); ok(/on the spot/.test(f), 'Check my shot: ' + f.slice(0, 600));
+  await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await p.evaluate(() => window.__shotref.setPref('askBox', false)); await settle(p, 300); await exactPoses(p); await p.locator('#props .posegrid button', { hasText: /^Walk$/ }).first().click(); await settle(p, 250); ok(await p.evaluate(() => window.__shotref.state.objects.find(o => o.name === 'Man 1').opts.pose) === 'walk', 'the box is off: as before'); noErrors(p);
+});
+check('UX2 words: the menu behind "walks" on the spot has Walk (ticked), Run and Walk somewhere first; somebody standing can walk from there too', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const { m } = await uxWalkSit(p, 180); await p.evaluate(m => { const S = window.__shotref; S.state.objects.find(o => o.id === m).opts.pose = 'walk'; S.changed(true, true); }, m); await settle(p, 250);
+  const l = await uxMenu(p, /Man 1 walks/, /walks/); ok(/^Walk ?\u2713,Run,Walk somewhere\u2026,Stand,Talk/.test(l.join()) && l.filter(x => /\u2713/.test(x)).length === 1, l.join()); await uxMenu(p, /Man 1 walks/, /walks/, /^Run$/); ok((await uxOne(p, m)).opts.pose === 'run', 'run'); await uxMenu(p, /Man 1 runs/, /runs/, /Walk somewhere/); ok(await askSaid(p) === 'Man 1 runs', 'the box: ' + await askSaid(p)); await askEsc(p);
+  await uxMenu(p, /Man 1 runs/, /runs/, /^Stand$/); const s = await uxMenu(p, /Man 1 stands/, /stands/); ok(/^Walk on the spot,Run on the spot,Walk somewhere\u2026,Stand ?\u2713/.test(s.join()), s.join()); noErrors(p);
+});
+check('UX2 words: a cat told to run runs in the sentence, on the strip and in Words; too slow for it, it says so', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); S.ai.run('add_items', { items: [{ type: 'animal', kind: 'cat', x: 0, z: 0, name: 'Cat 1' }] }); S.changed(true, true); S.setPref('rightTab', 'words'); S.setView('editor'); S.select(S.state.objects[0].id, 'single'); }); await settle(p, 300);
+  await askPick(p, 'Run\u2026', 'To the right'); await askTime(p, 0, 4.5); const blk = await p.$$eval('#askStrip .blk.new', l => l.map(x => x.textContent)); ok(/^Cat 1 runs/.test(await askSaid(p)) && /^Runs/.test(blk.join()) && (await askWords(p)).some(x => /^new .*Cat 1 runs to the right/.test(x)), [await askSaid(p), blk, await askWords(p)].join(' / ')); ok(/slow for a run/.test(await askSay(p)), await askSay(p));
+  await askDoIt(p); ok((await askWords(p)).some(x => /Cat 1 runs to the right/.test(x)), 'after Do it: ' + await askWords(p)); const again = await p.evaluate(() => { const S = window.__shotref; return S.normalize(JSON.parse(S.projectText())).state.objects[0].opts.goals; }); ok(again[0].go === 'run', 'kept in the file: ' + JSON.stringify(again)); noErrors(p);
+});
+check('UX2 seat: whoever sits on a chair, a sofa or a bed turns and moves with it: a drag, the Turn field, several picked, the assistant, an action later in the shot; Undo in one step', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, run = (n, a) => { const r = S.ai.run(n, a); if (!r.ok) throw new Error(r.text); }, o = n => S.state.objects.find(x => x.name === n), rel = (a, b, t) => { const A = S.shownObj(o(a).id, t), B = S.shownObj(o(b).id, t), y = B.r[1] * Math.PI / 180, x = A.p[0] - B.p[0], z = A.p[2] - B.p[2]; return [x * Math.cos(y) - z * Math.sin(y), x * Math.sin(y) + z * Math.cos(y), ((A.r[1] - B.r[1]) % 360 + 540) % 360 - 180].map(v => Math.round(v * 100) / 100).join(); }, out = [];
+    run('add_items', { items: [{ type: 'chair', x: 0, z: 0, name: 'Chair 1' }, { type: 'sofa', x: 4, z: 0, name: 'Sofa 1' }, { type: 'bed', x: -4, z: 0, name: 'Bed 1' }, { type: 'person', x: 1, z: 3, name: 'A' }, { type: 'person', x: 4, z: 3, name: 'B' }, { type: 'person', x: 3, z: 3, name: 'C' }, { type: 'person', x: -4, z: 3, name: 'D' }] });
+    run('seat_person', { person: 'A', on: 'Chair 1' }); run('seat_person', { person: 'B', on: 'Sofa 1' }); run('seat_person', { person: 'C', on: 'Sofa 1' }); run('add_action', { id: 'D', t: 2, pose: 'sit', on: 'Bed 1' }); S.changed(true, true);
+    const all = () => [rel('A', 'Chair 1', 0), rel('B', 'Sofa 1', 0), rel('C', 'Sofa 1', 0), rel('D', 'Bed 1', 4)].join(' | '), a0 = all();
+    for (const n of ['Chair 1', 'Sofa 1', 'Bed 1']) { const x = o(n); for (const d of [10, 30, 70]) { x.base.r = [0, x.base.r[1] + d, 0]; S.changed(false); } x.base.p = [x.base.p[0] + 1, 0, x.base.p[2] - 1.5]; S.changed(true, true); out.push(document.querySelector('#toast').textContent); }
+    const a1 = all(); run('change_items', { items: [{ id: 'Chair 1', turn: 15 }] }); S.changed(true, true); const a2 = all(); S.undo(); const a3 = all(); const A = o('A'), c = o('Chair 1'); A.base.p[0] += 3; c.base.p[0] += 3; S.changed(true, true); const a4 = all(); return { a0, a1, a2, a3, a4, y: S.shownObj(o('A').id, 0).r[1] };
+  });
+  ok(r.a1 === r.a0 && r.a2 === r.a0 && r.a3 === r.a0 && r.a4 === r.a0, JSON.stringify(r)); await settle(p, 100);
+  const { m, c } = await uxWalkSit(p, 180); await p.evaluate(([m, c]) => { const S = window.__shotref; S.ai.run('seat_person', { person: m, on: c }); S.changed(true, true); S.select(c, 'single'); }, [m, c]); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250);
+  const s = p.locator('#props input[type=range]').first(); await s.evaluate(e => { e.value = 45; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }); await settle(p, 350); const t = await askToast(p); ok(t.text === 'Man 1 turned with Chair 1.' && t.acts.join() === 'Undo', JSON.stringify(t)); const y = await p.evaluate(([m, c]) => [window.__shotref.shownObj(m, 0).r[1], window.__shotref.shownObj(c, 0).r[1]], [m, c]); ok(Math.abs(y[0] - y[1]) < 0.1, 'the field: ' + y);
+  await askAct(p, 'Undo'); const z = await p.evaluate(([m, c]) => [window.__shotref.shownObj(m, 0).r[1], window.__shotref.shownObj(c, 0).r[1]], [m, c]); ok(Math.abs(((z[0] - z[1]) % 360 + 540) % 360 - 180) < 0.1 && Math.abs(z[1] - y[1]) > 10, 'undone together: ' + z); noErrors(p);
+});
+check('UX2 sit: a walk to a chair from behind goes round to the front and says so, in the box, with Sit at the playhead and by the assistant; from the front it stays straight; a table in front is not walked through', async ({ open }) => {
+  const p = await open(); await settle(p, 300); let { m, c } = await uxWalkSit(p, 0); await settle(p, 250);
+  await askPick(p, 'Sit\u2026', 'Chair 1'); ok(/Man 1 walks round to the front of Chair 1/.test(await askSay(p)), 'said before: ' + await askSay(p)); await askDoIt(p); let r = await uxRound(p, m, c); ok(r.near > 0.45 && r.front > 0.3, 'the box: ' + JSON.stringify(r)); ok(/walks round to the front of Chair 1/.test((await askToast(p)).text), (await askToast(p)).text);
+  await p.evaluate(c => { const S = window.__shotref, x = S.state.objects.find(o => o.id === c); x.base.r = [0, 90, 0]; S.changed(true, true); }, c); r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3, 'the chair turned later: ' + JSON.stringify(r));
+  ({ m, c } = await uxWalkSit(p, 0)); await settle(p, 200); await askPick(p, 'Walk\u2026', 'Chair 1'); await askDoIt(p); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); await exactPoses(p); await p.locator('#props .posegrid button', { hasText: /^Sit$/ }).first().click(); await settle(p, 300); r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3 && /walks round to the front of Chair 1/.test((await askToast(p)).text), 'walk, then Sit: ' + JSON.stringify(r) + (await askToast(p)).text);
+  ({ m, c } = await uxWalkSit(p, 0)); await p.evaluate(([m, c]) => { const S = window.__shotref; S.ai.run('set_path', { id: m, points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 2.4, t: 2.5 }] }); S.ai.run('add_action', { id: m, t: 3, pose: 'sit', on: c }); S.changed(true, true); }, [m, c]); r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3, 'the assistant: ' + JSON.stringify(r));
+  ({ m, c } = await uxWalkSit(p, 180)); await settle(p, 200); await askPick(p, 'Sit\u2026', 'Chair 1'); ok(!/round/.test(await askSay(p)), await askSay(p)); await askDoIt(p); ok(!(await uxOne(p, m)).keys.some(k => k.by), 'straight from the front');
+  ({ m, c } = await uxWalkSit(p, 0)); await p.evaluate(() => { const S = window.__shotref; S.ai.run('add_items', { items: [{ type: 'table', x: 0, z: 3.85, name: 'Table 1' }] }); S.changed(true, true); }); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1'); await askDoIt(p); const w = await p.evaluate(m => { const S = window.__shotref, a = S.state.objects.find(o => o.id === m).acts.find(a => a.at), T = S.state.objects.find(o => o.name === 'Table 1').base.p; let n = 0; for (let t = 0; t < a.t; t += 1 / 24) { const q = S.shownObj(m, t).p; if (Math.abs(q[0] - T[0]) < 0.6 && Math.abs(q[2] - T[2]) < 0.35) n++; } return [n, S.shownObj(m, 4.5).p]; }, m); ok(w[0] === 0 && Math.abs(w[1][2] - 3) < 0.1, 'the table: ' + w); noErrors(p);
+});
+check('UX2 animals: Sit, Stand and Lie down start at the playhead, with "The whole shot" beside it; the box offers times; no cut, words and prompt say when, saved and undone', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const add = kind => p.evaluate(kind => { const S = window.__shotref; S.loadStarter('empty'); S.ai.run('add_items', { items: [{ type: 'animal', kind, x: 0, z: 0, name: 'Pet 1' }] }); S.changed(true, true); S.setPref('rightTab', 'settings'); S.setView('editor'); S.select(S.state.objects[0].id, 'single'); S.setT(3); }, kind);
+  const pet = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0]; return { pose: o.opts.pose || 'stand', acts: (o.acts || []).map(a => a.t + a.pose).join(), sit: [0, 2.9, 3.4, 4.5].map(t => Math.round(S.animalMotion(o, t).sit * 100) / 100) }; });
+  await add('dog'); await settle(p, 300); await p.click('#props [data-pose=sit]'); await settle(p, 250); let r = await pet(); ok(r.pose === 'stand' && r.acts === '3sit' && r.sit[0] === 0 && r.sit[1] === 0 && r.sit[2] > 0.3 && r.sit[2] < 0.8 && r.sit[3] === 1, 'from 3 s on: ' + JSON.stringify(r));
+  const span = () => p.$$eval('#props [data-span]', l => l.map(b => b.textContent + (b.classList.contains('on') ? '*' : '')).join()); ok(await span() === 'From 3 s on*,The whole shot', await span()); ok(/sits down/.test((await askOf(p, await p.evaluate(() => window.__shotref.state.objects[0].id))).map(x => x[2]).join('|')), 'Words'); ok(/stands[^.]*, then at 3\.0 s sits down/.test(await p.evaluate(() => window.__shotref.promptText())), await p.evaluate(() => window.__shotref.promptText()));
+  await p.click('#props [data-span=all]'); await settle(p, 250); r = await pet(); ok(r.pose === 'sit' && !r.acts && r.sit.every(v => v === 1) && await span() === 'From 3 s on,The whole shot*', JSON.stringify(r) + await span()); await p.click('#props [data-span=from]'); await settle(p, 250); r = await pet(); ok(r.pose === 'stand' && r.acts === '3sit', 'and back: ' + JSON.stringify(r));
+  const again = await p.evaluate(() => { const S = window.__shotref, f = JSON.parse(S.projectText()); f.state.objects[0].acts.push({ t: 4, pose: 'nonsense' }, { t: 'x', pose: 'sit' }); return S.normalize(f).state.objects[0].acts; }); ok(JSON.stringify(again) === '[{"t":3,"pose":"sit"}]', 'saved, and a broken one left out: ' + JSON.stringify(again)); await p.evaluate(() => window.__shotref.undo()); ok((await pet()).pose === 'sit', 'undo');
+  await add('horse'); await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_path', { id: 'Pet 1', points: [{ x: 0, z: 0, t: 0 }, { x: 3, z: 0, t: 2 }] }); S.changed(true, true); S.setPref('rightTab', 'words'); S.setT(0); }); await settle(p, 300); await askPick(p, 'Lie down'); const l = await askLabels(p); ok(l.some(x => /^After the walk/.test(x)) && l.some(x => /^Halfway/.test(x)), 'times: ' + l); ok(/Pet 1 lies down/.test(await askSaid(p)), await askSaid(p)); await askDoIt(p); r = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0]; let m = 0, was = null; for (let t = 0; t < 5; t += 1 / 24) { const v = S.animalMotion(o, t).sit; if (was != null) m = Math.max(m, Math.abs(v - was)); was = v; } return { m, acts: o.acts, end: was }; }); ok(r.end === 1 && r.m < 0.12 && r.acts.length === 1 && Math.abs(r.acts[0].t - 2) < 0.1, 'after its walk, without a cut: ' + JSON.stringify(r));
+  ok((await askWords(p)).some(x => /lies down/.test(x)), 'its line: ' + await askWords(p)); await p.locator('.wl', { hasText: 'lies down' }).locator('.wx').click(); await settle(p, 250); ok(!(await p.evaluate(() => window.__shotref.state.objects[0].acts)), 'the line removed');
+  await add('dog'); r = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0]; S.ai.run('set_path', { id: o.id, points: [{ x: 0, z: 0, t: 2.5 }, { x: 1.5, z: 0, t: 3.8 }] }); S.ai.run('add_action', { id: o.id, t: 1, pose: 'sit' }); S.changed(true, true); const at = t => +S.animalMotion(o, t).sit.toFixed(2); return [at(0.5), at(1.85), at(3), at(5), S.ai.run('add_action', { id: o.id, t: 1, remove: true }).ok, at(1.85)]; }); ok(JSON.stringify(r) === '[0,1,0,0,true,0]', 'sits, gets up, walks, and stays standing where it arrives: ' + r);
+  await add('cat'); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].opts.pose = 'walk'; S.setT(2); S.changed(true, true); }); await settle(p, 200); await p.click('#props [data-pose=sit]'); r = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0]; return [1, 2.25, 3, 4].map(t => { const m = S.animalMotion(o, t); return [+m.speed.toFixed(2), +m.sit.toFixed(2)]; }); }); ok(r[0][0] > 0.5 && r[1][0] < r[0][0] && r[1][0] > 0 && r[2][0] === 0 && r[3][1] === 1, 'stepping on the spot, then it sits: ' + JSON.stringify(r)); noErrors(p);
+});
+/* ==== end of the people group ==== */
+
+/* ---- UX2 export (22, 23, 50, 51 and idea 2) ---- */
+const ux2Shot = async (p, name) => {
+  if (!process.env.G_SHOTS) return;
+  await p.mouse.move(3, 5); await p.waitForSelector('#toast.show', { state: 'hidden' }); await settle(p, 250);
+  await p.screenshot({ path: path.join(process.env.G_SHOTS, 'ux2-' + name + '.png') });
+};
+check('UX2 export 22: playback only, then the same tracks', async ({ open }) => {
+  const p = await open();
+  for (const on of [true, false]) {
+    await p.evaluate(on => { const S = window.__shotref; S.setPref('askBox', on); S.goStep('frame'); }, on); await settle(p, 200);
+    if (await p.isVisible('#tlBody') !== on) await p.click('#bTracks');
+    await settle(p, 200);
+    const ruler = () => p.$$eval('#rulerLane .tick.maj', l => l.map(e => e.textContent).join());
+    const ticks = await ruler();
+    const tools = '#cbStart,#cbEnd,#cbRec,#cbPlate,#cbCopy,#shotBar .add,#bKey,#lenSet,#bTracks';
+    const visible = sel => p.$$eval(sel, l => l.filter(e => e.getClientRects().length).map(e => e.id || e.textContent));
+    const before = await visible(tools); ok(before.length === 9, 'Frame setup: ' + before);
+    await p.click('#bExport'); await p.waitForSelector('#xoVideo');
+    const left = await visible(tools + ',#bUnkey,#tlBody,#askBox,#bSheet');
+    ok(!left.length && (await visible('#bPlay,#bLoop,#tcode,#xoCopy')).length === 4, 'in Export: ' + left);
+    await p.click('[data-step="frame"]'); await settle(p, 200);
+    ok((await visible(tools)).join() === before.join() && await p.isVisible('#tlBody') === on, 'Frame changed');
+    if (on) ok(await ruler() === ticks, 'ruler changed from ' + ticks + ' to ' + await ruler());
+    await p.click('#bExport'); await p.click('[data-step="build"]'); await settle(p, 200);
+    ok(await p.isVisible('#tlBody') === on && await p.isVisible('#shotBar .add') && await p.isVisible('#bTracks'), 'Build changed');
+  }
+  noErrors(p);
+});
+check('UX2 export 50: one shot, one sheet, no new shot data', async ({ open, downloads }) => {
+  const p = await open(); await lookScene(p); await p.click('#bExport'); await p.waitForSelector('#xoVideo');
+  ok(await p.isVisible('#xoSheet') && !await p.$('#xoAll'), 'one shot must have Contact sheet');
+  await p.fill('#props .promptbox', 'My one shot.'); await p.locator('#props .promptbox').blur(); await settle(p, 150);
+  const before = await p.evaluate(() => JSON.stringify(window.__shotref.state));
+  await p.click('#xoSheet'); await p.waitForSelector('#mSheet:not(.hidden)'); await p.click('#sheetSave');
+  const f = await downloads(p).wait('.png'), { w, h } = pngSize(f.bytes);
+  ok(w === 1028 && h === 297 && await p.evaluate(() => JSON.stringify(window.__shotref.state)) === before, 'wrong size or the sheet edited the project');
+  noErrors(p);
+});
+check('UX2 export 23: long chips keep New shot and View reachable', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1060, height: 740 });
+  const names = ['Around the table with the arriving passenger 🎬', 'عند وصول المسافر إلى المحطة '.repeat(4), '🎥'.repeat(70)];
+  const centre = () => p.$eval('#viewGrp', e => e.getBoundingClientRect().left);
+  const left = await centre();
+  await p.evaluate(names => { const S = window.__shotref; S.newShot(); S.newShot(); S.state.shots.forEach((s, i) => { s.name = names[i]; }); S.changed(true, true); }, names); await settle(p, 300);
+  const info = await p.$$eval('#shotBar .shotchip:not(.add)', l => l.map(e => {
+    const n = e.firstChild; return [n.textContent, e.dataset.tip || e.title, n.scrollWidth > n.clientWidth && getComputedStyle(n).textOverflow === 'ellipsis'];
+  }));
+  ok(info.length === 3 && info.every(([name, tip, cut], i) => name === names[i] && tip.includes(name) && cut), 'short name or missing tooltip: ' + JSON.stringify(info));
+  const fixed = () => p.$eval('#shotBar .add', e => { const r = e.getBoundingClientRect(); return r.left > 0 && r.right <= document.querySelector('#viewGrp').getBoundingClientRect().left && document.elementFromPoint(r.left + 6, r.top + 10) === e; });
+  ok(await fixed() && await centre() === left, 'New shot or View was pushed away');
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 200);
+  ok(await fixed() && await centre() === left, 'after changing shot');
+  await p.dblclick('#shotBar .on'); await p.press('#shotBar input', 'Enter'); await settle(p, 200);
+  await p.hover('#shotBar .on');
+  ok((await p.innerText('#tip')).includes(names[0]) && (await chipNames(p))[0].startsWith(names[0] + '|'), 'renaming without editing truncated the name'); noErrors(p);
+});
+check('UX2 export 51: style on pictures, pack and video', async ({ open, downloads }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.meta = { id: 'm', name: 'Café talk' }; Object.assign(S.state.settings, { style: 'depth', duration: 0.5, size: 640 }); S.changed(true, true); });
+  await p.click('#bExport'); await p.click('#xoPng'); const png = await downloads(p).wait('.png');
+  const base = 'Café talk - Shot 1 - Depth';
+  ok(png.name === base + ' - 0.00s.png', png.name);
+  await dlClear(p); await p.evaluate(() => { navigator.clipboard.write = async () => { throw new Error('refused'); }; });
+  await p.click('#xoCopy'); await p.click('#copySave');
+  const fallback = await downloads(p).wait('.png');
+  ok(fallback.name === png.name && fallback.bytes.equals(png.bytes) && !await p.isVisible('#mCopy'), 'copy fallback: ' + fallback.name);
+  await p.click('#xoPack'); const zip = await downloads(p).wait('.zip');
+  ok(zip.name === base + ' - frames.zip' && readZip(zip.bytes).every(f => f.name.startsWith(base + ' - ')), zip.name);
+  await p.click('#xoVideo'); const vid = await downloads(p).wait('.mp4'); await p.waitForSelector('#exDoneBtn');
+  ok(vid.name === base + '.mp4' && (await p.textContent('#exFile')).startsWith(vid.name), vid.name); await ux2Shot(p, 'depth'); await p.click('#exDoneBtn');
+  const still = await p.evaluate(() => { const S = window.__shotref; S.still.take(); return ['clay', 'normal', 'shaded'].map(k => { S.state.settings.style = k; return S.still.fileName(S.state.frames[0].id); }); });
+  ok(still[0].includes(' - Clay') && still[1].includes(' - Normals') && !/Shaded|Depth/.test(still[2]), 'picture names ' + still); noErrors(p);
+});
+check('UX2 export 23: two measured lines for titles and shot names', async ({ open }) => {
+  const p = await open(); await lookScene(p);
+  await p.evaluate(() => {
+    const S = window.__shotref; S.newShot(); S.newShot(); S.state.meta = { id: 'm', name: 'W'.repeat(200) };
+    const names = ['Reunion at the table - orbit around the passenger', 'محطةالقطار'.repeat(20), '👩🏽‍🚀'.repeat(40)];
+    S.state.shots.forEach((s, i) => { s.name = names[i]; }); S.changed(true, true);
+    window.__lines = []; const proto = CanvasRenderingContext2D.prototype, fill = proto.fillText;
+    proto.fillText = function (t, x, y, ...args) {
+      if (this.canvas.width === 1028) window.__lines.push({ t, x, y, edge: x + this.measureText(t).width, size: this.font });
+      return fill.call(this, t, x, y, ...args);
+    };
+  });
+  await p.click('#bExport'); await p.click('#xoSheet'); await p.waitForSelector('#mSheet:not(.hidden)');
+  const l = await p.evaluate(() => window.__lines), titles = l.filter(r => /18px/.test(r.size)), names = l.filter(r => /16px/.test(r.size));
+  await ux2Shot(p, 'sheet');
+  ok(titles.length === 2 && titles[1].t.endsWith('…') && names.length === 6 && [...titles, ...names].every(r => r.edge <= 1012), 'bounds: ' + JSON.stringify(l));
+  ok(names.slice(0, 2).map(r => r.t).join(' ') === '1. Reunion at the table - orbit around the passenger', 'lost words: ' + JSON.stringify(names));
+  ok(names[3].t.endsWith('…') && /^3\. (👩🏽‍🚀)+$/u.test(names[4].t) && /^(👩🏽‍🚀)+…$/u.test(names[5].t), 'ellipsis or broken emoji: ' + JSON.stringify(names));
+  const times = l.filter(r => /^\d+\.\d s$/.test(r.t)); ok(times.length === 3 && times.every((r, i) => r.y >= names[i * 2 + 1].y + 18), 'captions overlap'); noErrors(p);
+});
+check('UX2 export idea 2: one main button, parts, active shot and prompt edit', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1424, height: 835 }); await lookScene(p); await p.click('#bExport'); await p.waitForSelector('#xoChange');
+  ok(await p.isVisible('#xoAI') && await p.textContent('#xoAI') === 'Export for AI', 'no Export for AI');
+  await p.waitForSelector('#xoCheckNone');
+  await ux2Shot(p, 'export');
+  ok((await p.$$eval('#props button.primary', l => l.map(b => b.id))).join() === 'xoAI' && await p.isVisible('#props > .sec:first-child #xoCheck') && await p.textContent('#xoCheck') === 'Check again', 'primary action or check');
+  ok((await p.innerText('#props')).includes('Video, prompt, first and last frame, in one zip'), 'contents');
+  const rows = await p.$$eval('#props .xoPart', l => l.map(r => r.textContent));
+  ok(rows.join('|') === 'VideoSave|PromptCopyEdit|This frameSaveCopy|Frame packSave|Contact sheetSave', rows.join('|'));
+  await p.click('#xoChange'); await p.selectOption('#xoFormat select >> nth=2', '25'); await settle(p, 250);
+  ok((await p.textContent('#xoSummary')).includes('25 fps') && await p.isVisible('#xoFormat .stylechips'), 'Change');
+  await p.click('#xoChange'); await p.click('#props .promptbox'); await p.click('#props .sec:has(.promptbox) > h3');
+  await p.click('#xoEdit'); ok(await p.evaluate(() => document.activeElement.matches('.promptbox')), 'Edit should open and focus a folded prompt');
+  await p.fill('#props .promptbox', 'Words for shot one'); await p.locator('#props .promptbox').blur();
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(); S.select('export'); }); await p.waitForSelector('#xoAll');
+  ok((await p.innerText('#props > .sec:first-child')).includes('Shot 2') && await p.inputValue('#props .promptbox') !== 'Words for shot one', 'wrong shot');
+  await ux2Shot(p, 'several');
+  await p.click('#shotBar .shotchip:not(.add) >> nth=0'); await settle(p, 250);
+  ok((await p.innerText('#props > .sec:first-child')).includes('Shot 1') && await p.inputValue('#props .promptbox') === 'Words for shot one', 'switch back'); noErrors(p);
+});
+const ux2Clip = async p => {
+  await p.evaluate(() => { const S = window.__shotref; Object.assign(S.state.settings, { size: 640, duration: 0.5 }); S.changed(true, true); S.goStep('export'); });
+  await p.waitForSelector('#xoAI'); await settle(p, 150);
+};
+check('UX2 export AI: one zip matches the frame pack and the edited Real look list', async ({ open, fixtures, downloads }) => {
+  const p = await open(), ids = await lookScene(p), b64 = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  await p.evaluate(([id, b64]) => {
+    const S = window.__shotref; S.newShot(); S.assets.p1 = { kind: 'image', name: 'look.jpg', b64, mime: 'image/jpeg' };
+    S.state.objects.find(o => o.id === id).real = { text: 'Sam', photo: 'p1' };
+    /* Compare the exact output of both paths without light/shadow rounding at an edge. */
+    Object.assign(S.state.settings, { style: 'depth', size: 640, duration: 1 }); S.applyMove('orbitL'); S.setT(0.25); S.changed(true, true);
+  }, [ids.a, b64]);
+  await p.click('#bExport'); await p.waitForSelector('#xoUpload');
+  await p.fill('#props .promptbox', 'Image 1 · مشهد 🎬'); await p.locator('#props .promptbox').blur(); await settle(p, 200);
+  await p.click('#xoPack'); const pack = readZip((await downloads(p).wait('.zip')).bytes); await p.evaluate(() => { window.__dl = []; });
+  await p.evaluate(() => { const b = document.querySelector('#xoAI'); b.click(); b.click(); document.querySelector('#xoVideo').click(); });
+  const z = await downloads(p).wait('.zip'), f = readZip(z.bytes); await p.waitForSelector('#exDoneBtn');
+  ok(z.name === 'Untitled scene - Shot 2 - Depth - for AI.zip' && (await dlNames(p)).length === 1 && await p.textContent('#exDoneT') === 'Files ready', z.name);
+  ok(f.length === 5 && f[0].name === 'Video 1 - Untitled scene - Shot 2 - Depth.mp4' && f[0].data.toString('ascii', 4, 8) === 'ftyp', 'files ' + f.map(x => x.name));
+  ok(f.some(x => x.name === 'Image 1 - Sam.jpg' && x.data.equals(Buffer.from(b64, 'base64'))) && f.some(x => x.name === 'Prompt.txt' && x.data.toString() === 'Image 1 · مشهد 🎬\n'), 'prompt or photo');
+  const ends = pack.filter(x => /-(start|end)\.png$/.test(x.name));
+  ok(ends.length === 2 && !ends[0].data.equals(ends[1].data), 'the orbit in the frame pack needs different start and end pictures');
+  for (const x of ends) {
+    const y = f.find(e => e.name === x.name); ok(y && pngSize(y.data).w === 640 && pngSize(y.data).h === 360, 'missing or wrong size: ' + x.name);
+    if (!y.data.equals(x.data)) {
+      const diff = await p.evaluate(async pair => {
+        const pixels = async url => { const i = new Image(); i.src = url; await i.decode(); const c = new OffscreenCanvas(i.width, i.height).getContext('2d'); c.drawImage(i, 0, 0); return c.getImageData(0, 0, i.width, i.height).data; };
+        const [a, b] = await Promise.all(pair.map(pixels)); let n = 0, max = 0;
+        for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) { n++; max = Math.max(max, Math.abs(a[k] - b[k])); }
+        return { n, max };
+      }, [pngUrl(x.data), pngUrl(y.data)]);
+      ok(diff.n === 0, x.name + ' differs in ' + diff.n + ' channels by up to ' + diff.max);
+    }
+  }
+  ok(await p.evaluate(() => window.__shotref.T === 0.25 && !document.querySelector('#app').inert), 'playhead or lock'); noErrors(p);
+});
+check('UX2 export AI: Cancel during PNGs, encoder and memory failures, retry', async ({ open }) => {
+  const p = await open(); await ux2Clip(p);
+  await p.evaluate(() => {
+    const proto = HTMLCanvasElement.prototype, toBlob = proto.toBlob;
+    window.__pngCalls = 0;
+    proto.toBlob = function (...args) { if (this.width === 640) { window.__pngCalls++; return; } return toBlob.apply(this, args); };
+    window.__restore = () => { proto.toBlob = toBlob; };
+  });
+  await p.click('#xoAI'); await p.waitForFunction(() => window.__pngCalls || !document.querySelector('#exDone').hidden);
+  ok((await exWin(p)).locked && await p.evaluate(() => window.__pngCalls === 1), 'not waiting for the first PNG');
+  await p.click('#exCancel'); await p.waitForSelector('#mExport.hidden', { state: 'attached', timeout: 4000 });
+  ok(!(await exWin(p)).locked && !(await dlNames(p)).length && /cancelled/.test(await p.textContent('#toast')), 'cancelled zip');
+  await p.evaluate(() => { window.__restore(); const v = window.VideoEncoder, m = window.MediaRecorder; window.VideoEncoder = window.MediaRecorder = undefined; window.__restore = () => { window.VideoEncoder = v; window.MediaRecorder = m; }; });
+  const failed = async pattern => {
+    await p.click('#xoAI'); await p.waitForSelector('#exFail:not([hidden])');
+    ok(pattern.test(await p.textContent('#exErr')) && !await p.isVisible('#exDone') && !(await exWin(p)).locked && !(await dlNames(p)).length, 'failure: ' + await p.textContent('#exErr'));
+    await p.click('#exClose');
+  };
+  await failed(/cannot record video/);
+  await p.evaluate(() => { window.__restore(); const b = Blob.prototype.arrayBuffer; Blob.prototype.arrayBuffer = function () { if (this.type === 'image/png') return Promise.reject(new RangeError('out of memory')); return b.call(this); }; window.__restore = () => { Blob.prototype.arrayBuffer = b; }; });
+  await failed(/smaller size/);
+  await p.evaluate(() => window.__restore()); await p.click('#xoAI'); await p.waitForSelector('#exDoneBtn'); await waitDl(p, 1);
+  ok((await dlNames(p)).length === 1 && !(await exWin(p)).locked, 'retry'); noPageErrors(p);
+}, { timeout: 90000 });
+check('UX2 export AI: WebM fallback and no photos', async ({ open, downloads }) => {
+  const p = await open(); await p.evaluate(() => { window.VideoEncoder = undefined; window.__shotref.state.settings.style = 'clay'; }); await ux2Clip(p);
+  const words = await p.inputValue('#props .promptbox'); await p.click('#xoAI');
+  const f = readZip((await downloads(p).wait('.zip')).bytes);
+  await p.waitForSelector('#exDoneBtn'); ok(/MP4 was unavailable.*WebM/.test(await p.textContent('#exWhere')), 'the fallback is not explained');
+  ok(f.length === 4 && f[0].name.endsWith(' - Clay.webm') && f[0].data.readUInt32BE() === 0x1a45dfa3 && f.filter(x => x.name.endsWith('.png')).length === 2 && f.some(x => x.name === 'Prompt.txt' && x.data.toString() === words + '\n'), 'entries: ' + f.map(x => x.name)); noErrors(p);
+});
+check('UX2 export AI: desktop and claude.ai save or refuse the whole zip', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await ux2Clip(p);
+  await p.evaluate(() => { window.__dsk.blobFailAt = 1; });
+  await p.click('#xoAI'); await p.waitForSelector('#exFail:not([hidden])');
+  ok(/Couldn.t save/.test(await p.textContent('#exErr')) && !(await exWin(p)).locked && !await p.isVisible('#exDone'), 'desktop save failed');
+  await p.click('#exClose'); await p.click('#xoAI'); await p.waitForSelector('#exDoneBtn');
+  const saves = await p.evaluate(() => window.__dsk.calls.filter(c => c.k === 'blob'));
+  ok(saves.length === 2 && saves.every(s => s.n.endsWith('.zip') && s.size > 1024 && s.f[0].extensions.join() === 'zip') && await p.textContent('#exDoneT') === 'Files saved', JSON.stringify(saves)); noErrors(p);
+  for (const blocked of [false, true]) {
+    const fc = await freshContext(); await fc.ctx.addInitScript(blocked ? FAKE_CLAUDE : 'window.claude = { use: async () => ({ save: async ({filename, data}) => { window.__zip = { filename, type: data.type, size: data.size }; } }) };');
+    const q = await fc.open('app.html'); await ux2Clip(q); await q.click('#xoAI'); await q.waitForSelector(blocked ? '#exFail:not([hidden])' : '#exDoneBtn');
+    const z = await q.evaluate(() => window.__zip);
+    ok(blocked ? !z && !await q.isVisible('#exDone') && /nothing was saved/.test(await q.textContent('#exErr')) : z && z.filename.endsWith('.zip') && z.size > 1024 && z.type === 'application/zip' && await q.textContent('#exDoneT') === 'Files saved', 'claude.ai: ' + JSON.stringify(z));
+    ok(!(await dlNames(q)).length && !(await exWin(q)).locked, 'blocked or duplicate download'); noErrors(q);
+  }
+}, { timeout: 90000 });
+check('UX2 export 22: the camera fills a split view until Frame or Build', async ({ open }) => {
+  const p = await open(); await p.click('#bSplit'); await settle(p, 200);
+  const view = () => p.evaluate(() => [window.__shotref.view, window.__shotref.layout()].join());
+  ok(await view() === 'editor,split', 'split setup');
+  for (const step of ['frame', 'build']) {
+    await p.click('#bExport'); await p.waitForSelector('#xoAI');
+    ok(await view() === 'camera,split' && !await p.isVisible('#vpRight'), 'split editor in Export: ' + await view());
+    await p.click('[data-step="' + step + '"]'); await settle(p, 200);
+    ok(await view() === 'editor,split' && await p.isVisible('#cbPlate'), step + ' did not restore split view');
+  }
+  noErrors(p);
+});
+check('UX2 export 50 and 51: one Still picture and styled sheet, Save all and picture names', async ({ open, downloads }) => {
+  const p = await open(); await lookScene(p);
+  await p.evaluate(() => { const S = window.__shotref; S.still.set(true); S.state.settings.style = 'clay'; S.state.settings.size = 640; S.state.meta = { id: 'm', name: 'بوابة🎥'.repeat(18) }; S.changed(true, true); S.still.take(); });
+  await p.click('#bExport'); await p.click('#xsSheet'); await p.waitForSelector('#mSheet:not(.hidden)'); await p.click('#sheetSave');
+  const f = await downloads(p).wait('.png'); ok(f.name.endsWith(' - Clay - contact sheet.png') && pngSize(f.bytes).h === 321, 'one picture, two title lines: ' + f.name + ' ' + pngSize(f.bytes).h);
+  await p.keyboard.press('Escape'); await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.f = 50; S.changed(true, true); S.still.take(); });
+  await p.click('#xsAll'); const z = await downloads(p).wait('.zip'), pngs = readZip(z.bytes).filter(x => x.name.endsWith('.png'));
+  ok(z.name.endsWith(' - Clay - pictures.zip') && pngs.map(x => x.name).join() === 'picture-01 - Clay.png,picture-02 - Clay.png', z.name); noErrors(p);
+});
+check('UX2 export parts: a refused Save holds one lock and Copy opens a folded prompt if needed', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext); await ux2Clip(p);
+  await p.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new Error('no clipboard'); }; document.execCommand = () => false;
+    window.__calls = 0; window.shotrefDesktop.saveBlob = () => new Promise(resolve => { window.__calls++; window.__refuse = () => resolve({ ok: false, error: 'disk full' }); });
+  });
+  await p.click('#props .sec:has(.promptbox) > h3'); await p.click('#xoCopyPrompt');
+  ok(await p.evaluate(() => { const e = document.activeElement; return e.matches('.promptbox') && e.selectionEnd === e.value.length && e.selectionStart === 0; }), 'clipboard fallback');
+  for (const id of ['xoPng', 'xoPack']) {
+    await p.evaluate(id => { window.__refuse = null; window.__calls = 0; document.getElementById(id).click(); }, id);
+    await p.waitForFunction(() => window.__refuse);
+    await p.evaluate(id => { document.getElementById(id).click(); document.querySelector('#xoAI').click(); }, id); await settle(p, 300);
+    ok((await exWin(p)).locked && await p.evaluate(() => window.__calls === 1), 'a second save started: ' + id);
+    await p.evaluate(() => window.__refuse()); await settle(p, 200);
+    ok(!(await exWin(p)).locked && /Couldn.t save/.test(await p.textContent('#toast')), 'failed save: ' + id);
+  }
+  noErrors(p);
+});
+check('UX2 export AI: the offline HTML makes one zip without a server', async ({ open, downloads }) => {
+  const p = await open(), requests = [];
+  p.on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()); });
+  await p.goto(require('url').pathToFileURL(path.join(DIST, 'ShotRef.html')).href);
+  await p.waitForFunction(() => window.__shotref && window.__shotref.state);
+  await ux2Clip(p); const words = await p.inputValue('#props .promptbox');
+  await p.click('#xoAI'); const z = await downloads(p).wait('.zip'), f = readZip(z.bytes);
+  await p.waitForSelector('#exDoneBtn');
+  ok(!requests.length && (await dlNames(p)).length === 1 && await p.textContent('#exDoneT') === 'Files ready', 'network, extra download or wrong message: ' + requests.join());
+  ok(f.length === 4 && f[0].name.endsWith('.mp4') && f[0].data.toString('ascii', 4, 8) === 'ftyp' && f.some(x => x.name === 'Prompt.txt' && x.data.toString() === words + '\n'), 'entries: ' + f.map(x => x.name));
+  for (const name of ['1-start.png', '3-end.png']) {
+    const x = f.find(e => e.name === z.name.replace(/for AI\.zip$/, name)); ok(x && pngSize(x.data).w === 640 && pngSize(x.data).h === 360, name);
+  }
+  noErrors(p);
+});
+check('UX2 export 51: the Still upload instructions use the styled PNG names', async ({ open, fixtures, downloads }) => {
+  const p = await open(), ids = await lookScene(p), b64 = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  await p.evaluate(([id, b64]) => {
+    const S = window.__shotref; S.still.set(true); Object.assign(S.state.settings, { size: 640, style: 'depth' });
+    S.assets.ph1 = { kind: 'image', name: 'a.jpg', b64, mime: 'image/jpeg' }; S.state.objects.find(o => o.id === id).real = { text: 'Sam', photo: 'ph1' };
+    S.changed(true, true); S.still.take(); S.state.camera.base.f = 50; S.changed(true, true); S.still.take();
+  }, [ids.a, b64]);
+  await p.click('#bExport'); await p.click('#xsAll');
+  const f = readZip((await downloads(p).wait('.zip')).bytes), words = f.find(x => x.name === 'prompts.txt').data.toString();
+  for (const name of ['picture-01 - Depth.png', 'picture-02 - Depth.png']) {
+    ok(f.some(x => x.name === name) && words.includes('Upload: Image 1: ' + name + ', Image 2: Sam.jpg'), 'instructions: ' + words.split('\n').filter(x => x.startsWith('Upload:')).join('|'));
+  }
+  noErrors(p);
+});
+check('UX2 export parts: a second click waits for the sheet or picture save', async ({ freshContext, fixtures }) => {
+  const p = await desktopPage(freshContext), ids = await lookScene(p), b64 = fs.readFileSync(path.join(fixtures, 'location.jpg')).toString('base64');
+  await p.evaluate(([id, b64]) => {
+    const S = window.__shotref; S.still.set(true); S.state.settings.size = 640;
+    S.assets.ph1 = { kind: 'image', name: 'a.jpg', b64, mime: 'image/jpeg' }; S.state.objects.find(o => o.id === id).real = { text: 'Sam', photo: 'ph1' };
+    S.changed(true, true); S.still.take(); S.state.camera.base.f = 50; S.changed(true, true); S.still.take();
+    window.shotrefDesktop.saveBlob = () => new Promise(resolve => { window.__calls++; window.__cancelSave = () => resolve({ ok: false, canceled: true }); });
+  }, [ids.a, b64]);
+  await p.click('#bExport'); await p.click('#xsSheet'); await p.waitForSelector('#mSheet:not(.hidden)');
+  for (const id of ['sheetSave', 'xsSave', 'xsAll', 'xoUpload']) {
+    await p.evaluate(() => { window.__calls = 0; window.__cancelSave = null; }); await p.click('#' + id);
+    await p.waitForFunction(() => window.__cancelSave);
+    await p.evaluate(id => document.getElementById(id).click(), id); await settle(p, 200);
+    ok(await p.evaluate(() => window.__calls === 1 && document.querySelector('#app').inert), 'duplicate or unlocked save: ' + id);
+    await p.evaluate(() => window.__cancelSave()); await p.waitForFunction(() => !document.querySelector('#app').inert);
+    ok(/Save cancelled/.test(await toastText(p)), 'missing cancel: ' + id);
+    if (id === 'sheetSave') await p.keyboard.press('Escape');
+  }
+  noErrors(p);
+});
+/* end of UX2 export */
+/* ---- UX2, the focus: Follow Focus, Pull focus, and a focus that outlives a new camera move (findings 8, 12, 13 of the review of 1.21) ---- */
+/* two people 3 m apart in depth, a still camera on the Lens tab, blur on (dof), nothing else on the stage. acts: Ann walks towards the camera from 1 s to 4 s */
+const focusScene = async (p, o = {}) => { await settle(p, 300); await p.evaluate(o => {
+  const S = window.__shotref, c = S.state.camera; S.state.objects.length = 0; S.changed(true, true);
+  const mk = (id, name, x, z, type = 'person') => { const q = S.addObject(type, null, false, [x, 0, z]); const w = S.state.objects.find(y => y.id === (q && q.id || q)) || S.state.objects[S.state.objects.length - 1]; w.id = id; w.name = name; w.base.p = [x, 0, z]; w.keys = []; return w; };
+  const ann = mk('ann', 'Ann'.concat(o.names ? ' آنا 🎬' : ''), -0.8, 0); mk('bo', 'Bo', 0.8, -3); if (o.walk) { const at = z => ({ p: [-0.8, 0, z], r: [0, 0, 0], s: [1, 1, 1] }); ann.keys = [{ t: 1, ...at(0) }, { t: 4, ...at(2) }]; }
+  Object.assign(c, { base: { p: [0, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd: 9 }, keys: [], lookAtId: null, follow: false, mount: null, mountSpot: null, shake: 0, natural: 0, lag: 0, feel: 'gentle', dof: { on: true, fstop: 2, auto: true, strength: 3 } }); delete c.focusOn; delete c.pulls; delete c.fds;
+  S.state.settings.duration = 5; S.syncScene(); S.setT(0); S.changed(true, true); S.setView('camera'); S.select('camera'); }, o); await settle(p, 200); await p.click('#props .tabs button:has-text("Lens")'); await settle(p, 200); };
+const focusSel = (p, label) => p.locator('#props .row', { has: p.locator('label', { hasText: new RegExp('^' + label + '$') }) }).locator('select');
+const near2 = (a, b, e = 0.02) => Math.abs(a - b) <= e;
+
+check('UX2 focus: a new camera move keeps the focus change of the old one, the same distance at every moment, and says so with Undo', async ({ open }) => {
+  const p = await open(); await focusScene(p);
+  for (const feel of ['gentle', 'strong', 'constant']) {
+    const r = await p.evaluate(async feel => {
+      const S = window.__shotref, c = S.state.camera, k = (t, fd, x = 0) => ({ t, p: [x, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd }), ts = [0, 0.5, 1, 1.5, 2, 2.5, 3, 4, 4.9]; delete c.fds;
+      Object.assign(c, { feel, keys: [k(0, 3.2), k(1, 3.2), k(2, 6.4, 0.4)] }); c.dof.auto = false; S.setT(0); S.changed(true, true);
+      const was = ts.map(t => S.evalCam(t).fd), before = JSON.stringify(c); S.applyMove('dollyIn'); const now = ts.map(t => S.evalCam(t).fd), toast = document.querySelector('#toast').textContent, end = S.evalCam(4.9).p[2];
+      S.applyMove('static'); const still = ts.map(t => S.evalCam(t).fd); S.undo(); S.undo(); return { was, now, still, toast, end, undone: JSON.stringify(S.state.camera) === before };
+    }, feel);
+    ok(r.was[0] < 3.3 && r.was[8] > 6.3 && r.end < 5, 'the shot: ' + JSON.stringify(r)); ok(r.was.every((v, i) => near2(v, r.now[i]) && near2(v, r.still[i])), feel + ': the distance changed: ' + JSON.stringify(r));
+    ok(/^Dolly in replaced .+\. Your focus change at 2 s is kept\./.test(r.toast) && /Undo/.test(r.toast), 'the message: ' + r.toast); ok(r.undone, 'Undo brings back the old move');
+  }
+  noErrors(p);
+});
+check('UX2 focus: Follow Focus keeps a person sharp when they or the camera move, in the live picture, the exports and the prompt', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true, names: true });
+  await focusSel(p, 'Follow Focus').selectOption('#ann'); await settle(p, 200);
+  const r = await p.evaluate(() => { const S = window.__shotref, ts = [0, 2.5, 4.5], z = t => S.evalCam(t).p[2] - S.evalObj(S.state.objects[0], t).p[2], out = { on: S.state.camera.focusOn };
+    const look = () => ts.map(t => { S.setT(t); return [S.focus.at(t), S.focus.drawn(t), S.dofLens.now().S, z(t)]; }); out.still = look(); S.setT(0); S.applyMove('dollyIn'); out.move = look(); out.keys = S.state.camera.keys.length; out.line = S.focus.blurLine(); out.words = S.promptText(); out.sharp = S.dofLens.frame(1, 160, 'video') && S.dofLens.last() > 1; S.setT(0); return out; });
+  ok(r.sharp, 'the exact lens drew it'); ok(r.on === 'ann' && r.keys === 2, 'followed, and no key for it: ' + JSON.stringify(r)); for (const l of [r.still, r.move]) for (const [a, d, s, z] of l) ok(near2(a, d) && (s === undefined || near2(a, s)) && a < z + 0.15 && a > z - 0.45, 'not on the face: ' + JSON.stringify([a, d, s, z]));
+  ok(r.still[2][0] < r.still[0][0] - 1.5 && r.move[2][0] < r.still[2][0] - 0.5, 'it goes along with both: ' + JSON.stringify(r)); ok(/The focus stays on /.test(r.line) && r.words.includes(r.line), 'prompt: ' + r.line + ' / ' + r.words);
+  ok(/Stays on Ann .* when they or the camera move/.test(await p.textContent('#props')), 'the panel says it');
+  /* a saved file has it; an item that is not in the file is let go */
+  const t = await p.evaluate(() => { const S = window.__shotref, j = JSON.parse(S.projectText()), q = JSON.parse(JSON.stringify(j)), c = q.state.camera; c.focusOn = 'gone'; c.pulls = [{ from: 'gone', to: 'bo', t: 3, d: -1 }, { to: 'nobody', t: 1 }, 7, { to: 'bo', t: 'x' }, { to: 'ann', t: 1 }]; c.fds = 'no'; return [JSON.stringify(j), JSON.stringify(q)]; });
+  await openFile(p, 'a.shotref', t[0]); ok(await p.evaluate(() => window.__shotref.state.camera.focusOn) === 'ann', 'saved and opened');
+  await openFile(p, 'b.shotref', t[1]); const c = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return [c.focusOn, c.pulls, c.fds, S.focus.at(2)]; });
+  ok(c[0] == null && c[2] == null && c[1].map(q => [q.from, q.to, q.t, q.d].join(' ')).join() === ' ann 1 0.5,ann bo 3 0.5' && c[3] > 0, 'repaired: ' + JSON.stringify(c)); noErrors(p);
+});
+check('UX2 focus: the picker, a middle-click and "Pull focus here" follow the person; later in the shot they pull the focus over; a prop sets its distance', async ({ open }) => {
+  const p = await open(); await focusScene(p); const at = id => p.evaluate(id => { const S = window.__shotref, o = S.state.objects.find(x => x.id === id).base.p; return S.project(o[0], 1.2, o[2]); }, id), cam = () => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
+  await p.click('#props button:has-text("Pick focus point")'); let q = await at('ann'); await p.mouse.click(q[0], q[1]); await settle(p, 300); let c = await cam(); ok(c.focusOn === 'ann' && !c.keys.length && !c.pulls, 'picked: ' + JSON.stringify([c, q]));
+  await p.evaluate(() => window.__shotref.setT(2)); await settle(p, 200); q = await at('bo'); await p.mouse.click(q[0], q[1], { button: 'middle' }); await settle(p, 300); c = await cam();
+  ok(c.focusOn === 'ann' && c.pulls && c.pulls.length === 1 && c.pulls[0].to === 'bo' && near2(c.pulls[0].t, 2) && !c.keys.length, 'pulled over: ' + JSON.stringify(c)); ok(/goes from Ann to Bo at 2 s/.test(await p.textContent('#toast')), await p.textContent('#toast'));
+  await p.mouse.click(q[0], q[1], { button: 'middle' }); await settle(p, 300); ok((await cam()).pulls.length === 1, 'the same person again changes nothing');
+  await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); q = await at('ann'); await rightClick(p, q[0], q[1]); await clickItem(p, 'Pull focus here'); await settle(p, 300); c = await cam(); ok(c.pulls.map(x => [x.from, x.to].join('>')).join() === 'ann>bo,bo>ann', 'and back: ' + JSON.stringify(c.pulls));
+  await p.keyboard.press('Control+z'); await settle(p, 200); ok((await cam()).pulls.length === 1, 'one undo step'); await p.keyboard.press('Control+y'); await settle(p, 200); ok((await cam()).pulls.length === 2, 'and redo');
+  /* a prop: the distance of the spot clicked; with a followed person, a pull to that distance */
+  await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; delete c.pulls; delete c.focusOn; c.dof.auto = true; S.state.objects = S.state.objects.filter(o => o.type !== 'person'); S.addObject('box', null, false, [0, 0, 1]); const o = S.state.objects[S.state.objects.length - 1]; o.base.p = [0, 0, 1]; S.syncScene(); S.setT(0); S.setView('camera'); S.changed(true, true); }); await settle(p, 300); const b = await p.evaluate(() => window.__shotref.project(0, 0.7, 1));
+  await p.mouse.click(b[0], b[1], { button: 'middle' }); await settle(p, 300); c = await cam(); ok(!c.focusOn && !c.pulls && c.dof.auto === false && c.base.fd > 3.5 && c.base.fd < 5.5, 'a prop: ' + JSON.stringify(c)); noErrors(p);
+});
+check('UX2 focus: Pull focus under Lens and on the timeline: add, who, when, a bar to drag, Preview, Remove', async ({ open }) => {
+  const p = await open(); await focusScene(p); const c = () => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
+  await focusSel(p, 'Follow Focus').selectOption('#bo'); await settle(p, 150); await p.click('[data-role=pull-add]'); await settle(p, 200);
+  let q = await c(); ok(q.pulls.length === 1 && q.pulls[0].from === 'bo' && q.pulls[0].to === 'ann' && q.pulls[0].t === 2 && q.pulls[0].d === 0.5, 'added: ' + JSON.stringify(q.pulls));
+  await focusSel(p, 'From').selectOption('#ann'); await settle(p, 150); q = await c(); ok(q.pulls[0].from === 'ann' && q.pulls[0].to === 'bo' && q.focusOn === 'ann', 'the two swap: ' + JSON.stringify(q)); ok(await focusSel(p, 'Follow Focus').inputValue() === '#ann', 'Follow Focus says who is sharp first');
+  await p.fill('#props input[aria-label="Starts at"]', '1.5'); await p.keyboard.press('Enter'); await settle(p, 150); await p.fill('#props input[aria-label="Over"]', '99'); await p.keyboard.press('Enter'); await settle(p, 150); q = await c(); ok(q.pulls[0].t === 1.5 && q.pulls[0].t + q.pulls[0].d < 5.01 && q.pulls[0].d > 3, 'it stays inside the shot: ' + JSON.stringify(q.pulls)); await p.fill('#props input[aria-label="Over"]', '1'); await p.keyboard.press('Enter'); await settle(p, 150);
+  const m = await p.evaluate(() => { const S = window.__shotref, a = t => S.focus.at(t); return [a(0), a(1.5), a(2), a(2.5), a(4), S.focus.at(0, 'ann'), S.focus.at(0, 'bo'), S.focus.blurLine()]; });
+  ok(near2(m[0], m[5]) && near2(m[1], m[5]) && near2(m[2], (m[5] + m[6]) / 2, 0.05) && near2(m[3], m[6]) && near2(m[4], m[6]) && m[6] > m[5] + 2, 'from the one to the other: ' + JSON.stringify(m)); ok(/at 1\.5 s it shifts to/.test(m[7]), m[7]);
+  if (await p.evaluate(() => document.querySelector('#tl').classList.contains('closed'))) await p.click('#bTracks'); await settle(p, 300);
+  const b = await p.locator('#tlRows .fbar').boundingBox(), lane = await p.locator('#tlRows [data-role=focus-track] .lane').boundingBox(); const x = b.x + b.width / 2, y = b.y + b.height / 2, sec1 = lane.width / (5 - 1 / 24), n = await p.evaluate(() => window.__shotref.history.length);
+  await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + sec1 / 2, y, { steps: 4 }); await p.mouse.move(x + sec1, y, { steps: 4 }); await p.mouse.up(); await settle(p, 200); q = await c(); ok(near2(q.pulls[0].t, 2.5, 0.08) && near2(q.pulls[0].d, 1, 0.05) && await p.evaluate(() => window.__shotref.history.length) === n + 1, 'dragged, one step: ' + JSON.stringify(q.pulls));
+  await p.evaluate(() => window.__shotref.setT(0.5)); await p.click('[data-role=pull-preview]'); await settle(p, 300); const go = await p.evaluate(() => [window.__shotref.playing, window.__shotref.T]); ok(go[0] && go[1] > 1.6, 'it plays from just before: ' + go);
+  await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 8000 }); ok(near2(await p.evaluate(() => window.__shotref.T), 0.5), 'and the playhead goes back');
+  await p.click('[data-role=pull-remove]'); await settle(p, 200); q = await c(); ok(!q.pulls && q.focusOn === 'ann' && await p.locator('#tlRows .fbar').count() === 0, 'removed: Ann stays sharp: ' + JSON.stringify(q)); noErrors(p);
+});
+check('UX2 focus: two pulls in a row or overlapping never jump; a stretched shot stretches them, time at the end does not; a copied shot has its own; a new shot keeps who is sharp', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true });
+  const r = await p.evaluate(() => { const S = window.__shotref, out = {}; S.focus.start('ann'); S.focus.pull(1, 'bo', 1.5); S.focus.pull(1.8, 'ann', 1); const at = []; for (let t = 0; t < 4.9; t += 0.02) at.push(S.focus.at(t)); out.step = Math.max(...at.slice(1).map((v, i) => Math.abs(v - at[i]))); out.end = [S.focus.at(4), S.focus.at(4, 'ann')]; return out; });
+  const P = () => p.evaluate(() => window.__shotref.state.camera.pulls.map(p => [p.t, p.d].map(v => Math.round(v * 10) / 10))); await setDur(p, 10, 'keep'); r.keep = await P(); await setDur(p, 5, 'keep'); await setDur(p, 10, 'fit'); r.fit = await P();
+  Object.assign(r, await p.evaluate(() => { const S = window.__shotref, c = () => S.state.camera, out = {}; S.newShot(true); c().pulls[0].t = 0.5; S.changed(true, true); const sh = S.state.shots; out.own = [sh.length, sh[0].camera.pulls[0].t > 1.5, sh[0].camera.focusOn]; S.setT(S.state.settings.duration - 1); S.newShot(false); out.fresh = [c().focusOn, c().pulls]; return out; }));
+  ok(r.step < 0.15 && near2(r.end[0], r.end[1]), 'no jump: ' + JSON.stringify(r)); ok(JSON.stringify(r.keep) === '[[1,1.5],[1.8,1]]', 'kept: ' + JSON.stringify(r.keep)); ok(near2(r.fit[0][0], 2, 0.11) && near2(r.fit[0][1], 3, 0.11) && near2(r.fit[1][0], 3.6, 0.11), 'stretched: ' + JSON.stringify(r.fit));
+  ok(r.own.join() === '2,true,ann' && r.fresh[0] === 'ann' && !r.fresh[1], 'shots: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 focus: a followed person who is deleted leaves the distance they had, in every shot, and Undo brings them back', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true });
+  const at = () => p.evaluate(() => [0, 1.5, 2.5, 3.5, 4.5].map(t => window.__shotref.focus.at(t))), cam = () => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera))), del = async id => { await p.evaluate(id => window.__shotref.select(id, 'single'), id); await p.evaluate(() => document.activeElement && document.activeElement.blur()); await p.keyboard.press('Delete'); await settle(p, 250); ok(await p.evaluate(id => !window.__shotref.state.objects.some(o => o.id === id), id), 'deleted'); }, undo = () => p.evaluate(() => window.__shotref.undo()), r = {};
+  await p.evaluate(() => { const S = window.__shotref; S.focus.start('ann'); S.newShot(true); }); r.was = await at(); await del('ann'); r.now = await at(); let c = await cam(); r.cam = [c.focusOn, c.dof.auto];
+  r.other = await p.evaluate(() => { const S = window.__shotref, o = S.state.shots.find(s => s.id !== S.state.shotId).camera; return [o.focusOn, !!o.fds && o.fds.length > 2]; }); await undo(); r.back = [(await cam()).focusOn, ...await at()];
+  await p.evaluate(() => window.__shotref.focus.pull(3, 'bo', 1)); r.p0 = await at(); await del('bo'); r.p1 = await at(); r.pulls = (await cam()).pulls; await undo(); await del('ann'); r.p2 = await p.evaluate(() => { const S = window.__shotref; return [S.focus.at(3), S.focus.at(4.5), S.focus.at(4.5, 'bo')]; }); await del('bo'); r.none = await at();
+  ok(r.was.every((v, i) => near2(v, r.now[i], 0.03)) && !r.cam[0] && r.cam[1] === false && !r.other[0] && r.other[1], 'the distance stays: ' + JSON.stringify(r)); ok(r.back[0] === 'ann' && near2(r.back[3], r.was[2]), 'undone');
+  ok(r.p0.every((v, i) => near2(v, r.p1[i], 0.03)) && typeof r.pulls[0].to === 'number', 'a pull to somebody deleted: ' + JSON.stringify([r.p0, r.p1, r.pulls])); ok(near2(r.p2[1], r.p2[2]) && r.none.every(v => v > 0), 'from somebody deleted: ' + JSON.stringify([r.p2, r.none])); noErrors(p);
+});
+check('UX2 focus: somebody behind the camera and a camera that rides on a car or on the person give a distance, never an error or a jump', async ({ open }) => {
+  const p = await open(); await focusScene(p);
+  const r = await p.evaluate(async () => { const S = window.__shotref, c = () => S.state.camera, a = S.state.objects.find(o => o.id === 'ann'), out = {}, tr = z => ({ p: [-0.8, 0, z], r: [0, 0, 0], s: [1, 1, 1] }); a.keys = [{ t: 0, ...tr(0) }, { t: 4, ...tr(12) }]; S.focus.start('ann');
+    const l = []; for (let t = 0; t < 4.9; t += 0.04) l.push(S.focus.at(t)); out.min = Math.min(...l); out.step = Math.max(...l.slice(1).map((v, i) => Math.abs(v - l[i]))); a.keys = []; S.changed(true, true);
+    const car = S.addObject('car', null, false, [0, 0, 9]), o = S.state.objects.find(x => x.type === 'car'); o.keys = [{ t: 0, p: [0, 0, 9], r: [0, 180, 0], s: [1, 1, 1] }, { t: 4, p: [0, 0, 5], r: [0, 180, 0], s: [1, 1, 1] }]; S.changed(true, true); S.mountCamera(o.id); S.focus.start('ann'); out.ride = [S.focus.at(0), S.focus.drawn(0), S.focus.at(4), S.focus.drawn(4)];
+    S.mountCamera('ann'); out.eyes = [S.focus.at(0), S.focus.drawn(2), S.focus.items().includes('ann')]; return out; });
+  ok(r.min >= 0.05 && r.step < 0.6, 'walking past: ' + JSON.stringify(r)); ok(near2(r.ride[0] - r.ride[2], 4, 0.3) && near2(r.ride[0], r.ride[1], 0.1) && near2(r.ride[2], r.ride[3], 0.1), 'on a car: ' + JSON.stringify(r.ride)); ok(r.eyes[0] > 0 && r.eyes[1] > 0 && !r.eyes[2], 'their own eyes: ' + JSON.stringify(r.eyes)); noErrors(p);
+});
+check('UX2 focus: a fixed distance is in Advanced; a file that uses one shows it in Simple, with Auto as the way back', async ({ open }) => {
+  const p = await open(); await focusScene(p); const opts = () => focusSel(p, 'Follow Focus').locator('option').allTextContents(); ok(!(await opts()).includes('A fixed distance') && await p.locator('[data-role=focus-now]').count() === 0, 'Simple: ' + await opts());
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.dof.auto = false; S.state.camera.base.fd = 4; S.changed(true, true); }); await settle(p, 200); ok((await opts()).includes('A fixed distance') && /4\.00 m/.test(await p.textContent('[data-role=focus-now]')), 'in use it shows');
+  await p.click('[data-role=focus-now] [data-role=put-back]'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.camera.dof.auto) === true && !(await opts()).includes('A fixed distance'), 'and goes');
+  await goAdvanced(p); await settle(p, 200); ok((await opts()).includes('A fixed distance'), 'Advanced offers it'); await focusSel(p, 'Follow Focus').selectOption('fixed'); await settle(p, 200); ok(await p.locator('[data-role=focus-now] input[type=range]').count() === 1, 'with its slider'); noErrors(p);
+});
+check('UX2 focus: a camera move from the box keeps the focus change and says so; a new take has its own', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); const q = S.state.objects.filter(o => o.type === 'person'); S.applyMove('dollyIn'); S.state.camera.dof.on = true; S.focus.start(q[0].id); S.focus.pull(2, q[1].id, 0.5); S.setView('camera'); }); await settle(p, 400);
+  const at = () => p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return JSON.stringify([c.focusOn, c.pulls]); }), was = await at(), move = () => p.evaluate(() => JSON.stringify(window.__shotref.state.camera.keys)), k = await move();
+  await askSearch(p, 'dolly out'); await settle(p, 300); await askDoIt(p); ok(await move() !== k && await at() === was, 'the box: ' + await at()); ok(/Your focus change at 2 s is kept/.test(await p.textContent('#toast')), 'it says so: ' + await p.textContent('#toast'));
+  const t = await p.evaluate(() => { const S = window.__shotref; S.newTake(true); const c = S.state.camera, own = c.pulls && c.pulls.length; if (own) { c.pulls[0].t = 1; S.changed(true, true); } return [own, S.state.takes.length, S.state.takes.some(t => typeof t.snap === 'string' && t.snap.includes('"t":2,"d":0.5'))]; }); ok(t[0] === 1 && t[2], 'the take: ' + t); noErrors(p);
+});
+check('UX2 focus: the assistant follows, pulls and reads it back', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true });
+  const r = await p.evaluate(() => { const S = window.__shotref, A = S.ai, c = () => S.state.camera, out = {}, L = () => A.sceneText().split('\n').find(l => l.startsWith('Focus:'));
+    out.f = A.run('set_focus', { focus_on: 'Ann', fstop: 2 }); out.on = c().focusOn; out.l1 = L(); out.pull = A.run('set_focus', { pulls: [{ to: 'Bo', t: 2, over: 1 }] }); out.ps = c().pulls; out.l2 = L(); out.mv = A.run('set_camera_move', { preset: 'dollyIn' }).ok; out.still = c().pulls.length; out.bad = [A.run('set_focus', { pulls: [{ to: 'Nobody', t: 2 }] }).ok, A.run('set_focus', { pulls: [{ to: 'Bo', t: 99 }] }).ok, c().pulls.length]; out.clear = A.run('set_focus', { pulls: [] }).ok && !c().pulls; A.run('set_focus', { focus_on: 'aim' }); out.aim = [c().focusOn, c().dof.auto];
+    A.run('set_camera_move', { keys: [{ t: 0, position: [0, 1.6, 6], aim: [0, 1, -3], focus_on: 'Ann' }, { t: 2, position: [0, 1.6, 6] }, { t: 3, position: [0, 1.6, 5.9], focus_on: 'Bo' }] }); out.rack = [c().focusOn, c().pulls]; A.finish(); return out; });
+  ok(r.f.ok && r.on === 'ann' && /Follow Focus stays on "Ann"/.test(r.l1), 'follows: ' + JSON.stringify(r)); ok(r.pull.ok && r.ps.length === 1 && r.ps[0].from === 'ann' && /pull focus: starts on "Ann", to "Bo" at 2 s over 1 s/.test(r.l2), 'pulls: ' + JSON.stringify([r.ps, r.l2])); ok(r.mv && r.still === 1, 'a preset keeps it');
+  ok(r.bad.join() === 'false,false,1' && r.clear && !r.aim[0] && r.aim[1], 'refused, cleared, aim: ' + JSON.stringify(r)); ok(r.rack[0] === 'ann' && r.rack[1].length === 1 && r.rack[1][0].to === 'bo' && r.rack[1][0].t === 2 && r.rack[1][0].d === 1, 'a rack focus by key: ' + JSON.stringify(r.rack)); noErrors(p);
+});
+/* ---- end of UX2, the focus ---- */
+/* ---- UX review 1.21, group A: the camera cluster (findings 3, 4, 5, 6, 9, 11, 14) ---- */
+/* two people looking at each other, 1.4 m apart, a car that drives past, and a camera with or without a named move */
+const cam2Scene = (camera = {}, extra = {}) => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 5, fps: 24 }, camera: { base: { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }, keys: [], ...camera }, objects: [
+  { id: 'm', type: 'person', name: 'Man 1', color: '#3d6fd8', base: { p: [-0.7, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'man', pose: 'stand' }, visible: true },
+  { id: 'w', type: 'person', name: 'Woman 1', color: '#c0392b', base: { p: [0.7, 0, 0], r: [0, -90, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'woman', pose: 'stand' }, visible: true },
+  { id: 'car', type: 'car', name: 'Car 2', color: '#556677', base: { p: [-4, 0, -5], r: [0, 90, 0], s: [1, 1, 1] }, keys: [{ t: 0, p: [-4, 0, -5], r: [0, 90, 0], s: [1, 1, 1] }, { t: 5, p: [4, 0, -5], r: [0, 90, 0], s: [1, 1, 1] }], opts: {}, visible: true }], ...extra }, assets: {} });
+const cam2Keys = (f0 = 35, f1 = 35) => [{ t: 0, p: [0, 1.6, 6], tg: [0, 1.2, 0], f: f0, roll: 0, fd: 6 }, { t: 5, p: [0, 1.6, 3], tg: [0, 1.2, 0], f: f1, roll: 0, fd: 3 }];
+const cam2Open = async (open, camera, tab = 'shot', extra) => { const p = await open(); await settle(p, 300); await openFile(p, 'cam2.shotref', JSON.stringify(cam2Scene(camera, extra))); await settle(p, 300); await p.evaluate(t => { const S = window.__shotref; S.goStep('frame'); S.setPref('rightTab', 'settings'); S.setPref('camTab', t); S.select('camera', 'single'); }, tab); await settle(p, 400); return p; };
+const cam2Now = p => p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return JSON.parse(JSON.stringify({ T: S.T, keys: c.keys, base: c.base, look: c.lookAtId, follow: c.follow, mount: c.mount, shake: c.shake, e: S.evalCam(S.T), toast: document.querySelector('#toast').textContent, n: S.history.at })); });
+const cam2Mode = async (p, still) => { await p.click('[data-mode="' + (still ? 'still' : 'video') + '"]'); await settle(p, 400); };
+const cam2Size = (p, l) => p.click('#props .posegrid button:text-is("' + l + '")').then(() => settle(p, 350));
+const cam2Lens = (p, l) => p.click('#props .chips button:text-is("' + l + '")').then(() => settle(p, 350));
+const cam2Use = async (p, l) => { await p.locator('#way label').filter({ hasText: l }).first().click(); await p.click('button:text-is("Use it")'); await settle(p, 400); };
+const cam2Undo = p => p.click('#toast button:text-is("Undo")').then(() => settle(p, 300));
+const cam2Dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+
+check('UX2 camera 3: a lens picked on a move is for the whole move; Only from here zooms there; a slider drag and undo go back in one step', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }, 'lens'); await p.evaluate(() => window.__shotref.setT(2.5)); await settle(p, 200); const n0 = (await cam2Now(p)).n;
+  await cam2Lens(p, '50mm'); let c = await cam2Now(p); ok(c.keys.map(k => k.f).join() === '50,50' && c.base.f === 50, 'the whole move: ' + c.keys.map(k => k.f)); ok(c.toast.startsWith('50 mm for the whole move.'), c.toast); ok(c.n === n0 + 1, 'one step');
+  await p.click('#toast button:text-is("Only from here")'); await settle(p, 300); c = await cam2Now(p); ok(c.keys.map(k => k.t + ':' + k.f).join() === '0:35,2.5:50,5:35', 'only there: ' + c.keys.map(k => k.t + ':' + k.f)); ok(/^50 mm at 2\.5 s only\./.test(c.toast), c.toast);
+  ok(await p.$eval('[data-role=lens-way] .on', b => b.textContent) === 'Only from here', 'the choice under the lenses follows'); await cam2Undo(p); c = await cam2Now(p); ok(c.keys.map(k => k.f).join() === '35,35', 'undone: ' + c.keys.map(k => k.f));
+  await p.click('[data-role=lens-way] button:text-is("The whole move")'); await settle(p, 200); const s0 = (await cam2Now(p)).n;
+  for (const v of [40, 60, 90]) await setRange(p, 'Focal length', v, false); await setRange(p, 'Focal length', 85, true); await settle(p, 200); c = await cam2Now(p); ok(c.keys.length === 2 && c.keys.every(k => Math.abs(k.f - 85) < 1.5) && c.n === s0 + 1, 'the slider: ' + c.keys.map(k => k.f) + ' in ' + (c.n - s0)); noErrors(p);
+});
+check('UX2 camera 3: a zoom made on purpose keeps its ratio at the playhead and stops at the lens range; a named move keeps its name; no move, no choice', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(25, 50) }, 'lens'); await cam2Lens(p, '50mm'); let c = await cam2Now(p); ok(c.keys.map(k => k.f).join() === '50,100', 'at the start: ' + c.keys.map(k => k.f)); ok(c.toast.startsWith('50 mm here. The zoom is kept.'), c.toast);
+  await p.evaluate(() => { const S = window.__shotref; S.setT(5); }); await settle(p, 200); await cam2Lens(p, '14mm'); c = await cam2Now(p); ok(Math.abs(c.keys[1].f - 14) < 0.1 && c.keys[0].f < 14 && c.keys[0].f >= 6, 'at the end: ' + c.keys.map(k => k.f)); ok(/zoom/.test(c.toast), c.toast);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.changed(true, true); S.setPref('askBox', false); S.setPref('camTab', 'move'); }); await settle(p, 300); await p.click('.movegrid button:has-text("Dolly in")'); await settle(p, 300); await camTab(p, 'Lens'); await cam2Lens(p, '85mm');
+  await camTab(p, 'Move'); ok(/Dolly in/.test((await p.$$eval('#props .sec', l => l.map(x => x.innerText).join(' '))).split('Camera moves')[0]), 'still a Dolly in'); await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.changed(true, true); }); await camTab(p, 'Lens'); ok(!(await p.$('[data-role=lens-way]')), 'no choice without a move'); await cam2Lens(p, '50mm'); c = await cam2Now(p); ok(c.base.f === 50 && !c.keys.length, 'the still camera'); noErrors(p);
+});
+check('UX2 camera 4: a shot size on a move asks where it belongs: the end, the start or the whole shot; undo, and a second click while it waits', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); const was = await cam2Now(p);
+  await cam2Size(p, 'Two-shot'); let c = await cam2Now(p); ok(c.n === was.n && JSON.stringify(c.keys) === JSON.stringify(was.keys), 'nothing changed yet'); const q = await p.evaluate(() => document.body.innerText); ok(/Where does Two-shot belong\?/.test(q) && /The camera arrives there/.test(q) && /Replaces/.test(q), 'the question');
+  await cam2Size(p, 'Two-shot').catch(() => 0); if (!(await p.isVisible('button:text-is("Use it")'))) await cam2Size(p, 'Two-shot'); ok(await p.locator('button:text-is("Use it")').count() === 1, 'one question at a time');
+  await p.click('button:text-is("Use it")'); await settle(p, 400); c = await cam2Now(p); ok(c.keys.length === 2 && cam2Dist(c.keys[0].p, was.keys[0].p) < 1e-3 && cam2Dist(c.keys[1].p, was.keys[1].p) > 0.2, 'the second half: the end moves, the start stays: ' + JSON.stringify(c.keys.map(k => k.p))); ok(c.T > 4.9 && /^Two-shot of .*at the end of the move/.test(c.toast), c.T + ' ' + c.toast); await cam2Undo(p); c = await cam2Now(p); ok(JSON.stringify(c.keys) === JSON.stringify(was.keys), 'undone');
+  await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 200); await cam2Size(p, 'Close-up'); await p.click('button:text-is("Use it")'); await settle(p, 400); c = await cam2Now(p); ok(cam2Dist(c.keys[1].p, was.keys[1].p) < 1e-3 && cam2Dist(c.keys[0].p, was.keys[0].p) > 1 && c.T === 0, 'the first half: the start: ' + JSON.stringify(c.keys.map(k => k.p)));
+  await cam2Size(p, 'Medium'); await cam2Use(p, 'The whole shot'); c = await cam2Now(p); ok(!c.keys.length && /for the whole shot/.test(c.toast), 'the whole shot: ' + c.keys.length + ' ' + c.toast); await cam2Size(p, 'Close-up'); c = await cam2Now(p); ok(!c.keys.length && c.toast.startsWith('Close-up on '), 'a still camera is framed at once: ' + c.toast); noErrors(p);
+});
+check('UX2 camera 4: the box asks the same, shows it first and changes nothing until Do it', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => window.__shotref.setT(4)); await askPick(p, 'Frame someone\u2026', 'Close-up', 'Woman 1'); const lab = await askLabels(p); ok(['At the end of the move', 'At the start', 'The whole shot'].every(l => lab.includes(l)), 'the choices: ' + lab); const was = await cam2Now(p);
+  await askPick(p, 'At the start'); ok((await cam2Now(p)).n === was.n, 'only shown'); await askDoIt(p); let c = await cam2Now(p); ok(cam2Dist(c.keys[1].p, was.keys[1].p) < 1e-3 && cam2Dist(c.keys[0].p, was.keys[0].p) > 1, 'the start: ' + JSON.stringify(c.keys.map(k => k.p))); ok(/at the start of the move/.test(c.toast), c.toast); await cam2Undo(p); c = await cam2Now(p); ok(JSON.stringify(c.keys) === JSON.stringify(was.keys), 'undone'); noErrors(p);
+});
+check('UX2 camera 5: a framing, lens or Keep in frame picked in Still is for the picture; the video keeps its move, saved and opened too', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 200); const vid = await cam2Now(p); await cam2Mode(p, true);
+  await cam2Size(p, 'Medium'); let c = await cam2Now(p); ok(JSON.stringify(c.keys) === JSON.stringify(vid.keys), 'the video\u2019s keys stay: ' + c.keys.length); ok(cam2Dist(c.e.p, vid.e.p) > 0.5, 'the picture has it'); ok(/^Medium for this picture only\. The video keeps its/.test(c.toast), c.toast);
+  await camTab(p, 'Lens'); await cam2Lens(p, '85mm'); c = await cam2Now(p); ok(c.e.f === 85 && c.keys.every(k => k.f === 35), 'the lens: ' + c.e.f + ' ' + c.keys.map(k => k.f)); await camTab(p, 'Shot');
+  await p.evaluate(() => { const s = [...document.querySelectorAll('#props .row')].find(r => /Keep in frame/.test(r.textContent)).querySelector('select'); s.value = 'car'; s.dispatchEvent(new Event('change', { bubbles: true })); }); await settle(p, 300); c = await cam2Now(p); ok(!c.look && !c.follow, 'Keep in frame is the picture\u2019s too: ' + c.look); ok(await p.isVisible('[data-role=picture-own]'), 'the panel says so'); const pic = c.e;
+  await cam2Mode(p, false); c = await cam2Now(p); ok(cam2Dist(c.e.p, vid.e.p) < 1e-3 && c.e.f === 35, 'Video shows the video\u2019s camera'); await cam2Mode(p, true); c = await cam2Now(p); ok(cam2Dist(c.e.p, pic.p) < 1e-3 && c.e.f === 85, 'and Still its own again');
+  const text = await p.evaluate(() => window.__shotref.projectText()); await openFile(p, 'again.shotref', text); await settle(p, 300); const l = await p.evaluate(() => Object.values(window.__shotref.state.stillCams || {})); ok(l.length === 1 && l[0].f === 85 && l[0].lookAtId === 'car', 'saved and opened: ' + JSON.stringify(l)); noErrors(p);
+});
+check('UX2 camera 5: Use it for the video too, Back to the video\u2019s framing, undo and redo, a deleted item and a move that is gone', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }, 'lens'); await cam2Mode(p, true); await cam2Lens(p, '50mm'); await p.click('#toast button:text-is("Use it for the video too")'); await settle(p, 300); let c = await cam2Now(p); ok(c.keys.map(k => k.f).join() === '50,50', 'the lens for the whole move: ' + c.keys.map(k => k.f));
+  await camTab(p, 'Shot'); await cam2Size(p, 'Close-up'); const pic = (await cam2Now(p)).e; await p.click('[data-role=picture-own] button:text-is("Use it for the video too")'); await settle(p, 300); await cam2Use(p, 'At the end of the move'); c = await cam2Now(p); ok(cam2Dist(c.keys[1].p, pic.p) < 0.01 && cam2Dist(c.keys[0].p, [0, 1.6, 6]) < 0.01, 'it ends there: ' + JSON.stringify(c.keys.map(k => k.p)));
+  await p.click('[data-role=picture-own] button:has-text("Back to the video")'); await settle(p, 300); ok(!(await p.evaluate(() => window.__shotref.cam2.stillPose())) && !(await p.isVisible('[data-role=picture-own]')), 'back'); await cam2Undo(p); ok(await p.evaluate(() => !!window.__shotref.cam2.stillPose()), 'undone');
+  /* looking at a car that is then deleted: the picture stays as it was */
+  await p.evaluate(() => { const S = window.__shotref; S.select('car'); S.keepCameraOn ? S.keepCameraOn(S.state.objects.find(o => o.id === 'car')) : 0; const e = S.state.stillCams, k = Object.keys(e)[0]; S.state.stillCams = { [k]: { ...e[k], lookAtId: 'car' } }; S.changed(true, true); }); await settle(p, 200); const seen = (await cam2Now(p)).e;
+  await p.evaluate(() => window.__shotref.select('car')); await p.keyboard.press('Delete'); await settle(p, 300); if (await p.isVisible('.modal:not(.hidden) .dlg button.danger')) { await p.click('.modal:not(.hidden) .dlg button.danger'); await settle(p, 300); } c = await cam2Now(p); ok(!(await p.evaluate(() => window.__shotref.state.objects.some(o => o.id === 'car'))), 'the car is gone'); ok((await p.evaluate(() => window.__shotref.cam2.stillPose().lookAtId)) === null && cam2Dist(c.e.tg, seen.tg) < 0.02, 'it looks where it looked: ' + JSON.stringify([c.e.tg, seen.tg]));
+  await cam2Mode(p, false); await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.changed(true, true); }); await settle(p, 200); ok(!(await p.evaluate(() => window.__shotref.state.stillCams)), 'without a move the picture and the video are one again'); await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok(await p.evaluate(() => !!window.__shotref.state.stillCams), 'undo brings it back');
+  /* a wrong or broken entry in a file is left out */
+  const t = await p.evaluate(() => { const d = JSON.parse(window.__shotref.projectText()); d.state.stillCams = { nobody: { p: [0, 1, 2], tg: [0, 0, 0], f: 50 }, bad: 3, ...d.state.stillCams }; return JSON.stringify(d); }); await openFile(p, 'x.shotref', t); await settle(p, 300); ok(await p.evaluate(() => Object.keys(window.__shotref.state.stillCams || {}).length) === 1, 'only the real one'); noErrors(p);
+});
+check('UX2 camera 6: Static stops the turning too and says so; Words say a camera that turns turns', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(), lookAtId: 'car' }, 'move'); await p.evaluate(() => { window.__shotref.setPref('askBox', false); window.__shotref.setT(2); }); await settle(p, 300); const was = (await cam2Now(p)).e;
+  await p.click('.movegrid button:has-text("Static")'); await settle(p, 300); let c = await cam2Now(p); ok(!c.look && !c.keys.length, 'nobody is kept in frame: ' + c.look); ok(cam2Dist(c.e.p, was.p) < 0.01 && cam2Dist(c.e.tg, was.tg) < 0.01, 'the picture at the playhead stays: ' + JSON.stringify([c.e, was])); ok(c.toast.startsWith('Camera is now static. It no longer turns after Car 2.'), c.toast);
+  const e0 = await p.evaluate(() => [0, 5].map(t => window.__shotref.evalCam(t).tg.map(v => Math.round(v * 100)).join())); ok(e0[0] === e0[1], 'it is really still: ' + e0); await cam2Undo(p); c = await cam2Now(p); ok(c.look === 'car' && c.keys.length === 2, 'undone');
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.changed(true, true); S.setPref('askBox', true); S.setPref('rightTab', 'words'); }); await settle(p, 300); const l = (await askWords(p)).pop(); ok(/stays in place and turns with Car 2/.test(l) && !/stays still/.test(l), l); noErrors(p);
+});
+check('UX2 camera 9: the box\u2019s Stay still keeps the picture at the playhead', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); const was = (await cam2Now(p)).e; await askPick(p, 'Stay still'); await askDoIt(p); const c = await cam2Now(p); ok(!c.keys.length && cam2Dist(c.e.p, was.p) < 0.01, 'as it was at 4 s: ' + JSON.stringify([c.e.p, was.p])); ok(c.toast.startsWith('Camera is now static.'), c.toast); await cam2Undo(p); ok((await cam2Now(p)).keys.length === 2, 'undone'); noErrors(p);
+});
+check('UX2 camera 11: a move clicked in the panel is shown first and Do it applies it; Strength goes along; without the box it is applied at once with Undo', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }, 'move'); const was = await cam2Now(p), btn = l => p.click('.movegrid button:has-text("' + l + '")').then(() => settle(p, 400)); await btn('Orbit left'); let c = await cam2Now(p); ok(c.n === was.n && c.keys.length === 2, 'nothing changed yet'); ok(/Nothing changes until you click Do it/.test(await p.textContent('#askBox')) && (await p.textContent('.movegrid button.on')).includes('Orbit left'), 'shown, and its button lit');
+  await btn('Truck left'); ok((await p.textContent('.movegrid button.on')).includes('Truck left') && await p.locator('.movegrid button.on').count() === 1, 'another one in its place'); await askDoIt(p); c = await cam2Now(p); ok(c.n === was.n + 1 && /It replaced/.test(c.toast), 'done: ' + c.toast); const one = c.keys; await cam2Undo(p); c = await cam2Now(p); ok(JSON.stringify(c.keys) === JSON.stringify(was.keys), 'undone');
+  await setRange(p, 'Strength', 1.4); await settle(p, 200); await btn('Truck left'); await askDoIt(p); c = await cam2Now(p); const way = k => cam2Dist(k[0].p, k[k.length - 1].p); ok(Math.abs(way(c.keys) / way(one) - 1.4) < 0.05, 'stronger: ' + way(c.keys) / way(one)); await setRange(p, 'Strength', 1);
+  await p.evaluate(() => window.__shotref.setPref('askBox', false)); await settle(p, 200); const n = (await cam2Now(p)).n; await btn('Crane up'); c = await cam2Now(p); ok(c.n === n + 1 && /^Crane up replaced Truck left\./.test(c.toast), c.toast); await cam2Undo(p); ok((await cam2Now(p)).keys.length === one.length, 'undone'); noErrors(p);
+});
+check('UX2 camera 14: over the shoulder the face is clear of the other head; Face and Over the shoulder of say who is who, in the panel and the box', async ({ open }) => {
+  const p = await cam2Open(open); const clear = (e, face, near) => p.evaluate(([e, face, near]) => { const S = window.__shotref, at = id => S.evalObj(S.state.objects.find(o => o.id === id), S.T).p, d = id => { const a = at(id); return [a[0] - e.p[0], a[2] - e.p[2]]; }, F = d(face), N = d(near), ang = Math.abs(Math.atan2(F[0] * N[1] - F[1] * N[0], F[0] * N[0] + F[1] * N[1])), r = v => Math.atan(0.11 / Math.hypot(...v)); return [ang - r(F) - r(N), Math.hypot(...F) > Math.hypot(...N)]; }, [e, face, near]);
+  await p.selectOption('#props select[aria-label="Person"], #props .row:has-text("Person") select', 'w'); await cam2Size(p, 'Over shoulder'); let c = await cam2Now(p), g = await clear(c.e, 'w', 'm'); ok(g[0] > 0 && g[1], 'the woman\u2019s face is clear: ' + g);
+  const rows = await p.$$eval('#props .row', l => l.filter(r => r.querySelector('select') && r.offsetParent).map(r => r.querySelector('label').textContent.trim() + '=' + r.querySelector('select').value)); ok(rows.includes('Face=w') && rows.includes('Over the shoulder of=m'), 'both lists: ' + rows);
+  await p.selectOption('#props .row:has-text("Face") select', 'm'); await settle(p, 400); c = await cam2Now(p); g = await clear(c.e, 'm', 'w'); ok(g[0] > 0 && g[1], 'the other way round: ' + g); await cam2Size(p, 'Medium'); ok(!(await p.locator('#props .row:has-text("Over the shoulder of")').count()), 'one list again');
+  /* close together the step used before (0.36 m) hides part of the face */
+  await p.evaluate(() => { const S = window.__shotref; for (const [id, x] of [['m', -0.25], ['w', 0.25]]) S.state.objects.find(o => o.id === id).base.p = [x, 0, 0]; S.changed(true, true); }); await settle(p, 200); await cam2Size(p, 'Over shoulder'); c = await cam2Now(p); g = await clear(c.e, 'm', 'w'); ok(g[0] > 0 && g[1], 'close together: ' + g);
+  await askPick(p, 'Frame someone\u2026', 'Over the shoulder'); ok((await askLabels(p)).includes('Woman 1'), 'the box asks whose face'); await askPick(p, 'Woman 1'); await askDoIt(p); c = await cam2Now(p); g = await clear(c.e, 'w', 'm'); ok(g[0] > 0 && g[1] && /Woman 1 over Man 1's shoulder/.test(c.toast), 'the box: ' + g + ' ' + c.toast); noErrors(p);
+});
+check('UX2 camera 5: a picture keeps the framing it was taken with, each shot has its own, and Mount and the assistant leave the video alone too', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); const vid = await cam2Now(p); await cam2Mode(p, true); await cam2Size(p, 'Close-up'); const cu = (await cam2Now(p)).e;
+  await p.evaluate(() => window.__shotref.still.take()); await settle(p, 500); await cam2Size(p, 'Wide'); ok(cam2Dist((await cam2Now(p)).e.p, cu.p) > 0.5, 'another framing');
+  const one = await p.evaluate(() => window.__shotref.still.pics()[0].id); await p.evaluate(id => window.__shotref.still.load(id), one); await settle(p, 500); let c = await cam2Now(p); ok(cam2Dist(c.e.p, cu.p) < 0.01 && JSON.stringify(c.keys) === JSON.stringify(vid.keys), 'the picture brings its framing back: ' + JSON.stringify([c.e.p, cu.p]));
+  /* the assistant */
+  const r = await p.evaluate(() => { const S = window.__shotref, x = S.ai.run('set_camera', { shot_size: 'medium', person: 'Woman 1' }); S.ai.finish(); return x; }); await settle(p, 200); c = await cam2Now(p); ok(r.ok && JSON.stringify(c.keys) === JSON.stringify(vid.keys) && cam2Dist(c.e.p, cu.p) > 0.2, 'the assistant: ' + JSON.stringify(r).slice(0, 150));
+  /* on the car, which is then deleted: it stays where it stands */
+  await p.evaluate(() => window.__shotref.mountCamera('car')); await settle(p, 200); c = await cam2Now(p); ok(!c.mount && await p.evaluate(() => window.__shotref.cam2.stillPose().mount) === 'car', 'Mount is the picture\u2019s'); const on = c.e; await p.evaluate(() => window.__shotref.select('car')); await blurAll(p); await p.keyboard.press('Delete'); await settle(p, 300); c = await cam2Now(p); ok(await p.evaluate(() => window.__shotref.cam2.stillPose().mount) === null && cam2Dist(c.e.p, on.p) < 0.02, 'it stays: ' + JSON.stringify([c.e.p, on.p]));
+  await cam2Mode(p, false); await addShotUI(p); await settle(p, 500); ok((await p.evaluate(() => { const S = window.__shotref; return Object.keys(S.state.stillCams).length === 1 && !!S.state.stillCams[S.state.shots.find(s => s.id !== S.state.shotId).id]; })), 'the first shot keeps its own: ' + await p.evaluate(() => JSON.stringify([Object.keys(window.__shotref.state.stillCams || {}), window.__shotref.state.shots.map(s => s.id), window.__shotref.state.shotId]))); noErrors(p);
+});
+check('UX2 camera 4: a framing at the end of a five-stop orbit keeps the rest in one curve; a move that runs on past the end; Keep in frame says so', async ({ open }) => {
+  const p = await cam2Open(open); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.applyMove('orbitL'); S.state.camera.lookAtId = null; S.changed(true, true); S.setT(4); }); await settle(p, 200); const was = await cam2Now(p); await cam2Size(p, 'Medium'); await p.click('button:text-is("Use it")'); await settle(p, 300); let c = await cam2Now(p);
+  ok(c.keys.length === was.keys.length && cam2Dist(c.keys[0].p, was.keys[0].p) < 1e-3, 'the start stays'); const step = c.keys.slice(1).map((k, i) => cam2Dist(k.p, c.keys[i].p)); ok(Math.max(...step) < 4 * Math.max(0.1, Math.min(...step)), 'even steps: ' + step.map(v => v.toFixed(2)));
+  await p.evaluate(k => { const S = window.__shotref; S.state.camera.keys = k.map(x => ({ ...x, t: x.t * 2 })); S.state.camera.lookAtId = 'car'; S.changed(true, true); S.setT(4); }, cam2Keys()); await settle(p, 200); await cam2Size(p, 'Close-up'); await p.click('button:text-is("Use it")'); await settle(p, 300); c = await cam2Now(p); ok(c.keys.some(k => k.t > 5) && c.keys.length === 3 && c.keys[1].t < 5.01, 'a stop at the shot\u2019s end: ' + c.keys.map(k => k.t)); ok(/It still looks at Car 2/.test(c.toast), c.toast); noErrors(p);
+});
+/* end of UX review 1.21, group A: the camera cluster */
+check('UX2 focus in Still: who is sharp in a picture is for the picture only; the video keeps its focus changes', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }), focus = () => p.evaluate(() => { const S = window.__shotref, c = S.state.camera, own = Object.values(S.state.stillCams || {})[0] || {}; return { video: JSON.stringify([c.focusOn || null, c.pulls || null, c.fds || null, c.dof.auto, c.keys.map(k => k.fd)]), at: S.focus.at(S.T !== undefined ? S.T : 1), on: own.focusOn || null, auto: own.dof && own.dof.auto /* (the picture has its own blur now, and this is part of it) */, dof: c.dof.on, id: S.state.objects.filter(o => o.type === 'person').map(o => o.id) }; });
+  await p.evaluate(() => { const S = window.__shotref, who = S.state.objects.filter(o => o.type === 'person')[0]; S.state.camera.dof = { on: true, fstop: 2.8, auto: true, strength: 3 }; S.focus.start(who.id); S.focus.pull(3, 6, 0.5); S.setT(1); });
+  await settle(p, 200); const was = await focus(); ok(/"to":6/.test(was.video), 'the video has a focus change: ' + was.video);
+  await cam2Mode(p, true); await camTab(p, 'Lens'); const pick = v => p.selectOption('[data-role=follow-focus]', v, { timeout: 3000 }).catch(async e => { throw new Error(v + ' ' + await p.evaluate(() => JSON.stringify([...document.querySelectorAll('[data-role=follow-focus]')].map(x => [x.offsetParent !== null, [...x.options].map(o => o.value)])) + document.querySelector('#props').innerText.slice(0, 300))); });
+  await pick('#car'); await settle(p, 200); let f = await focus(); ok(f.video === was.video, 'following the car leaves the video alone: ' + f.video); ok(f.on === 'car' && f.auto === false, 'the picture follows it: ' + JSON.stringify(f));
+  await pick(''); await settle(p, 200); f = await focus(); ok(f.video === was.video && !f.on && f.auto === true, 'the aim point too: ' + JSON.stringify(f));
+  await goAdvanced(p); await settle(p, 200); await pick('fixed'); await settle(p, 200); f = await focus(); ok(f.video === was.video && !f.on && f.auto === false, 'and a fixed distance: ' + JSON.stringify(f));
+  await pick('#car'); await settle(p, 200);
+  const text = await p.evaluate(() => window.__shotref.projectText()); await openFile(p, 'again.shotref', text); await settle(p, 300); f = await focus(); ok(f.on === 'car' && f.video === was.video, 'saved and opened: ' + JSON.stringify(f));
+  await cam2Mode(p, true); await p.evaluate(() => window.__shotref.select('car')); await p.keyboard.press('Delete'); await settle(p, 300); if (await p.isVisible('.modal:not(.hidden) .dlg button.danger')) { await p.click('.modal:not(.hidden) .dlg button.danger'); await settle(p, 300); }
+  f = await focus(); ok(!f.on && f.auto === false && f.video === was.video, 'the car is gone, its distance stays: ' + JSON.stringify(f));
+  await cam2Mode(p, false); f = await focus(); ok(f.video === was.video, 'Video is as it was'); noErrors(p);
+});
+check('UX2 focus and camera moves: Stay still, Static and a move from the box keep the focus change, and say so', async ({ open }) => {
+  for (const how of ['still', 'move', 'panel']) {
+    const p = await cam2Open(open, { keys: cam2Keys() }, how === 'panel' ? 'move' : undefined); await p.evaluate(panel => { const S = window.__shotref; if (panel) S.setPref('askBox', false); const who = S.state.objects.filter(o => o.type === 'person')[0]; S.state.camera.dof = { on: true, fstop: 2.8, auto: true, strength: 3 }; S.focus.start(who.id); S.focus.pull(3, 6, 0.5); S.setT(4); }, how === 'panel'); await settle(p, 300);
+    if (how === 'still') { await askPick(p, 'Stay still'); await askDoIt(p); } else if (how === 'move') { await askPick(p, 'Move\u2026'); await askPick(p, 'Dolly in'); await askDoIt(p); } else { await p.click('.movegrid button:has-text("Static")'); }
+    await settle(p, 300); const c = await cam2Now(p), pulls = await p.evaluate(() => (window.__shotref.state.camera.pulls || []).length); ok(pulls === 1, how + ': the change is there: ' + pulls); ok(/[Yy]our focus change at 3 s is kept/.test(c.toast) && !/\.\./.test(c.toast), how + ': ' + c.toast); noErrors(p);
+  }
+});
+check('UX2 focus in Still: Use it for the video too hands over the focus, and a picture that differs only in focus asks nothing', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(), dof: { on: true, fstop: 2.8, auto: true, strength: 3 } }); await cam2Mode(p, true); await camTab(p, 'Lens'); await p.selectOption('[data-role=follow-focus]', '#car'); await settle(p, 200); ok(!(await p.evaluate(() => window.__shotref.state.camera.focusOn)), 'not yet the video\u2019s');
+  const keys = (await cam2Now(p)).keys.map(k => [k.p, k.f]); await camTab(p, 'Shot'); await p.click('[data-role=picture-own] button:text-is("Use it for the video too")'); await settle(p, 300); const c = await cam2Now(p);
+  ok(await p.evaluate(() => window.__shotref.state.camera.focusOn) === 'car' && JSON.stringify(c.keys.map(k => [k.p, k.f])) === JSON.stringify(keys), 'the focus went over and the move stays'); ok(c.toast.startsWith('The video now has this focus too.'), c.toast); await cam2Undo(p); ok(!(await p.evaluate(() => window.__shotref.state.camera.focusOn)), 'undone'); noErrors(p);
+});
+/* end of UX review 1.21, group A: focus and camera together */
+/* ---- UX review round 1: focus and length ---- */
+/* the camera as it is, a file made of it, and a project opened from this one after a change to it */
+const r1Cam = p => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera)));
+const r1Reopen = async p => { await openFile(p, 'r1.shotref', await p.evaluate(() => window.__shotref.projectText())); await settle(p, 200); };
+const r1Last = p => p.evaluate(() => { const s = window.__shotref.state.settings; return (Math.round(s.duration * s.fps) - 1) / s.fps; });
+check('UX2 review A8, S12: a one-frame focus change at 60 fps and one of 90 s in a long shot are the same after saving and opening; a senseless one is repaired', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 120; S.setFps(60); S.focus.start('ann'); S.focus.pull(1, 'bo', 1 / 60); S.focus.pull(3, 'ann', 90); S.changed(true, true); });
+  const was = (await r1Cam(p)).pulls; ok(Math.abs(was[0].d - 1 / 60) < 1e-6 && was[1].d === 90, 'setup: ' + JSON.stringify([was, await p.evaluate(() => [window.__shotref.state.settings.duration, document.querySelector('#inDur').value, document.querySelector('#toast').textContent, (document.querySelector('#way') || {}).textContent])])); await r1Reopen(p); ok(canon((await r1Cam(p)).pulls) === canon(was), 'opened: ' + JSON.stringify((await r1Cam(p)).pulls));
+  const bad = await p.evaluate(() => { const j = JSON.parse(window.__shotref.projectText()); j.state.camera.pulls = [{ to: 'bo', t: 1, d: 1e9 }, { to: 'ann', t: 2, d: 1e-9 }, { to: 'bo', t: 3, d: 'x' }]; return JSON.stringify(j); }); await openFile(p, 'bad.shotref', bad);
+  const d = (await r1Cam(p)).pulls.map(x => x.d); ok(d[0] <= 600 && Math.abs(d[1] - 1 / 60) < 1e-6 && d[2] === 0.5, 'repaired: ' + d); noErrors(p);
+});
+check('UX2 review A13, S12: at another frame rate a focus change near the end still gets there by the last frame, in every shot; one past the end stays there', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.setFps(60); S.focus.start('ann'); S.focus.pull(57 / 60, 'bo', 2 / 60); S.changed(true, true); S.newShot(true); S.changed(true, true); });
+  const ends = () => p.evaluate(() => { const S = window.__shotref, s = S.state.settings, l = (Math.round(s.duration * s.fps) - 1) / s.fps, q = S.state.camera.pulls[0]; return { l, fps: s.fps, t: q.t, d: q.d, at: S.focus.at(l), bo: S.focus.at(l, 'bo') }; });
+  for (const fps of [24, 25, 60, 30]) { await p.evaluate(n => window.__shotref.setFps(n), fps); await settle(p, 100); for (let i = 0; i < 2; i++) { const r = await ends(); ok(r.t + r.d <= r.l + 1e-6 && r.d >= 1 / fps - 1e-6 && near2(r.at, r.bo), fps + ' fps, shot ' + i + ': ' + JSON.stringify(r)); await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots.find(x => x.id !== S.state.shotId).id); }); await settle(p, 80); } }
+  /* what a shorter shot hides keeps its place */
+  await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.focus.start('ann'); S.focus.pull(3, 'bo', 1); S.changed(true, true); }); await setDur(p, 2, 'keep'); await p.evaluate(() => window.__shotref.setFps(60)); await settle(p, 100); const h = (await r1Cam(p)).pulls[0]; ok(near2(h.t, 3) && near2(h.d, 1), 'hidden: ' + JSON.stringify(h)); noErrors(p);
+});
+check('UX2 review A9: Follow Focus on somebody who walks up during a wait leaves the wait and the times of the path alone', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true }); await p.evaluate(() => { const S = window.__shotref, k = (t, x) => ({ t, p: [x, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd: 6, sp: 1 }); S.state.camera.keys = [k(0, -2), k(1.5, 0), k(3, 0), k(115 / 24, 2)]; S.changed(true, true); }); await settle(p, 200);
+  const look = () => p.evaluate(() => ({ stops: window.__shotref.line.info().stops.map(s => [s.t, s.wait]), ts: window.__shotref.state.camera.keys.map(k => k.t), x: [1, 2.5, 4].map(t => window.__shotref.evalCam(t).p[0]) })), was = await look(); ok(was.stops.length === 3 || was.ts.length === 4, 'setup: ' + JSON.stringify([was, await p.evaluate(() => [window.__shotref.state.settings.duration, document.querySelector('#inDur').value, document.querySelector('#toast').textContent, (document.querySelector('#way') || {}).textContent])]));
+  await focusSel(p, 'Follow Focus').selectOption('#ann'); await settle(p, 300); const now = await look(); ok(canon(now) === canon(was), 'the path: ' + JSON.stringify([was, now])); ok(await p.evaluate(() => window.__shotref.state.camera.focusOn) === 'ann', 'followed'); await r1Reopen(p); ok(canon((await look()).ts) === canon(was.ts), 'opened again'); noErrors(p);
+});
+const r1Big = () => crafted([oneP('ann', { name: 'Ann', keys: [1, 3].map((t, i) => ({ t, p: [i * 2, 0, 0], r: [0, 90, 0], s: [1, 1, 1] })), acts: [{ t: 7, pose: 'wave' }] }), oneP('bo', { name: 'Bo', base: { p: [1, 0, -3], r: [0, 0, 0], s: [1, 1, 1] } })], { state: { settings: { duration: 8, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [0, 2, 7.5].map((t, i) => ({ t, p: [3 - i, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6 })), dof: { on: true, fstop: 2, auto: true, strength: 3 }, focusOn: 'ann', pulls: [{ from: 'ann', to: 'bo', t: 2, d: 1 }, { from: 'bo', to: 'ann', t: 6, d: 1 }] } } });
+const r1Times = p => p.evaluate(() => { const S = window.__shotref, a = S.state.objects.find(o => o.id === 'ann'), c = S.state.camera; return { walk: a.keys.map(k => k.t), acts: a.acts.map(x => x.t), cam: c.keys.map(k => k.t), pulls: c.pulls.map(q => [q.t, q.d]).flat() }; });
+check('UX2 review A10, S11: Stretch everything after the end was cut off stretches all of it by the same factor, what is hidden too, and nothing hidden comes into the shot; squeezing the same; nothing goes past what a file can hold', async ({ open }) => {
+  const p = await open(); await openFile(p, 'big.shotref', r1Big()); const was = await r1Times(p), all = (r, k, what) => { for (const n of Object.keys(was)) ok(r[n].length === was[n].length && r[n].every((t, i) => Math.abs(t - was[n][i] * k) < 0.075), what + ', ' + n + ': ' + JSON.stringify([was, r])); };
+  await setDur(p, 4, 'keep'); all(await r1Times(p), 1, 'cut off'); const k = (8 - 1 / 24) / (4 - 1 / 24); await setDur(p, 8, 'fit'); let r = await r1Times(p); all(r, k, 'stretched'); ok(r.acts[0] > 8 && r.cam[2] > 8 && r.pulls[2] > 8, 'hidden stays hidden: ' + JSON.stringify(r));
+  await setDur(p, 4, 'fit'); r = await r1Times(p); all(r, 1, 'and back'); ok(r.acts[0] > 4 && r.cam[2] > 4, 'hidden still: ' + JSON.stringify(r)); await setDur(p, 8, 'keep'); all(await r1Times(p), 1, 'the end back');
+  /* a path with speeds goes the same way */
+  await openFile(p, 'path.shotref', camFile(pacedK([0, 1, 3, 7]), { duration: 8 }, { objects: [boxK('b', [0, 1, 3, 7])] })); await setDur(p, 4, 'keep'); await setDur(p, 8, 'fit'); const q = [(await lineKeys(p)).map(k => k.t), (await tsOf(p, 'b')).k]; ok(q.every(l => l.length === 4 && l.every((t, i) => Math.abs(t - [0, 1, 3, 7][i] * k) < 0.075)), 'in step: ' + JSON.stringify(q));
+  /* 1 s to 120 s with a key at 100 s: kept in order, past the end, and still there after opening */
+  await openFile(p, 'far.shotref', crafted([boxK('far', [0, 0.5, 50, 100]), boxK('mid', [0, 50, 90])], { state: { settings: { duration: 1, fps: 24 } } })); await setDur(p, 120, 'fit'); const f = [await tsOf(p, 'far'), await tsOf(p, 'mid')]; ok(f[0].k[1] > 55 && f[0].k[1] < 65 && f[0].k[2] > 120 && f[0].k[3] > f[0].k[2] && f[0].k[3] <= 600 && Math.abs(f[1].k[1] - f[0].k[2]) < 1e-6, 'far: ' + JSON.stringify(f)); await r1Reopen(p); ok(canon([await tsOf(p, 'far'), await tsOf(p, 'mid')]) === canon(f), 'opened again'); noErrors(p);
+});
+check('UX2 review S10: Cut the end off by one frame leaves a path with speeds whose last stop is on the old last frame alone, also at the edits after that', async ({ open }) => {
+  const p = await open(), TS = [0, 1, 2.5, 119 / 30]; await openFile(p, 'path.shotref', camFile(pacedK(TS), { duration: 4, fps: 30 })); const ts = async w => { const t = (await lineKeys(p)).map(k => k.t); ok(near6(t, TS), w + ': ' + JSON.stringify(t)); }; await ts('setup');
+  await setDur(p, 4 - 1 / 30, 'keep'); ok(near2(await r1Last(p), 118 / 30, 1e-6), 'setup: a frame shorter'); await ts('cut'); await p.evaluate(() => window.__shotref.addObject('box')); await settle(p, 150); await ts('another edit'); await r1Reopen(p); await p.evaluate(() => window.__shotref.addObject('box')); await settle(p, 150); await ts('opened'); await setDur(p, 4, 'keep'); await ts('the frame back'); noErrors(p);
+});
+check('UX2 review A11: the prompt, Words and the blur sentence tell only what happens inside the shot after its end was cut off; the rest comes back with it', async ({ open }) => {
+  const p = await open(); const K = (t, x, more = {}) => ({ t, p: [x, 1.6, 6], tg: [0, 1, 0], f: 35, roll: 0, fd: 6, ...more });
+  await openFile(p, 'cut.shotref', crafted([oneP('ann', { name: 'Ann', acts: [{ t: 2, pose: 'wave' }, { t: 7, pose: 'point' }] }), oneP('bo', { name: 'Bo', base: { p: [1.4, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [5, 7].map((t, i) => ({ t, p: [1.4 + i * 2, 0, 0], r: [0, 90, 0], s: [1, 1, 1] })) }), { id: 'rex', type: 'animal', name: 'Rex', base: { p: [-1.6, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { kind: 'dog', pose: 'stand' }, acts: [{ t: 6.5, pose: 'sit' }] }, { id: 'car', type: 'car', name: 'Car', base: { p: [0, 0, -5], r: [0, 90, 0], s: [1, 1, 1] }, opts: {}, keys: [5, 7.9].map((t, i) => ({ t, p: [i * 5, 0, -5], r: [0, 90, 0], s: [1, 1, 1] })) }],
+    { state: { settings: { duration: 8, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [K(0, 0), K(2, 1), K(5.9583333, 1), { ...K(6, 6), p: [6, 3, -6], cut: true }, { ...K(7.9, 6), p: [6, 5, -6] }], dof: { on: true, fstop: 2, auto: true, strength: 3 }, focusOn: 'ann', pulls: [{ from: 'ann', to: 'bo', t: 6, d: 1 }] } } }));
+  const tell = () => p.evaluate(() => { const S = window.__shotref; return { text: S.promptText(), blur: S.focus.blurLine(), words: S.ask.lines().map(l => ({ id: l.id, t0: l.t0, t1: l.t1, s: l.parts.map(x => x.text || x).join('') })) }; });
+  const long = await tell(); ok(/At 6\.0 s it cuts to/.test(long.text) && /points/.test(long.text) && /drives/.test(long.text) && /shifts to/.test(long.blur), 'setup: ' + long.text); await setDur(p, 4, 'keep'); const r = await tell();
+  const late = [...r.text.matchAll(/(\d+(?:\.\d+)?) s\b/g)].map(m => +m[1]).filter(t => t > 4); ok(!late.length && !/cuts to|point|drives|walks|sits down/.test(r.text) && /waves/.test(r.text) && /is parked/.test(r.text), 'the prompt: ' + r.text); ok(!/shifts/.test(r.blur), r.blur); ok(/holds still to the end/.test(r.text), 'the wait: ' + r.text);
+  ok(r.words.every(l => l.t0 < 4 && l.t1 <= 4 + 1e-6 && l.t1 >= l.t0) && !r.words.some(l => /point|walks|drives|sits/.test(l.s)), 'Words: ' + JSON.stringify(r.words)); ok(r.words.filter(l => l.id === 'camera').length === 1, 'one camera part: ' + JSON.stringify(r.words));
+  await setDur(p, 8, 'keep'); ok(canon(await tell()) === canon(long), 'all of it back');
+  /* a walk and a camera move the end cuts through: told as far as they go; its start changed in Words leaves the hidden end where it is */
+  await openFile(p, 'half.shotref', crafted([oneP('ann', { name: 'Ann', keys: [0, 6].map((t, i) => ({ t, p: [i * 3 - 1, 0, 0], r: [0, 90, 0], s: [1, 1, 1] })) })], { state: { settings: { duration: 8, fps: 24 }, camera: { base: JSON.parse(CAM_BASE), keys: [K(0, 0), K(2, 0), K(6, 4)] } } })); await setDur(p, 2, 'keep'); const h = await tell(); ok(/static|locked off|holds still/.test(h.text) && !/trucks|orbits/.test(h.text), 'the camera has not set off: ' + h.text); await setDur(p, 4, 'keep');
+  await p.evaluate(() => { const S = window.__shotref, l = S.ask.lines().find(x => x.id === 'ann' && x.kind === 'path'); S.ask.retime(l, 1, l.t1); }); await settle(p, 200); const w = await tsOf(p, 'ann'); ok(near2(w.k[0], 1, 0.05) && near2(w.k[w.k.length - 1], 6, 0.05), 'its hidden end stays: ' + JSON.stringify(w)); noErrors(p);
+});
+check('UX2 review A12: Preview of a focus change ends with the shot it was for: another shot, a new length, Undo or a new project never leave the playhead past the end', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 12; S.changed(true, true); S.newShot(false); S.state.settings.duration = 4; S.changed(true, true); S.switchShot(S.state.shots[0].id); S.focus.start('ann'); S.focus.pull(1, 'bo', 0.5); S.changed(true, true); }); await settle(p, 300);
+  const start = async () => { await p.evaluate(() => window.__shotref.setT(9)); await p.click('[data-role=pull-preview]'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.playing), 'setup: it plays'); }, end = async what => { await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 6000 }).catch(() => {}); const r = await p.evaluate(() => [window.__shotref.playing, window.__shotref.T]); ok(!r[0] && r[1] <= await r1Last(p) + 1e-6, what + ': ' + r); return r[1]; };
+  await start(); await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[1].id); }); await settle(p, 60); ok(!(await p.evaluate(() => window.__shotref.playing)), 'it stops with the shot'); await end('another shot'); await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await settle(p, 200);
+  await p.evaluate(() => { window.__shotref.state.settings.loop = true; }); await start(); await setDur(p, 3, 'keep'); await end('a shorter shot'); await setDur(p, 12, 'keep'); await start(); ok(near2(await end('alone'), 9, 0.05), 'on its own it goes back'); noErrors(p);
+});
+check('UX2 review A14: a shot where only the focus moves has a Moment slider in Still and keeps its playhead, and a new length asks what happens to it', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.focus.start('ann'); S.focus.pull(0, 'bo', 2); S.changed(true, true); S.setT(1); }); await settle(p, 150);
+  await cam2Mode(p, true); ok(near2(await p.evaluate(() => window.__shotref.T), 1, 0.03) && await p.isVisible('#stillMoment'), 'the moment stays: ' + await p.evaluate(() => window.__shotref.T)); await cam2Mode(p, false);
+  await p.fill('#inDur', '10'); await p.press('#inDur', 'Enter'); await settle(p, 150); ok(await p.isVisible('#way'), 'a change from 0 s asks'); await p.check('#way input[value=fit]'); await p.click('#way [data-way=ok]'); await settle(p, 200); const q = (await r1Cam(p)).pulls[0]; ok(q.t === 0 && near2(q.d, 4, 0.1), 'stretched: ' + JSON.stringify(q));
+  /* a kept distance that changes counts too; one that doesn't, and a change with the blur off, don't */
+  const still = async fn => { await p.evaluate(fn); await settle(p, 100); await p.evaluate(() => window.__shotref.setT(1)); await cam2Mode(p, true); const on = await p.isVisible('#stillMoment'); await cam2Mode(p, false); return on; };
+  ok(await still(() => { const S = window.__shotref, c = S.state.camera; delete c.pulls; S.focus.start(3); c.fds = [{ t: 0, fd: 3 }, { t: 2, fd: 5 }]; S.changed(true, true); }), 'a kept distance'); ok(!await still(() => { const S = window.__shotref; S.state.camera.fds = [{ t: 0, fd: 3 }, { t: 2, fd: 3 }]; S.changed(true, true); }), 'the same all along'); ok(!await still(() => { const S = window.__shotref, c = S.state.camera; c.fds = [{ t: 0, fd: 3 }, { t: 2, fd: 5 }]; c.dof.on = false; S.changed(true, true); }), 'blur off'); noErrors(p);
+});
+check('UX2 review A16: a middle-click on one marker of a kept distance takes that one away; the last one left is the fixed distance; Undo brings it back', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; S.focus.start(3); c.fds = [{ t: 0, fd: 3 }, { t: 0.5, fd: 3.2, mid: true }, { t: 1, fd: 4 }, { t: 1.6, fd: 4.9, mid: true }, { t: 2, fd: 6 }, { t: 3, fd: 5 }]; S.changed(true, true); }); await settle(p, 200);
+  if (await p.evaluate(() => document.querySelector('#tl').classList.contains('closed'))) await p.click('#bTracks'); await settle(p, 300); const m = p.locator('#tlRows .fmark'), own = async () => ((await r1Cam(p)).fds || []).map(k => [k.t, k.fd].join(':')).join(); ok(await m.count() === 4, 'setup: ' + await m.count());
+  await m.nth(1).click({ button: 'middle' }); await settle(p, 200); ok(await own() === '0:3,2:6,3:5', 'one point: ' + await own()); await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok((await r1Cam(p)).fds.length === 6, 'undone'); await p.evaluate(() => window.__shotref.redo()); await settle(p, 200);
+  await m.nth(0).click({ button: 'middle' }); await settle(p, 200); ok(await own() === '2:6,3:5', 'the first: ' + await own()); await m.nth(0).click({ button: 'middle' }); await settle(p, 200); const c = await r1Cam(p); ok(!c.fds && c.base.fd === 5 && c.dof.auto === false && await p.evaluate(() => window.__shotref.focus.at(0)) === 5, 'the last one: ' + JSON.stringify(c)); noErrors(p);
+});
+check('UX2 review A17: a new move keeps the distances of the old one that count until the first focus change', async ({ open }) => {
+  const p = await open(); await focusScene(p); const r = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera, k = (t, fd) => ({ t, p: [t / 9, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd }), ts = [0, 0.5, 1, 1.5, 2, 2.9]; c.dof.auto = false; c.keys = [k(0, 3), k(1, 5), k(2, 4), k(4, 4)]; S.changed(true, true); S.focus.pull(3, 'bo', 1); S.changed(true, true); const from = c.pulls[0].from, was = ts.map(t => S.focus.at(t)); S.applyMove('static'); return { from, was, now: ts.map(t => S.focus.at(t)), end: [S.focus.at(4.5), S.focus.at(4.5, 'bo')] }; });
+  ok(r.from === null && r.was[2] > r.was[0] + 1.5, 'setup: ' + JSON.stringify(r)); ok(r.was.every((v, i) => near2(v, r.now[i])) && near2(...r.end), 'the same: ' + JSON.stringify(r));
+  /* in Still, with a framing of its own for the picture: what is kept is the video's change, not the picture's distance */
+  const q = await p.evaluate(() => { const S = window.__shotref, c = () => S.state.camera, k = (t, fd) => ({ t, p: [t / 9, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd }); delete c().pulls; delete c().fds; delete c().focusOn; c().dof.auto = false; c().keys = [k(0, 3), k(2, 6), k(4, 6)]; S.changed(true, true); const was = [0, 1, 3].map(t => S.evalCam(t).fd); document.querySelector('#modeSeg [data-mode=still]').click(); S.setT(2); S.focus.start('bo'); S.changed(true, true); const own = !!S.cam2.stillPose(); S.ai.run('set_camera_move', { preset: 'dollyIn' }); S.ai.finish(); document.querySelector('#modeSeg [data-mode=video]').click(); return { own, was, now: [0, 1, 3].map(t => S.evalCam(t).fd) }; });
+  ok(q.own && q.was.every((v, i) => near2(v, q.now[i])), 'from Still: ' + JSON.stringify(q)); noErrors(p);
+});
+check('UX2 review A22, S13: an assistant\'s move whose focus_on or focus comes at a later key keeps the aim sharp until then', async ({ open }) => {
+  const p = await open(); await focusScene(p); const r = await p.evaluate(() => { const S = window.__shotref, A = S.ai, c = () => S.state.camera, K = (t, more = {}) => ({ t, position: [0, 1.6, 6 - t / 8], aim: [0, 1, 1], ...more }), out = {}, look = () => [0, 1, 1.9, 3, 4.5].map(t => S.focus.at(t));
+    out.ok = A.run('set_camera_move', { keys: [K(0), K(2), K(4, { focus_on: 'Bo' })] }).ok; out.cam = [c().focusOn, c().pulls]; out.on = look(); out.aim = [0, 1, 1.9].map(t => { const q = S.evalCam(t); return Math.hypot(...q.p.map((v, i) => v - q.tg[i])); }); out.bo = S.focus.at(4.5, 'bo');
+    out.ok2 = A.run('set_camera_move', { keys: [K(0), K(2), K(4, { focus: 2 })] }).ok; out.m = look(); out.ok3 = A.run('set_camera_move', { keys: [K(0, { focus_on: 'Ann' }), K(4, { focus_on: 'Bo' })] }).ok; out.first = [c().focusOn, c().dof.auto]; A.finish(); return out; });
+  ok(r.ok && !r.cam[0] && r.cam[1].length === 1 && r.cam[1][0].t === 2 && r.cam[1][0].d === 2 && r.cam[1][0].to === 'bo', 'one change, from 2 s: ' + JSON.stringify(r)); ok(r.aim.every((v, i) => near2(v, r.on[i], 0.06)) && near2(r.on[4], r.bo), 'the aim until then: ' + JSON.stringify(r));
+  ok(r.ok2 && near2(r.m[0], r.aim[0], 0.06) && near2(r.m[2], r.aim[2], 0.2) && near2(r.m[4], 2), 'metres at the last key: ' + JSON.stringify(r.m)); ok(r.ok3 && r.first.join() === 'ann,false', 'a first key with a person: ' + r.first); noErrors(p);
+});
+check('UX2 review A26: the prompt tells a focus change to a distance, from a distance and of a kept one', async ({ open }) => {
+  const p = await open(); await focusScene(p); const line = fn => p.evaluate(fn); let s = await line(() => { const S = window.__shotref; S.focus.start('ann'); S.focus.pull(2, 3.4, 0.5); S.changed(true, true); return S.focus.blurLine(); }); ok(/The focus is on Ann; at 2 s it shifts to a spot 3\.4 m from the camera\./.test(s) && !/stays on/.test(s), s);
+  s = await line(() => { const S = window.__shotref; S.focus.start(2); S.changed(true, true); S.focus.pull(3, 'bo', 0.5); S.changed(true, true); return S.focus.blurLine(); }); ok(/The focus is on a spot 2 m from the camera; at 2 s .+ then at 3 s it shifts to Bo\./.test(s), s);
+  s = await line(() => { const S = window.__shotref, c = S.state.camera; delete c.pulls; S.focus.start(3); c.fds = [{ t: 0, fd: 3 }, { t: 1, fd: 3 }, { t: 2, fd: 5 }]; S.changed(true, true); return S.focus.blurLine(); }); ok(/The focus is on a spot 3 m from the camera; at 2 s it reaches a spot 5 m away\./.test(s), s); ok((await p.evaluate(() => window.__shotref.promptText())).includes(s), 'in the prompt'); noErrors(p);
+});
+check('UX2 review A27: a hidden person is not offered for the focus; one that has it keeps it, and the panel and the prompt do not say they are seen', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'bo').visible = false; S.changed(true, true); }); await settle(p, 200); const opts = () => focusSel(p, 'Follow Focus').locator('option').allTextContents(); ok(!(await opts()).some(t => /Bo/.test(t)) && await p.locator('[data-role=pull-add]').count() === 0, 'not offered: ' + await opts()); ok(!(await p.evaluate(() => window.__shotref.focus.items())).includes('bo'), 'nor in the list');
+  await p.evaluate(() => { const S = window.__shotref, b = S.state.objects.find(o => o.id === 'bo'); b.visible = true; S.focus.start('bo'); S.changed(true, true); window.__d = S.focus.at(1); b.visible = false; S.changed(true, true); }); await settle(p, 200); const r = await p.evaluate(() => [window.__d, window.__shotref.focus.at(1), window.__shotref.focus.blurLine()]); ok(near2(r[0], r[1]), 'it keeps the distance: ' + r); ok(!/man|woman|Bo/.test(r[2].replace(/^.*?blur\./, '')), 'the prompt: ' + r[2]);
+  ok((await opts()).some(t => /Bo \(hidden\)/.test(t)) && /Bo is hidden/.test(await p.textContent('#props')) && !/Stays on Bo/.test(await p.textContent('#props')), 'the panel: ' + await opts()); await p.evaluate(() => { const S = window.__shotref; S.focus.start('ann'); S.focus.pull(2, 'bo', 1); S.changed(true, true); }); const s = await p.evaluate(() => window.__shotref.focus.blurLine()); ok(/at 2 s it shifts to a spot [\d.]+ m from the camera/.test(s), s); noErrors(p);
+});
+check('UX2 review S18: what a long recorded move and a deleted person leave of the focus is the same at every moment, also with a mount and a cut', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true }); const r = await p.evaluate(() => { const S = window.__shotref, c = () => S.state.camera, ts = Array.from({ length: 120 }, (_, i) => i / 24), out = {}; const keys = Array.from({ length: 60 }, (_, i) => ({ t: i * 2 / 24, p: [Math.sin(i / 9), 1.6, 6 - i / 40], tg: [Math.sin(i / 12), 1.3, 0], f: 50, roll: 0, fd: 4 + Math.sin(i / 7) }));
+    const cut = [...keys.slice(0, 30), ...keys.slice(30).map((k, i) => ({ ...k, p: [k.p[0] + 4, 2, 5], ...(i ? {} : { t: keys[29].t + 1 / 24, cut: true }) }))]; const far = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i]) / v));
+    for (const [n, ks] of [['one', keys], ['cut', cut]]) { delete c().fds; Object.assign(c(), { keys: JSON.parse(JSON.stringify(ks)), feel: 'gentle' }); c().dof.auto = false; S.changed(true, true); const was = ts.map(t => S.evalCam(t).fd); S.applyMove('static'); out[n] = far(was, ts.map(t => S.evalCam(t).fd)); }
+    return out; });
+  ok(r.one < 0.0045 && r.cut < 0.0045, 'kept: ' + JSON.stringify(r));
+  /* (round 2, S17: the deleted person and the mount for real) Follow Focus on somebody who walks, from a camera that rides on a car, with a cut in its move; then they are deleted */
+  await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; delete c.fds; S.addObject('car', null, false, [-3, 0, 5]); const car = S.state.objects.find(o => o.type === 'car'); car.id = 'car'; const at = (t, x) => ({ t, p: [x, 0, 5], r: [0, 90, 0], s: [1, 1, 1] }); car.base = { p: [-3, 0, 5], r: [0, 90, 0], s: [1, 1, 1] }; car.keys = [at(0, -3), at(4.9, 3)];
+    const k = (t, x, m = {}) => ({ t, p: [x, 1.6, 0], tg: [x + 4, 1.4, 0], f: 50, roll: 0, fd: 5, ...m }); Object.assign(c, { mount: 'car', mountSpot: null, keys: [k(0, 0), k(2, 0.5), k(2 + 1 / 24, -2, { cut: true }), k(4.5, -1)] }); S.focus.start('ann'); });
+  await settle(p, 200); const seen = () => p.evaluate(() => Array.from({ length: 120 }, (_, i) => window.__shotref.focus.at(i / 24))), was = await seen(); ok(Math.max(...was) - Math.min(...was) > 1 && Math.abs(was[48] - was[49]) > 0.5, 'setup: it changes, and jumps at the cut: ' + was[48] + ' ' + was[49]);
+  await p.evaluate(() => { document.activeElement.blur(); window.__shotref.select('ann', 'single'); }); await p.keyboard.press('Delete'); await settle(p, 250); const now = await seen(), c = await r1Cam(p); ok(c.mount === 'car' && !c.focusOn && c.fds && c.fds.length < 120 && !(await p.evaluate(() => window.__shotref.state.objects.some(o => o.id === 'ann'))), 'setup: deleted'); const off = Math.max(...was.map((v, i) => Math.abs(v - now[i]) / v)); ok(off < 0.0045, 'the same after they are gone: ' + off); noErrors(p);
+});
+check('UX2 review A10, assistant: a shorter length from the assistant that fits the camera move into the shot takes the focus changes along; one that leaves the move alone leaves them alone', async ({ open }) => {
+  const p = await open(); await focusScene(p); const r = await p.evaluate(() => { const S = window.__shotref, c = () => S.state.camera, k = (t, x, more = {}) => ({ t, p: [x, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd: 6, ...more }), out = {};
+    for (const [n, ks] of [['plain', [k(0, 0), k(4, 2)]], ['paced', [k(0, 0, { sp: 1 }), k(4, 2, { sp: 1 })]]]) { S.state.settings.duration = 5; delete c().pulls; c().keys = ks; S.focus.start('ann'); S.focus.pull(2, 'bo', 1); S.changed(true, true); const z = c().keys[c().keys.length - 1].t; S.ai.run('set_scene', { duration: 3 }); S.ai.finish(); out[n] = { z, last: c().keys[c().keys.length - 1].t, pull: c().pulls.map(q => [q.t, q.d]), end: S.state.settings.duration - 1 / S.state.settings.fps }; }
+    S.state.settings.duration = 5; c().keys = [k(0, 0), k(2, 2)]; S.focus.start('ann'); c().pulls = [{ from: 'ann', to: 'bo', t: 1, d: 1 }]; S.changed(true, true); S.ai.run('set_scene', { duration: 3 }); S.ai.finish(); out.alone = c().pulls.map(q => [q.t, q.d]); return out; });
+  for (const n of ['plain', 'paced']) { const q = r[n], f = q.last / q.z; ok(f < 0.8 && Math.abs(q.pull[0][0] - 2 * f) < 0.05 && Math.abs(q.pull[0][1] - f) < 0.09 && q.pull[0][0] + q.pull[0][1] <= q.end + 1e-6, n + ': ' + JSON.stringify(q)); } ok(JSON.stringify(r.alone) === '[[1,1]]', 'left alone: ' + JSON.stringify(r.alone)); noErrors(p);
+});
+/* ---- end of UX review round 1: focus and length ---- */
+
+/* UX2 start, takes, tour, size and view */
+/* the scene as the autosave has it now: the newer of the browser's two stores */
+const storedScene = p => p.evaluate(() => new Promise(res => { const read = r => { const x = r && JSON.parse(r.text || r), st = x && x.state; return { names: st ? st.objects.map(o => o.name) : [], text: st ? JSON.stringify(st) : '' }; }, ls = localStorage.getItem('shotref.autosave'); const q = indexedDB.open('shotref'); q.onsuccess = () => { const g = q.result.transaction('assets').objectStore('assets').get('#autosave'); g.onsuccess = () => { q.result.close(); res(read(g.result || ls)); }; }; }));
+check('UX2 start 47: looking around the example never replaces an autosave, even after undo and redo', async ({ freshContext }) => {
+  /* a draft of their own first: it is what a restart opens, however long the example was looked at */
+  { const fc = await freshContext(), q = await fc.open(); await q.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); const o = S.addObject('box'); o.name = 'مسودة 🎬'; o.base.p = [1.25, 0, -2]; S.changed(true, true); }); await settle(q, 900); const kept = await storedScene(q); ok(kept.names.join() === 'مسودة 🎬', 'setup: ' + JSON.stringify(kept.names));
+    await gearCmd(q, 'demo'); await settle(q, 200); if (await isOpen(q, 'mConfirm')) await q.click('#cfOk'); await demoPlaying(q); ok(await nObj(q) >= 150, 'the example'); await settle(q, 900); ok(JSON.stringify(await storedScene(q)) === JSON.stringify(kept), 'the example replaced the draft: ' + (await storedScene(q)).names.length);
+    await q.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(q, 900); ok(JSON.stringify(await storedScene(q)) === JSON.stringify(kept), 'undo and redo replaced it'); await q.close();
+    const r = await fc.open(); await settle(r, 500); ok(await r.evaluate(() => { const l = window.__shotref.state.objects; return l.length === 1 && l[0].name === 'مسودة 🎬' && l[0].base.p[0] === 1.25; }), 'the draft did not open again'); noPageErrors(r); }
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart');
+  await p.click('#stDemo'); await demoPlaying(p); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(p, 900);
+  ok(await p.evaluate(() => !window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'example was autosaved');
+  await recentNow(p); ok(!(await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'example became a Recent project');
+  await p.click('#backStart'); await waitOpen(p, 'mStart'); await p.click('#stGuide'); await settle(p, 300);
+  ok((await tourBits(p)).id === 'g-add', 'step by step did not start'); noPageErrors(p);
+});
+check('UX2 start 48: one grid on New, My templates empty, Show me how', async ({ open }) => {
+  const p = await open(); await fileCmd(p, 'new');
+  ok(await p.textContent('#mStartT') === 'New scene' && await p.locator('#startGrid .card').count() === 16 && await p.isVisible('#tplOpen'), 'New layout');
+  await p.click('[data-tv=mine]'); ok(/No templates/.test(await p.textContent('#startGrid')), 'empty library');
+  await p.click('#stHelp'); await settle(p, 250); ok((await tourBits(p)).id === 'g-add', 'guide'); noErrors(p);
+});
+check('UX2 start 49: saved scene, double click, Go back protects new edits and restores the file', async ({ open }) => {
+  const p = await open(), name = 'مشهد 🎥 ' + 'Long '.repeat(8) + '.shotref';
+  await openFile(p, name, tplProject()); await fileCmd(p, 'new');
+  await p.dblclick('#startGrid [data-kind=empty].card'); await settle(p, 300);
+  ok(!await isOpen(p, 'mConfirm') && (await toastText(p)).includes('New scene started. ' + name + ' is saved.'), 'asked or wrong file: ' + await toastText(p));
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 7; S.changed(true); });
+  ok(await p.isVisible('#toast .tact'), 'missing action after edit: ' + await toastText(p));
+  await p.click('#toast .tact'); await waitOpen(p, 'mConfirm');
+  ok(await p.evaluate(() => window.__shotref.state.settings.duration === 7), 'lost the change');
+  await p.click('#cfOk'); await settle(p, 300);
+  ok(await p.evaluate(name => { const S = window.__shotref; return S.docInfo().name === name && !S.docInfo().dirty && S.state.objects.length === 2; }, name), 'wrong file or dirty'); noErrors(p);
+});
+
+check('UX2 start 49: Go back without edits needs no question, the next double click on a dirty scene still asks', async ({ open }) => {
+  const p = await open(); await openFile(p, 'Bay.shotref', tplProject()); await fileCmd(p, 'new');
+  await p.click('#startGrid [data-kind=t-walk].card'); await settle(p, 350);
+  await p.click('#toast .tact'); await settle(p, 300);
+  ok(!await isOpen(p, 'mConfirm') && await p.evaluate(() => { const S = window.__shotref; return S.docInfo().name === 'Bay.shotref' && !S.docInfo().dirty && S.state.objects.length === 2; }), 'a saved project did not come straight back');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 7; S.changed(true); });
+  await fileCmd(p, 'new'); await p.dblclick('#startGrid [data-kind=empty].card'); await settle(p, 450);
+  ok(await isOpen(p, 'mConfirm'), 'double click dismissed or accepted the question');
+  await p.keyboard.press('Escape'); ok(await p.evaluate(() => window.__shotref.state.settings.duration === 7), 'lost the dirty scene'); noErrors(p);
+});
+check('UX2 start 49: desktop Go back protects the new project and keeps the original file link', async ({ freshContext }) => {
+  const p = await desktopPage(freshContext), file = 'C:/shots/Scene.shotref';
+  await p.evaluate(([path, text]) => { const d = window.__dsk; d.files = { [path]: text }; d.openCb({ path, text, name: 'Scene.shotref', mtime: 1 }); }, [file, tplProject()]);
+  await p.waitForFunction(() => window.__shotref.docInfo().name === 'Scene.shotref');
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=empty]');
+  ok(await p.isVisible('#toast .tact'), 'no desktop return: ' + await toastText(p)); await dirtyEdit(p);
+  ok(await p.isVisible('#toast .tact') && (await toastText(p)).includes('Scene.shotref'), 'lost return on edit: ' + await toastText(p));
+  await p.click('#toast .tact'); await waitOpen(p, 'mConfirm');
+  ok(/Save changes/.test(await p.textContent('#cfTitle')) && await p.isVisible('#cfAlt'), 'desktop must offer Save');
+  await p.click('#cfAlt'); await settle(p, 350);
+  ok(await p.evaluate(file => { const S = window.__shotref; return S.docInfo().path === file && !S.docInfo().dirty && S.state.objects.length === 2; }, file), 'original file or link missing'); noErrors(p);
+});
+check('UX2 start 49: claude.ai Go back works with no file handle or storage access', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_CLAUDE);
+  await fc.ctx.addInitScript(() => { for (const k of ['indexedDB', 'localStorage']) Object.defineProperty(window, k, { get() { throw new Error('blocked'); } }); });
+  const p = await fc.open('app.html'); await waitOpen(p, 'mStart');
+  await openFile(p, 'ليل 🎬.shotref', tplProject()); await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=empty]');
+  await p.click('#toast .tact'); await settle(p, 350);
+  ok(await p.evaluate(() => { const S = window.__shotref; return S.docInfo().name === 'ليل 🎬.shotref' && !S.docInfo().dirty && S.state.objects.length === 2; }), 'wrong saved copy');
+  noPageErrors(p);
+});
+check('UX2 start idea 7: empty tracks and Frame point to guides until movement', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  if (!await p.isVisible('#tlBody')) await p.click('#bTracks');
+  await p.click('#walkGuide'); await settle(p, 250); ok((await tourBits(p)).id === 'show-walk', 'walk guide');
+  await p.click('[data-step=frame]'); await p.click('#frameGuide'); await settle(p, 250);
+  ok((await tourBits(p)).id === 'show-move', 'camera guide'); await p.keyboard.press('Escape');
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 350);
+  ok(!await p.isVisible('#tlGuide') && !await p.isVisible('#frameGuide'), 'guide stayed with movement'); noErrors(p);
+});
+
+check('UX2 takes 25 and idea 9: two explanations, undo and redo, compare against the source', async ({ open }) => {
+  const p = await open(); await p.click('#shotBar .add');
+  ok(await p.locator('#ctxMenu button').count() === 2 && /Another angle on the same action/.test(await p.textContent('#ctxMenu')) && /This one stays as Take 1/.test(await p.textContent('#ctxMenu')), 'choices');
+  await p.click('[data-cmd=newtake]'); await settle(p, 250);
+  ok(await p.isVisible('#bTake') && await p.textContent('#toast .tact') === 'Compare with Take 1', 'new take');
+  await p.evaluate(() => window.__shotref.undo()); ok(!await p.isVisible('#bTake'), 'undo');
+  await p.evaluate(() => window.__shotref.redo()); await takeCmd(p, 'newtake'); await p.click('#toast .tact');
+  await p.waitForSelector('#cmpUseA', { timeout: 30000 });
+  ok(await p.textContent('#cmpUseA') === 'Use Take 2' && await p.textContent('#cmpUseB') === 'Use Take 3', 'wrong pair'); noErrors(p);
+});
+check('UX2 takes 45: shared shot even after reorder, missing shot, long names and no changes from comparing', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.changed(true); S.newShot(false); });
+  await takeCmd(p, 'newtake');
+  const before = await p.evaluate(() => {
+    const S = window.__shotref; S.state.shots.reverse(); S.switchShot(S.state.shots[1].id);
+    S.state.takes[0].name = 'لقطة 🎞️ <b> ' + 'long '.repeat(12); S.changed(true, true); return S.projectText();
+  });
+  await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA');
+  const same = async n => (await p.textContent('#cmpLA')).includes(n) && (await p.textContent('#cmpLB')).includes(n);
+  ok(await same('Shot 1'), 'different active shots leaked through');
+  await p.selectOption('#cmpShot', { label: 'Shot 2' }); await p.waitForSelector('#cmpUseA');
+  ok(await same('Shot 2') && await p.evaluate(() => { const b = document.querySelector('#cmpUseB'); return !b.children.length && b.scrollWidth > b.clientWidth; }), 'wrong pair or clipping');
+  await p.keyboard.press('Escape'); ok(await p.evaluate(() => window.__shotref.projectText()) === before, 'comparison edited a take');
+  await addShotUI(p); await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA');
+  ok(await p.isDisabled('#cmpUseB') && /doesn.t have/.test(await p.textContent('#cmpLB')) && !await p.isVisible('#cmpImgB'), 'missing shot shows the wrong image');
+  await p.click('#cmpUseA'); ok(!await isOpen(p, 'mCompare'), 'Use did not close'); noErrors(p);
+});
+
+check('UX2 tour 46: Export with Tracks closed, Back, Skip and Finish restore the workspace', async ({ open }) => {
+  const p = await open(); await settle(p, 250);
+  if (await p.isVisible('#tlBody')) await p.click('#bTracks');
+  await p.click('#bExport'); await settle(p, 300);
+  const snap = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.view, S.currentStep(), S.projectText(), document.querySelector('#app').classList.contains('lfold'), document.querySelector('#tl').classList.contains('closed')]); });
+  const was = await snap();
+  for (const finish of [false, true]) {
+    await p.evaluate(() => !!window.__shotref.startTour('basic'));
+    for (let n = 0; n < 6; n++) await p.click('#tourNext');
+    await settle(p, 400);
+    ok((await tourBits(p)).id === 'b-timeline' && await p.isVisible('#tlBody') && await p.isVisible('#shotBar .add'), 'invisible tracks');
+    await p.click('#tourBack'); await settle(p, 250);
+    ok(!await p.isVisible('#tlBody') && await p.evaluate(() => window.__shotref.currentStep() === 'build'), 'Back left wrong step or tracks');
+    await p.click('#tourNext');
+    if (finish) for (let n = 0; n < 4; n++) await p.click('#tourNext');
+    else await p.keyboard.press('Escape');
+    await settle(p, 350); ok(await snap() === was, 'workspace changed on exit');
+  }
+  noErrors(p);
+});
+
+check('UX2 size 24: turned item, comma, zero, unlocked axes, key, undo and redo', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => {
+    const S = window.__shotref, o = S.addObject('box'); o.base.s = [1, 2, 3]; o.base.r[1] = 47;
+    o.keys = [0, 2].map(t => ({ ...o.base, t })); S.select(o.id); S.changed(true, true); S.setT(1);
+  }); await settle(p, 300);
+  const fields = p.locator('#props [data-role=size] input'), val = () => fields.evaluateAll(es => es.map(e => e.value).join());
+  await fields.nth(2).waitFor({ state: 'visible' });
+  ok(await val() === '1.00,3.00,2.00', 'rotated bounds: ' + await val());
+  const type = async (i, s) => { const e = fields.nth(i); await e.fill(s); await e.press('Enter'); await settle(p, 200); };
+  await type(2, '2,50'); ok(await val() === '1.25,3.75,2.50', 'comma and proportions: ' + await val());
+  await p.getByLabel('Keep the proportions').uncheck(); await type(1, '4'); await type(0, '0');
+  ok(await val() === '1.25,4.00,2.50', 'unlocked depth or zero: ' + await val());
+  const keys = () => p.evaluate(() => window.__shotref.state.objects.at(-1).keys.map(k => k.s.join()).join('|'));
+  ok(await keys() === '1,2,3|1.25,2.5,4|1,2,3', 'other keys changed: ' + await keys());
+  await p.evaluate(() => window.__shotref.undo()); ok((await keys()).includes('1.25,2.5,3.75'), 'undo');
+  await p.evaluate(() => window.__shotref.redo()); ok((await keys()).includes('1.25,2.5,4'), 'redo'); noErrors(p);
+});
+check('UX2 size 24: multi-selection skips locks, one undo, no double sizes', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => {
+    const S = window.__shotref; S.loadStarter('empty');
+    for (let i = 0; i < 3; i++) { const o = S.addObject('box'); o.locked = i === 2; o.base.s = [i + 1, 1, 1]; }
+    S.changed(true, true); S.state.objects.forEach((o, i) => S.select(o.id, i ? 'toggle' : 'single'));
+  });
+  const e = p.locator('#props [data-role=size] input').first(); await e.fill('5'); await e.press('Enter'); await settle(p, 200);
+  const widths = () => p.evaluate(() => window.__shotref.state.objects.map(o => o.base.s[0]).join());
+  ok(await widths() === '5,5,3', 'multi or lock ' + await widths()); await p.evaluate(() => window.__shotref.undo()); ok(await widths() === '1,2,3', 'one undo');
+  await p.evaluate(() => window.__shotref.select(window.__shotref.state.objects[2].id)); await settle(p, 250); ok(await e.isDisabled(), 'locked field');
+  for (const kind of ['road', 'wall', 'person']) {
+    await p.evaluate(k => { const S = window.__shotref; S.select(S.addObject(k).id); S.changed(true, true); }, kind); await settle(p, 250);
+    ok(!await e.count() && (await p.textContent('#props')).includes(kind === 'person' ? 'Height' : 'Length'), 'duplicate size or lost own control ' + kind);
+  }
+  noErrors(p);
+});
+check('UX2 size 24: a turned imported model in an older project reopens with just its scale changed', async ({ open }) => {
+  const p = await open(), old = JSON.parse(tplProject()); old.version = 1;
+  const o = old.state.objects[0]; o.base.r[1] = 53; o.name = 'بيانو 🎹'; delete o.real;
+  await openFile(p, 'Old.shotref', JSON.stringify(old));
+  const measure = async () => {
+    await p.evaluate(() => window.__shotref.select('m1'));
+    const field = p.getByLabel('Height in metres', { exact: true }); await field.waitFor({ state: 'visible' }); await settle(p, 400); return field; /* (the panel draws once more after a model has loaded: typing before that is lost) */
+  };
+  const h = await measure(); ok(+await h.inputValue() > 0 && await p.getAttribute('[data-role=does]', 'placeholder') === 'the lid opens slowly', 'model did not load');
+  const original = await p.evaluate(() => window.__shotref.state.objects[0].base.s.slice());
+  await h.fill('1,75'); await h.press('Enter'); await settle(p, 200);
+  const file = await p.evaluate(() => window.__shotref.projectText()), model = JSON.parse(file).state.objects[0], scale = model.base.s;
+  ok(scale[0] !== original[0] && scale[0] === scale[1] && scale[1] === scale[2] && model.base.r[1] === 53 && !('metres' in model), 'wrong scale or extra data');
+  await openFile(p, 'Again.shotref', file); const again = await measure();
+  ok(await again.inputValue() === '1.75' && await p.getByLabel('Keep the proportions').isChecked(), 'size did not round trip'); noErrors(p);
+});
+check('UX2 size 52: a piano lid and no animal example on furniture', async ({ open }) => {
+  const p = await open();
+  for (const name of ['Grand piano 🎹', 'كرسي']) {
+    await p.evaluate(name => { const S = window.__shotref, o = S.addObject('box'); o.name = name; o.real = { does: 'moves' }; S.changed(true, true); S.select(o.id); }, name);
+    await settle(p, 250);
+    ok(!/legs or wings|gallops/.test(await p.textContent('#props')), 'animal advice beside ' + name);
+    if (name.includes('piano')) ok(await p.getAttribute('.lookbox', 'placeholder') === 'Black grand piano, high gloss', 'piano example');
+    ok((await p.getAttribute('[data-role=does]', 'placeholder') || '') === (name.includes('piano') ? 'the lid opens slowly' : ''), 'wrong example for ' + name);
+  }
+  noErrors(p);
+});
+
+check("UX2 export: the check by itself doesn't hold up the page", async ({ open }) => {
+  const p = await open();
+  const times = [];
+  for (const example of [true, false]) {
+    await p.evaluate(example => {
+      const S = window.__shotref; S.loadStarter('empty');
+      if (example) S.openDemo();
+      else {
+        for (let n = 0; n < 100; n++) { const o = S.addObject('person'); o.base.p = [n % 10 * 2 - 9, 0, Math.floor(n / 10) * -2]; }
+        S.changed(true, true);
+      }
+    }, example); await settle(p, 750);
+    if (await p.evaluate(() => window.__shotref.playing)) await p.click('#bPlay');
+    await p.evaluate(() => {
+      window.__scanTimes = [];
+      const old = window.setTimeout;
+      window.setTimeout = function (f, ms, ...args) {
+        if (typeof f !== 'function') return old(f, ms, ...args);
+        return old(function (...args) {
+          const waiting = document.querySelector('#xoCheck:disabled'), at = performance.now();
+          try { return f.apply(this, args); } finally { if (waiting) window.__scanTimes.push(performance.now() - at); }
+        }, ms, ...args);
+      };
+      window.__resetTimer = () => { window.setTimeout = old; };
+    });
+    await p.click('#bExport');
+    await p.waitForSelector('#xoCheck:not(:disabled)', { timeout: 45000 });
+    const [ms, count, size] = await p.evaluate(() => { window.__resetTimer(); return [Math.max(...window.__scanTimes), window.__scanTimes.length, window.__shotref.state.objects.length]; });
+    ok((example ? size >= 150 : size === 100) && count > 1 && await p.textContent('#xoCheck') === 'Check again', 'scan did not complete in slices: ' + [size, count, await p.textContent('#xoCheck')]);
+    times.push(ms); await p.click('[data-step=build]');
+  }
+  console.log('    Longest automatic check task, car chase and 100 people (ms): ' + times.join(', '));
+  ok(times.every(ms => ms > 0 && ms < 200), 'automatic scan blocked: ' + times); noErrors(p);
+}, { serial: true });
+
+check('UX2 view idea 4: closed Tracks rail scrubs, plays and disappears in Still and with Tracks open', async ({ open }) => {
+  const p = await open(); await settle(p, 350);
+  if (await p.isVisible('#tlBody')) await p.click('#bTracks');
+  await p.waitForSelector('#timeRail'); const r = await p.locator('#timeRail').boundingBox();
+  await p.mouse.move(r.x + 12, r.y + r.height / 2); await p.mouse.down(); await p.mouse.move(r.x + r.width / 2, r.y + r.height / 2, { steps: 6 });
+  ok(await p.evaluate(() => { const S = window.__shotref; return Math.abs(S.T - S.state.settings.duration / 2) < 0.08; }), 'drag did not move the playhead');
+  await p.mouse.up(); await p.click('#bPlay'); await settle(p, 300); await p.click('#bPlay');
+  ok(await p.evaluate(() => { const r = document.querySelector('#timeRail'); return +r.value > +r.max / 2; }), 'playback did not move the bar');
+  await p.click('#bTracks'); ok(!await p.isVisible('#timeRail') && await p.isVisible('#tlBody'), 'rail doubled');
+  await p.click('#bTracks'); await p.click('[data-mode=still]'); ok(!await p.isVisible('#timeRail'), 'rail in Still');
+  await p.click('[data-mode=video]'); await p.evaluate(() => window.__shotref.setSimple(false)); ok(await p.isVisible('#timeRail'), 'rail missing in Advanced'); noErrors(p);
+});
+check('UX2 view idea 8: V, Escape and View keep the split workspace, aspect and playback keys', async ({ open }) => {
+  const p = await open(); await p.click('#bSplit'); await settle(p, 400);
+  const before = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.projectText(), S.view, S.currentStep(), document.querySelector('#bSplit').getAttribute('aria-pressed'), document.querySelector('#tl').className]); });
+  const was = await before();
+  await p.keyboard.press('v'); await settle(p, 500);
+  const fit = await p.evaluate(() => {
+    const box = s => document.querySelector(s).getBoundingClientRect(), c = box('#c'), f = box('#camFrame');
+    return c.width === innerWidth && c.height === innerHeight && Math.abs(f.width / f.height - 16 / 9) < 0.01 && (f.width === innerWidth || f.height === innerHeight);
+  });
+  ok(fit && !await p.isVisible('#top') && !await p.isVisible('#tl') && !await p.isVisible('#right'), 'picture or panels');
+  await p.keyboard.press('Space'); await settle(p, 500); await p.keyboard.press('Space');
+  const at = await p.evaluate(() => window.__shotref.T); await p.keyboard.press('ArrowRight');
+  ok(at > 0 && await p.evaluate(t => window.__shotref.T > t && !window.__shotref.playing, at), 'playback or frame step');
+  await p.keyboard.press('Escape'); await settle(p, 350); ok(await before() === was && await p.isVisible('#right'), 'Escape changed layout');
+  await p.click('#bOnly'); await settle(p, 250); ok(!await p.isVisible('#tl'), 'View button did nothing');
+  await p.keyboard.press('v'); await settle(p, 300); ok(await before() === was && await p.isVisible('#bOnly'), 'V changed layout');
+  await p.focus('#projName'); await p.keyboard.press('v'); ok(await p.isVisible('#projName'), 'stole a typed v'); noErrors(p);
+});
+check('UX2 view: claude.ai with blocked storage, portrait picture and Help', async ({ freshContext }) => {
+  const fc = await freshContext(); await fc.ctx.addInitScript(FAKE_CLAUDE);
+  await fc.ctx.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('blocked'); } }));
+  const p = await fc.open('app.html'); await waitOpen(p, 'mStart');
+  await p.click('#startGrid .card[data-kind=empty]'); await p.click('#tourEnd');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.aspect = '9:16'; S.changed(true, true); }); await settle(p, 250);
+  await p.click('#bOnly'); await settle(p, 300);
+  const f = await p.locator('#camFrame').boundingBox(); ok(Math.abs(f.width / f.height - 9 / 16) < 0.01, 'portrait aspect: ' + JSON.stringify(f));
+  await p.keyboard.press('Escape'); await p.keyboard.press('?'); await p.click('#htKeys');
+  ok(/Only the picture/.test(await p.textContent('#helpKeys')), 'shortcut missing'); noErrors(p, 'app.html');
+});
+check('UX2 export: leaving Export or editing stops the pending check', async ({ open }) => {
+  const p = await open();
+  for (const leave of [true, false]) {
+    await p.evaluate(leave => {
+      const S = window.__shotref; S.loadStarter('t-walk'); window.__interrupted = false;
+      document.querySelector('#bExport').click();
+      const observe = new MutationObserver(() => {
+        if (!document.querySelector('#xoCheck:disabled')) return;
+        observe.disconnect(); window.__interrupted = true;
+        if (leave) document.querySelector('[data-step=build]').click();
+        else { S.state.settings.duration = 4; S.changed(true, true); }
+      });
+      observe.observe(document.querySelector('#props'), { childList: true, subtree: true });
+    }, leave);
+    await p.waitForFunction(() => window.__interrupted); await settle(p, 900);
+    ok(await p.evaluate(leave => leave ? window.__shotref.currentStep() === 'build' && !document.querySelector('#xoScan') : document.querySelector('#xoCheck')?.textContent === 'Check for problems', leave), 'stale result or scan still running ' + JSON.stringify(await p.evaluate(() => [window.__shotref.currentStep(), document.querySelector('#xoScan')?.textContent])));
+  }
+  noErrors(p);
+});
+
+/* UX review round 1: start and takes */
+const keyTaken = (p, key) => p.evaluate(() => { window.__taken = null; window.addEventListener('keydown', e => { if (!/^(Control|Meta|Shift|Alt)$/.test(e.key)) window.__taken = e.defaultPrevented; }, { once: false }); }).then(() => p.keyboard.press(key)).then(() => p.evaluate(() => window.__taken));
+check('UX2 review start 1: Ctrl+S, Ctrl+O and Ctrl+Z work in Only the picture; Delete still does nothing there', async ({ open, downloads }) => {
+  const p = await open(); await settle(p, 300); await dirtyEdit(p); const n = await nObj(p);
+  await p.keyboard.press('v'); await settle(p, 200); ok(!await p.isVisible('#top'), 'set-up');
+  ok(await keyTaken(p, 'Control+s') === true, 'Ctrl+S went to the browser'); await downloads(p).wait('.shotref');
+  await p.keyboard.press('Delete'); ok(await nObj(p) === n, 'Delete removed something nobody sees');
+  await p.keyboard.press('Control+z'); ok(await nObj(p) === n - 1, 'Ctrl+Z'); await p.keyboard.press('Control+y'); ok(await nObj(p) === n, 'Ctrl+Y');
+  ok(!await p.isVisible('#top'), 'a shortcut left Only the picture'); ok(await keyTaken(p, 'Control+o') === true, 'Ctrl+O went to the browser');
+  await p.keyboard.press('Escape'); await p.keyboard.press('v'); await p.evaluate(() => window.__shotref.select(window.__shotref.state.objects[0].id)); await p.keyboard.press('Control+d'); ok(await nObj(p) === n, 'Ctrl+D copied something nobody sees');
+  await p.evaluate(() => window.__shotref.saveProject(false)); await settle(p, 400); ok(await p.evaluate(() => { const t = document.querySelector('#toast'); return t.classList.contains('show') && getComputedStyle(t).visibility === 'visible'; }), 'the message about the save is hidden');
+  noErrors(p);
+});
+check('UX2 review start 2: saving the untouched example puts it in Recent projects and the autosave', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  await p.evaluate(() => window.__shotref.saveProject(false)); await recentNow(p); await settle(p, 900);
+  ok((await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'the saved example is not a Recent project');
+  ok(await p.evaluate(() => window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'the saved example is not autosaved');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state.objects.length >= 150, null, { timeout: 8000 }).catch(() => { throw new Error('a reload lost the saved example'); });
+  noPageErrors(p);
+});
+check('UX2 review start 3: an imported model says it moves in one piece, a built-in horse and a person do not', async ({ open }) => {
+  const p = await open(); await openFile(p, 'Horse.shotref', tplProject()); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].name = 'Horse'; S.changed(true, true); S.select('m1'); }); await settle(p, 300);
+  ok(/one piece/.test(await p.textContent('#props')), 'the imported horse has no advice');
+  for (const type of ['animal', 'person']) {
+    await p.evaluate(t => { const S = window.__shotref, o = S.addObject(t); o.real = { does: 'jumps' }; S.changed(true, true); S.select(o.id); }, type); await settle(p, 300);
+    ok(await p.isVisible('[data-role=does]') && !/one piece/.test(await p.textContent('#props')), type + ' moves its legs');
+  }
+  noErrors(p);
+});
+check('UX2 review start 4: edits thrown away for the example do not come back at the next start; an undo brings them back and they are kept', async ({ freshContext }) => {
+  for (const undo of [false, true]) {
+    const p = await desktopPage(freshContext); await settle(p, 600); await p.evaluate(() => { const S = window.__shotref; S.addObject('box').name = 'Thrown away'; S.changed(true); }); await settle(p, 900);
+    await p.evaluate(() => { window.__shotref.openDemo(); }); await waitOpen(p, 'mConfirm'); await p.click('#cfAlt'); await demoPlaying(p); await settle(p, 900);
+    if (undo) { await p.evaluate(() => window.__shotref.undo()); await settle(p, 900); }
+    await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1500);
+    const r = [await isOpen(p, 'mConfirm'), await p.evaluate(() => window.__shotref.state.objects.some(o => o.name === 'Thrown away'))];
+    ok(r.every(x => x === undo), (undo ? 'the undone project was lost ' : 'the thrown away edits came back ') + r); noPageErrors(p);
+  }
+});
+check('UX2 review start 6 and 7: shots made apart with one name are compared together, and Use is one undo step', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.changed(true, true); });
+  await addShotUI(p); await p.evaluate(() => { const S = window.__shotref; S.state.shots[1].name = 'لقطة 🎬'; S.switchShot(S.state.shots[0].id); }); /* both takes have these two */
+  const [t1, t2] = await p.evaluate(() => { const S = window.__shotref, a = (S.newTake(true), S.state.takes[0].id), b = S.state.takeId, add = d => { S.newShot(false); S.state.shots.find(s => s.id === S.state.shotId).name = 'Shot 2'; S.state.settings.duration = d; S.changed(true, true); S.switchShot(S.state.shots[0].id); }; add(1); S.switchTake(a); add(1); return [a, b]; });
+  await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA'); const list = () => p.$$eval('#cmpShot option', l => l.map(o => o.textContent));
+  ok((await list()).join('|') === 'Shot 1|Shot 2|لقطة 🎬' || (await list()).slice().sort().join('|') === ['Shot 1', 'Shot 2', 'لقطة 🎬'].sort().join('|'), 'the list: ' + await list());
+  await p.selectOption('#cmpShot', { label: 'Shot 2' }); await p.waitForSelector('#cmpUseA'); ok(await p.isVisible('#cmpImgA') && await p.isVisible('#cmpImgB'), 'one side lacks Shot 2');
+  /* the takes the other way round: the same shot stays picked */
+  const ids = await p.evaluate(() => [document.querySelector('#cmpA').value, document.querySelector('#cmpB').value]); await p.selectOption('#cmpA', ids[1]); await p.waitForSelector('#cmpUseA'); await p.selectOption('#cmpB', ids[0]); await p.waitForSelector('#cmpUseA');
+  ok(await p.evaluate(() => document.querySelector('#cmpShot').selectedOptions[0].textContent) === 'Shot 2' && await p.isVisible('#cmpImgA') && await p.isVisible('#cmpImgB'), 'another shot after changing sides');
+  const now = () => p.evaluate(() => { const S = window.__shotref; return [S.state.takeId, S.state.shotId && S.state.shots.find(s => s.id === S.state.shotId).name, S.history.at]; });
+  const was = await now(); ok(was[0] === t1 && was[1] === 'Shot 1', 'set-up ' + was);
+  await p.click(ids[1] === t2 ? '#cmpUseA' : '#cmpUseB'); await settle(p, 300); const used = await now();
+  ok(used[0] === t2 && used[1] === 'Shot 2' && used[2] === was[2] + 1, 'Use: ' + JSON.stringify([was, used]));
+  await p.evaluate(() => window.__shotref.undo()); ok(JSON.stringify(await now()) === JSON.stringify(was), 'one undo: ' + await now());
+  await p.evaluate(() => window.__shotref.redo()); ok(JSON.stringify(await now()) === JSON.stringify(used), 'redo: ' + await now());
+  /* two shots of one name in the same take: the one the other take lacks says whose it is */
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.state.shots.find(s => s.id === S.state.shotId).name = 'Shot 2'; S.changed(true, true); });
+  await takeCmd(p, 'compare'); await p.waitForSelector('#cmpUseA'); ok((await list()).filter(x => x === 'Shot 2').length === 1 && (await list()).includes('Shot 2 (Take 2)'), 'two entries look the same: ' + await list());
+  noErrors(p);
+}, { timeout: 60000 });
+check('UX2 review start 8: Back to start and out again leaves the example as it was, and picking it again asks nothing', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  for (const out of ['Escape', '×']) {
+    await p.click('#backStart'); await waitOpen(p, 'mStart'); if (out === 'Escape') await p.keyboard.press('Escape'); else await p.click('#mStart .x'); await settle(p, 400);
+    ok(!await isOpen(p, 'mStart') && !await p.evaluate(() => window.__shotref.tour.active()) && await nObj(p) >= 150, out + ' started the guide over the example');
+  }
+  await p.click('#backStart'); await p.click('#stDemo'); await settle(p, 300); ok(!await isOpen(p, 'mConfirm'), 'asked about an untouched example'); await demoPlaying(p);
+  ok(await p.inputValue('#projName') === 'Car chase example', 'its name: ' + await p.inputValue('#projName'));
+  /* changed: it asks, and calls it what the button said */
+  await dirtyEdit(p); await p.click('#backStart'); await p.click('#stDemo'); await waitOpen(p, 'mConfirm'); ok(/example/.test(await p.textContent('#cfText')), await p.textContent('#cfText')); await p.keyboard.press('Escape'); ok(await nObj(p) > 150, 'lost the change');
+  noPageErrors(p);
+});
+check('UX2 review start 9: words typed in the untouched example are autosaved while they are typed', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p); await p.click('#bPlay');
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'person').id); }); await settle(p, 300);
+  const url = p.url();
+  await p.locator('.lookbox').first().fill('محقق متعب 🕵️'); await settle(p, 900);
+  ok(await p.evaluate(() => document.activeElement.classList.contains('lookbox') && window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'not autosaved before the box is left');
+  /* the very words, in what is stored and after a restart, with the box never left (the restart has its own last save, so what is stored is read first) */
+  await p.waitForFunction(() => window.__shotref); const words = 'محقق متعب 🕵️'; ok((await storedScene(p)).text.includes(words), 'the words are not in the autosave'); const ctx = p.context(); await p.close(); const q = await ctx.newPage(); await q.goto(url); await q.waitForFunction(() => window.__shotref && window.__shotref.state.objects.length >= 150); ok(await q.evaluate(w => window.__shotref.state.objects.some(o => o.type === 'person' && JSON.stringify(o).includes(w)), words), 'the words are gone after a restart');
+});
+check('UX2 review start 10: Keep the proportions stays off after undo and redo, and is on again in another project', async ({ open }) => {
+  const p = await open(); await openFile(p, 'A.shotref', tplProject()); await p.evaluate(() => window.__shotref.select('m1')); const keep = p.getByLabel('Keep the proportions'), w = p.getByLabel('Width in metres', { exact: true });
+  await w.waitFor(); await keep.uncheck(); await w.fill('3'); await w.press('Enter'); await settle(p, 200);
+  for (const way of ['undo', 'redo']) { await p.evaluate(k => { window.__shotref[k](); window.__shotref.select('m1'); }, way); await settle(p, 300); ok(!await keep.isChecked(), 'ticked again after ' + way); }
+  await openFile(p, 'B.shotref', tplProject()); await p.evaluate(() => window.__shotref.select('m1')); await w.waitFor(); ok(await keep.isChecked(), 'another project took the choice over'); noErrors(p);
+});
+/* pictures inside models wait until __letGo(), so a model is still loading for as long as a check needs */
+const slowModels = p => p.evaluate(() => { const was = window.createImageBitmap; const gate = new Promise(r => { window.__letGo = r; }); window.createImageBitmap = async (...a) => { await gate; return was.apply(window, a); }; });
+const slowProject = n => { const x = JSON.parse(tplProject()); x.assets.a1.b64 = fs.readFileSync(path.join(__dirname, 'fixtures', 'texcube.glb')).toString('base64'); x.state.plate = null; delete x.assets.ph1; for (let i = 0; i < n; i++) x.state.objects.push({ id: 'p' + i, type: 'person', name: 'P' + i, color: '#3366aa', base: { p: [i % 10 * 2 - 9, 0, Math.floor(i / 10) * -2], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }); return JSON.stringify(x); };
+check('UX2 review start 11: a model that finishes loading during the automatic check starts it again; a real edit still stops it', async ({ open }) => {
+  for (const edit of [false, true]) {
+    const p = await open(); await slowModels(p); await openFile(p, 'Slow.shotref', slowProject(100));
+    await p.evaluate(edit => { document.querySelector('#bExport').click(); window.__cut = false; const o = new MutationObserver(() => { if (!document.querySelector('#xoCheck:disabled')) return; o.disconnect(); setTimeout(() => { window.__cut = !!document.querySelector('#xoCheck:disabled'); window.__letGo(); if (edit) { const S = window.__shotref; S.state.objects.find(x => x.id === 'p3').base.p[0] += 1; S.changed(true); } }, 60); }); o.observe(document.querySelector('#props'), { childList: true, subtree: true }); }, edit);
+    await p.waitForFunction(() => window.__cut); await p.waitForFunction(() => window.__shotref.modelParsed('a1')); await p.waitForSelector('#xoCheck:not(:disabled)', { timeout: 30000 }); await settle(p, 300);
+    const t = await p.textContent('#xoCheck'); ok(t === (edit ? 'Check for problems' : 'Check again'), (edit ? 'after an edit: ' : 'gave up: ') + t); ok(edit || await p.isHidden('#xoCheckOld'), 'the result is already old'); noErrors(p);
+  }
+}, { timeout: 90000 });
+check('UX2 review start 12: Go back to it asks nothing when only a model of the new scene finished loading', async ({ open }) => {
+  const p = await open(); await openFile(p, 'Slow.shotref', slowProject(0)); await p.waitForFunction(() => window.__shotref.modelParsed('a1')); const id = await p.evaluate(async () => (await window.__shotref.tpls.save('Slow cube')).rec.id);
+  const bay = JSON.stringify({ app: 'ShotRef', version: 2, state: { camera: { base: { p: [0, 1.6, 6], tg: [0, 1, 0], f: 35 }, keys: [] }, objects: [{ id: 'b1', type: 'box', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } }] }, assets: {} });
+  await openFile(p, 'Bay.shotref', bay); await settle(p, 900); await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 700); /* (the model must not come back with the autosave) */
+  await p.evaluate(() => window.__shotref.tpls.read()); await openFile(p, 'Bay.shotref', bay); await slowModels(p);
+  await fileCmd(p, 'new'); await p.click('[data-tv=mine]'); await p.dblclick('#startGrid .card[data-kind="my:' + id + '"]'); await settle(p, 500);
+  ok(await p.evaluate(() => !window.__shotref.modelParsed(window.__shotref.state.objects.find(o => o.type === 'model').asset)), 'set-up: it loaded too soon'); await p.evaluate(() => window.__letGo()); await settle(p, 900);
+  await p.click('#toast .tact'); await settle(p, 400); ok(!await isOpen(p, 'mConfirm') && await p.evaluate(() => window.__shotref.docInfo().name) === 'Bay.shotref', 'asked about changes nobody made'); noErrors(p);
+});
+check('UX2 review start 13: rain and snow leave the "Nothing moves yet" links; a pose at a moment ends them', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty')); if (!await p.isVisible('#tlBody')) await p.click('#bTracks');
+  for (const fall of ['rain', 'snow']) {
+    await p.evaluate(f => { const S = window.__shotref; S.state.settings.weather = { fall: f, amount: 0.5 }; S.changed(true, true); }, fall); await p.click('[data-step=build]'); await settle(p, 300); ok(await p.isVisible('#tlGuide'), 'no walk link in ' + fall);
+    await p.click('[data-step=frame]'); await settle(p, 300); ok(await p.isVisible('#frameGuide'), 'no camera link in ' + fall);
+  }
+  await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 300); ok(!await p.isVisible('#tlGuide') && !await p.isVisible('#frameGuide'), 'they stayed with movement'); noErrors(p);
+});
+check('UX2 review start 14: New after an untouched Empty stage asks nothing on the web, and undo brings the stage back', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=t-walk]'); await settle(p, 400); ok(!await isOpen(p, 'mConfirm') && await nObj(p) > 0, 'asked about an empty stage');
+  await p.evaluate(() => window.__shotref.undo()); ok(await nObj(p) === 0, 'undo'); await dirtyEdit(p);
+  await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400); ok(await isOpen(p, 'mConfirm') && await nObj(p) === 1, 'a stage with something on it must ask'); noErrors(p);
+});
+/* ==== UX review round 1: people (A2, A6, A7, A19, A25, S6, S8, S9) ==== */
+/* where person o is as seen from item x at time t: metres to its side, up and in front, and the turn between them */
+const ux2Rel = (p, o, x, t) => p.evaluate(([o, x, t]) => { const S = window.__shotref, f = n => S.state.objects.find(q => q.name === n).id, A = S.shownObj(f(o), t), B = S.shownObj(f(x), t), y = B.r[1] * Math.PI / 180, a = A.p[0] - B.p[0], b = A.p[2] - B.p[2]; return [a * Math.cos(y) - b * Math.sin(y), A.p[1] - B.p[1], a * Math.sin(y) + b * Math.cos(y), ((A.r[1] - B.r[1]) % 360 + 540) % 360 - 180].map(v => +v.toFixed(3)); }, [o, x, t]);
+const ux2Near = (a, b, d = 0.01) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < (i === 3 ? 0.5 : d));
+/* an empty stage with these items (add_items), then fn in the page: one undo step */
+const ux2Set = async (open, items, then = () => {}) => { const p = await open(); await settle(p, 300); await p.evaluate(items => { const S = window.__shotref; S.loadStarter('empty'); const r = S.ai.run('add_items', { items }); if (!r.ok) throw new Error(r.text); S.setPref('rightTab', 'words'); S.setView('editor'); S.changed(true, true); }, items); await settle(p, 200); await p.evaluate(then); await p.evaluate(() => window.__shotref.changed(true, true)); await settle(p, 250); return p; };
+const ux2One = (p, n) => p.evaluate(n => JSON.parse(JSON.stringify(window.__shotref.state.objects.find(o => o.name === n))), n);
+const ux2Sort = l => l.every((a, i) => !i || a.t >= l[i - 1].t);
+check('UX2 review people A2: an arrival dragged over another action stops there, before and after it; Words refuses it; the order and the saved file stay the same', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, turn: 180, name: 'Chair 1' }], () => { const S = window.__shotref, r = [S.ai.run('set_path', { id: 'Man 1', points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 2.4, t: 3 }] }), S.ai.run('add_action', { id: 'Man 1', t: 1.5, pose: 'wave' }), S.ai.run('add_action', { id: 'Man 1', t: 3, pose: 'sit', on: 'Chair 1' }), S.ai.run('add_action', { id: 'Man 1', t: 4, pose: 'talk' })].find(r => !r.ok); if (r) throw new Error(r.text); S.select(S.state.objects.find(o => o.name === 'Man 1').id, 'single'); });
+  if (!(await p.locator('#tlRows .dia').count()) || !(await p.locator('#tlRows .dia').first().isVisible())) { await p.locator('button', { hasText: /^Tracks/ }).first().click(); await settle(p, 300); }
+  const at = async () => { const o = await ux2One(p, 'Man 1'); return { k: o.keys[o.keys.length - 1].t, acts: o.acts, poses: o.acts.map(a => a.pose).join() }; }, a0 = await at(); ok(a0.acts.length === 3 && Math.abs(a0.k - 3) < 0.05, 'setup: ' + JSON.stringify(a0));
+  const drag = async by => { const b = await p.evaluate(() => { const l = [...document.querySelectorAll('#tlRows .dia')].filter(d => d._id !== 'camera'), b = l[l.length - 1].getBoundingClientRect(); return { x: b.x + 3, y: b.y + b.height / 2, w: l[0].parentElement.getBoundingClientRect().width }; }); await p.mouse.move(b.x, b.y); await p.mouse.down(); await p.mouse.move(b.x + b.w * by / 2, b.y, { steps: 4 }); await p.mouse.move(b.x + b.w * by, b.y, { steps: 4 }); const mid = await at(); await p.mouse.up(); await settle(p, 300); return mid; };
+  const m = await drag(-0.5); ok(ux2Sort(m.acts), 'sorted while it is dragged: ' + JSON.stringify(m.acts.map(a => a.t))); let a = await at(); const said = await askToast(p); ok(a.poses === a0.poses && ux2Sort(a.acts) && a.acts[1].t > 1.5 && a.acts[1].t < 1.8 && Math.abs(a.k - a.acts[1].t) < 0.05, 'stops after the wave: ' + JSON.stringify(a)); ok(/something else to do/.test(said.text) && said.acts.join() === 'Undo', JSON.stringify(said));
+  const again = await p.evaluate(() => { const S = window.__shotref; return S.normalize(JSON.parse(S.projectText())).state.objects.find(o => o.name === 'Man 1').acts.map(a => a.pose + a.t).join(); }); ok(again === a.acts.map(a => a.pose + a.t).join(), 'the same after opening: ' + again);
+  await askAct(p, 'Undo'); ok(JSON.stringify(await at()) === JSON.stringify(a0), 'undone'); await drag(0.4); a = await at(); ok(a.poses === a0.poses && ux2Sort(a.acts) && a.acts[1].t < 4 && a.acts[1].t > 3.6 && Math.abs(a.k - a.acts[1].t) < 0.05, 'and before what comes after: ' + JSON.stringify(a)); await askAct(p, 'Undo');
+  const w = p.locator('.wl', { hasText: 'walks to' }).first(); await w.locator('.wt.ed').click(); const f = p.locator('.wl .wt.in input'); await f.nth(1).fill('1'); await f.nth(1).press('Enter'); await settle(p, 300); ok(JSON.stringify(await at()) === JSON.stringify(a0) && /no room/.test((await askToast(p)).text), 'Words: ' + JSON.stringify(await at()) + (await askToast(p)).text); noErrors(p);
+});
+check('UX2 review people A2: a whole walk moved earlier in Words takes its own setting off and sitting down along', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, turn: 180, name: 'Chair 1' }], () => { const S = window.__shotref, o = S.state.objects.find(o => o.name === 'Man 1'), c = S.state.objects.find(o => o.name === 'Chair 1'), k = (t, z) => ({ t, p: [0, 0, z], r: [0, 0, 0], s: [1, 1, 1] }); o.keys = [k(0, 0), k(2, 0), k(3.5, 2.4)]; S.ai.run('add_action', { id: o.id, t: 2, pose: 'walk' }); S.ai.run('add_action', { id: o.id, t: 3.5, pose: 'sit', on: c.id }); S.select(o.id, 'single'); });
+  const w = p.locator('.wl', { hasText: 'walks' }).first(); await w.locator('.wt.ed').click(); const f = p.locator('.wl .wt.in input'); await f.nth(0).fill('0.4'); await f.nth(1).fill('1.7'); await f.nth(1).press('Enter'); await settle(p, 300); const o = await ux2One(p, 'Man 1'); ok(o.acts.map(a => a.pose).join() === 'walk,sit' && Math.abs(o.acts[0].t - 0.4) < 0.05 && Math.abs(o.acts[1].t - 1.7) < 0.05 && Math.abs(o.keys[o.keys.length - 1].t - 1.7) < 0.05, JSON.stringify([o.acts.map(a => [a.t, a.pose]), o.keys.map(k => k.t)]) + (await askToast(p)).text); noErrors(p);
+});
+check('UX2 review people A6: a locked person is never changed when their chair, sofa or car is moved or turned; the seat moves alone and it says so with Undo', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'chair', x: 0, z: 3, turn: 180, name: 'Chair 1' }, { type: 'sofa', x: 5, z: 0, name: 'Sofa 1' }, { type: 'car', x: -8, z: 0, name: 'Car 1' }, { type: 'person', x: 0, z: 0, name: 'A' }, { type: 'person', x: 5, z: 3, name: 'B' }, { type: 'person', x: 4, z: 3, name: 'C' }, { type: 'person', x: -4, z: 3, name: 'D' }], () => {
+    const S = window.__shotref, run = (n, a) => { const r = S.ai.run(n, a); if (!r.ok) throw new Error(r.text); }; run('set_path', { id: 'A', points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 2.4, t: 2.5 }] }); run('add_action', { id: 'A', t: 3, pose: 'sit', on: 'Chair 1' }); run('seat_person', { person: 'B', on: 'Sofa 1' }); run('seat_person', { person: 'C', on: 'Sofa 1' }); });
+  await p.evaluate(() => window.__shotref.select(window.__shotref.state.objects.find(o => o.name === 'D').id, 'single')); await settle(p, 200); await askPick(p, 'Get in\u2026', 'Car 1'); await askDoIt(p); ok((await ux2One(p, 'D')).keys.some(k => k.in), 'setup: a walk to the car\u2019s door');
+  await p.evaluate(() => { const S = window.__shotref; for (const o of S.state.objects) if (['A', 'B', 'D'].includes(o.name)) o.locked = true; S.changed(true, true); }); const all = async () => Object.fromEntries(await Promise.all(['A', 'B', 'C', 'D'].map(async n => [n, JSON.stringify(await ux2One(p, n))]))), was = await all();
+  const move = (n, dx, turn) => p.evaluate(([n, dx, turn]) => { const S = window.__shotref, x = S.state.objects.find(o => o.name === n); for (const f of [0.3, 1]) { x.base = { ...x.base, p: [x.base.p[0] + dx * f / 1.3, 0, x.base.p[2]], r: [0, x.base.r[1] + turn * f / 1.3, 0] }; S.changed(f === 1, true); } }, [n, dx, turn]).then(() => settle(p, 200));
+  await move('Chair 1', 1, 90); let now = await all(), t = await askToast(p); ok(now.A === was.A, 'A: ' + now.A + ' was ' + was.A); ok(t.text === 'A is locked, so they stayed where they were.' && t.acts.join() === 'Undo', JSON.stringify(t));
+  const c0 = await ux2Rel(p, 'C', 'Sofa 1', 0); await move('Sofa 1', 1.5, 30); now = await all(); t = await askToast(p); ok(now.B === was.B, 'B: ' + now.B); ok(now.C !== was.C && ux2Near(await ux2Rel(p, 'C', 'Sofa 1', 0), c0), 'C goes along'); ok(t.text === 'C turned with Sofa 1. B is locked, so they stayed where they were.'.replace('turned', 'moved'), t.text);
+  await askAct(p, 'Undo'); ok((await all()).C === was.C, 'undone in one step'); await move('Car 1', -2, 40); now = await all(); t = await askToast(p); ok(now.D === was.D, 'D: ' + now.D + ' was ' + was.D); ok(/^D is locked, so /.test(t.text) && t.acts.join() === 'Undo', JSON.stringify(t));
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.name === 'Car 1').color = '#112233'; S.changed(true, true); }); ok((await all()).D === was.D, 'nor by a later edit'); noErrors(p);
+});
+check('UX2 review people A7: a chair moved carries an arrival once, however much is done in the seat, on a chair, a sofa and a bed', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'chair', x: 0, z: 3, turn: 180, name: 'Chair 1' }, { type: 'sofa', x: 5, z: 3, turn: 180, name: 'Sofa 1' }, { type: 'person', x: 0, z: 0, name: 'A' }, { type: 'person', x: 5, z: 0, name: 'B' }, { type: 'person', x: 6, z: 0, name: 'C' }], () => {
+    const S = window.__shotref, run = (n, a) => { const r = S.ai.run(n, a); if (!r.ok) throw new Error(r.text); }; for (const [n, x, on] of [['A', 0, 'Chair 1'], ['B', 5, 'Sofa 1'], ['C', 5.55, 'Sofa 1']]) { run('set_path', { id: n, points: [{ x, z: 0, t: 0 }, { x, z: 2.3, t: 2 }] }); run('add_action', { id: n, t: 2.2, pose: 'sit', on }); run('add_action', { id: n, t: 3, pose: 'talk' }); run('add_action', { id: n, t: 4, pose: 'wave' }); } });
+  const pairs = [['A', 'Chair 1'], ['B', 'Sofa 1'], ['C', 'Sofa 1']], rel = () => Promise.all(pairs.flatMap(([a, b]) => [2.1, 2.7, 3.6, 4.6].map(t => ux2Rel(p, a, b, t).then(v => v.slice(0, 3))))), acts = await ux2One(p, 'A'); ok(acts.acts.map(a => a.pose).join() === 'sit,sit+talk,sit+wave', 'setup: ' + JSON.stringify(acts.acts)); const was = await rel();
+  await p.evaluate(() => { const S = window.__shotref; for (const x of S.state.objects) if (x.type !== 'person') { x.base.p = [x.base.p[0], 0, x.base.p[2] - 0.3]; } S.changed(false); for (const x of S.state.objects) if (x.type !== 'person') x.base.p = [x.base.p[0], 0, x.base.p[2] - 0.1]; S.changed(true, true); }); await settle(p, 200);
+  const now = await rel(); ok(now.every((v, i) => ux2Near(v, was[i], 0.02)), 'moved more than once: ' + JSON.stringify([was, now])); const k = (await ux2One(p, 'A')).keys; ok(Math.abs(k[k.length - 1].p[2] - 1.9) < 0.02, 'the arrival: ' + k[k.length - 1].p); noErrors(p);
+});
+check('UX2 review people A19: a seat that is attached to something takes its sitters along when that is moved or turned, from the start or later, on their own or attached to something else', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'box', x: 5, z: 0, name: 'Box 1' }, { type: 'box', x: -9, z: 0, turn: 35, name: 'Box 2' }, { type: 'chair', x: 3, z: 2, turn: 20, name: 'Chair 1' }, { type: 'sofa', x: 7, z: 3, name: 'Sofa 1' }, { type: 'person', x: 0, z: 2, name: 'A' }, { type: 'person', x: 7, z: 6, name: 'B' }, { type: 'person', x: 8, z: 6, name: 'C' }], () => {
+    const S = window.__shotref, run = (n, a) => { const r = S.ai.run(n, a); if (!r.ok) throw new Error(r.text); }, o = n => S.state.objects.find(x => x.name === n);
+    const hang = (a, b) => { const x = o(a), P = S.shownObj(o(b).id, 0), y = P.r[1] * Math.PI / 180, W = S.shownObj(x.id, 0), dx = W.p[0] - P.p[0], dz = W.p[2] - P.p[2]; x.parent = o(b).id; x.base = { p: [dx * Math.cos(y) - dz * Math.sin(y), W.p[1] - P.p[1], dx * Math.sin(y) + dz * Math.cos(y)], r: [0, W.r[1] - P.r[1], 0], s: W.s.slice() }; };
+    hang('Chair 1', 'Box 1'); hang('Sofa 1', 'Box 1'); hang('C', 'Box 2'); S.changed(true, true); run('seat_person', { person: 'A', on: 'Chair 1' }); run('add_action', { id: 'B', t: 2, pose: 'sit', on: 'Sofa 1' }); run('add_action', { id: 'C', t: 3, pose: 'sit', on: 'Sofa 1' }); });
+  const all = () => Promise.all([ux2Rel(p, 'A', 'Chair 1', 0), ux2Rel(p, 'A', 'Chair 1', 4), ux2Rel(p, 'B', 'Sofa 1', 4), ux2Rel(p, 'C', 'Sofa 1', 4)]), was = await all(); ok((await ux2One(p, 'C')).parent && Math.hypot(was[3][0], was[3][2]) < 0.8, 'setup: ' + JSON.stringify([was, await p.evaluate(() => [window.__shotref.state.settings.duration, document.querySelector('#inDur').value, document.querySelector('#toast').textContent, (document.querySelector('#way') || {}).textContent])]));
+  const same = async (why) => { const now = await all(); ok(now.every((v, i) => ux2Near(v, was[i])), why + ': ' + JSON.stringify([was, now])); };
+  await p.evaluate(() => { const S = window.__shotref, b = S.state.objects.find(x => x.name === 'Box 1'); for (const d of [15, 40]) { b.base.r = [0, b.base.r[1] + d, 0]; b.base.p = [b.base.p[0] + 1, 0, b.base.p[2] - 0.5]; S.changed(d === 40, true); } }); await settle(p, 200); await same('what it is attached to moved'); ok(/^3 people moved with their seats\./.test((await askToast(p)).text), (await askToast(p)).text);
+  await p.evaluate(() => { const S = window.__shotref, b = S.state.objects.find(x => x.name === 'Sofa 1'); b.base.r = [0, b.base.r[1] - 70, 0]; b.base.p = [b.base.p[0] + 0.7, 0, b.base.p[2]]; S.changed(true, true); }); await settle(p, 200); await same('the seat itself moved');
+  await p.evaluate(() => window.__shotref.undo()); await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); await same('undone'); noErrors(p);
+});
+check('UX2 review people A25: an animal\u2019s other gait picked in the panel, or another pace, is what Words says', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'animal', kind: 'cat', x: 0, z: 0, name: 'Cat 1' }], () => { const S = window.__shotref; S.select(S.state.objects[0].id, 'single'); }); await askPick(p, 'Run\u2026', 'To the right'); await askDoIt(p); ok((await askWords(p)).some(x => /Cat 1 runs/.test(x)), 'setup: ' + await askWords(p));
+  await p.evaluate(() => window.__shotref.setT(0)); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); await p.click('#props [data-pose=walk]'); await settle(p, 300); await p.click('#rightTabs [data-rt=words]'); await settle(p, 250); let l = await askWords(p); ok(l.some(x => /Cat 1 walks/.test(x)) && !l.some(x => /runs/.test(x)), 'the panel: ' + l);
+  await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); await p.click('#props [data-pose=run]'); await settle(p, 300); await p.click('#rightTabs [data-rt=words]'); await settle(p, 250); l = await askWords(p); ok(l.some(x => /Cat 1 runs/.test(x)), 'and back: ' + l); noErrors(p);
+});
+check('UX2 review people S6: an older file\u2019s dog or horse that starts sitting and has a path gets up, goes there and settles down again', async ({ open }) => {
+  const p = await open(); await settle(p, 300); for (const kind of ['dog', 'horse']) {
+    await p.evaluate(kind => { const S = window.__shotref; S.loadStarter('empty'); S.ai.run('add_items', { items: [{ type: 'animal', kind, x: 0, z: 0, name: 'Pet 1' }] }); const o = S.state.objects[0], k = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }); o.opts.pose = 'sit'; o.keys = [k(1, 0), k(3, 2)]; S.changed(true, true); }, kind); const text = await p.evaluate(() => window.__shotref.projectText()); await openFile(p, 'old.shotref', text); await settle(p, 300);
+    const r = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0]; return [0, 0.5, 2, 3.1, 3.5, 4.5].map(t => +S.animalMotion(o, t).sit.toFixed(2)); }); ok(r[0] === 1 && r[2] === 0 && r[3] < 0.05 && r[4] > 0.4 && r[4] < 0.7 && r[5] === 1, kind + ': ' + r);
+  } noErrors(p);
+});
+check('UX2 review people S8: no clear way round to the front of a seat: the walk they had stays and nothing is said of a way round', async ({ open }) => {
+  /* a chair with its back to him, and walls all round the place in front of it */
+  const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, name: 'Chair 1' }], () => { const S = window.__shotref; for (const [n, x, z, w, d] of [['W1', -0.75, 3.7, 0.1, 1.8], ['W2', 0.75, 3.7, 0.1, 1.8], ['W3', 0, 4.6, 1.6, 0.1], ['W4', -0.5, 2.8, 0.5, 0.1], ['W5', 0.5, 2.8, 0.5, 0.1]]) { S.ai.run('add_items', { items: [{ type: 'box', x, z, name: n }] }); const o = S.state.objects.find(o => o.name === n); o.base.p = [x, 0, z]; o.base.s = [w, 2, d]; } S.select(S.state.objects.find(o => o.name === 'Man 1').id, 'single'); });
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.name === 'Man 1').keys = [0, 2.4].map((z, i) => ({ t: i * 2.5, p: [0, 0, z], r: [0, 0, 0], s: [1, 1, 1] })); S.changed(true, true); }); const was = (await ux2One(p, 'Man 1')).keys; await p.evaluate(() => { const S = window.__shotref; S.setT(3); }); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); await exactPoses(p); await p.locator('#props .posegrid button', { hasText: /^Sit$/ }).first().click(); await settle(p, 300);
+  const o = await ux2One(p, 'Man 1'), t = await askToast(p); ok(o.acts.some(a => a.at), 'they sit: ' + JSON.stringify(o.acts)); ok(JSON.stringify(o.keys) === JSON.stringify(was), 'the walk: ' + JSON.stringify(o.keys.map(k => k.p)) + ' was ' + JSON.stringify(was.map(k => k.p))); ok(!/round/.test(t.text), t.text);
+  await p.evaluate(() => { const S = window.__shotref; S.undo(); S.undo(); S.setPref('rightTab', 'words'); S.setT(0); }); await p.click('#rightTabs [data-rt=words]'); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1'); ok(!/round/.test(await askSay(p)), 'the box: ' + await askSay(p)); await askDoIt(p); ok(!/round/.test((await askToast(p)).text), (await askToast(p)).text);
+  /* the walls gone: round to the front again */
+  await p.evaluate(() => { const S = window.__shotref; S.undo(); S.state.objects = S.state.objects.filter(o => !/^W\d/.test(o.name)); S.changed(true, true); }); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1'); ok(/round to the front/.test(await askSay(p)), 'without them: ' + await askSay(p)); noErrors(p);
+});
+check('UX2 review people S9: Walk and Run ask where to in a wait before, between and after walks; only during one they change the gait', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }], () => { const S = window.__shotref, o = S.state.objects[0], k = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }); o.opts.pose = 'walk'; o.keys = [k(1, 0), k(2, 1.5), k(3, 1.5), k(4, 3)]; S.setPref('rightTab', 'settings'); S.select(o.id, 'single'); }); await p.click('#rightTabs [data-rt=settings]');
+  for (const [t, asks] of [[0.5, true], [1.5, false], [2.5, true], [3.5, false], [4.6, true]]) { const was = JSON.stringify(await ux2One(p, 'Man 1')); await p.evaluate(t => window.__shotref.setT(t), t); await settle(p, 200); await exactPoses(p); await p.locator('#props .posegrid button', { hasText: /^Run$/ }).first().click(); await settle(p, 300); const said = await p.locator('#askSaid').count() ? await askSaid(p) : '', same = JSON.stringify(await ux2One(p, 'Man 1')) === was; ok(asks ? same && /Man 1 runs/.test(said) : !same, t + ' s: ' + said + ' ' + same); if (asks) await askEsc(p); else await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); }
+  noErrors(p);
+});
+check('UX2 review people A2: an arrival with corners on the way, dragged earlier, keeps the way round the chair; it never passes where they set off', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const { m, c } = await uxWalkSit(p, 0); await p.evaluate(m => { const S = window.__shotref; S.ai.run('set_path', { id: m, points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 2.4, t: 4 }] }); S.ai.run('add_action', { id: m, t: 4, pose: 'sit', on: 'Chair 1' }); S.changed(true, true); }, m); await settle(p, 250); const o0 = await uxOne(p, m), n = o0.keys.length; ok(o0.keys.filter(k => k.by).length >= 1, 'setup: corners ' + JSON.stringify(o0.keys.map(k => [k.t, k.by])));
+  if (!(await p.locator('#tlRows .dia').count()) || !(await p.locator('#tlRows .dia').first().isVisible())) { await p.locator('button', { hasText: /^Tracks/ }).first().click(); await settle(p, 300); }
+  for (const by of [-0.45, -0.9]) { const b = await p.evaluate(() => { const l = [...document.querySelectorAll('#tlRows .dia')].filter(d => d._id !== 'camera'), b = l[l.length - 1].getBoundingClientRect(); return { x: b.x + 3, y: b.y + b.height / 2, w: l[0].parentElement.getBoundingClientRect().width }; }); await p.mouse.move(b.x, b.y); await p.mouse.down(); await p.mouse.move(b.x + b.w * by / 2, b.y, { steps: 3 }); await p.mouse.move(b.x + b.w * by, b.y, { steps: 3 }); await p.mouse.up(); await settle(p, 300);
+    const o = await uxOne(p, m), r = await uxRound(p, m, c); ok(o.keys.length === n && o.keys.map(k => k.p.join()).join('|') === o0.keys.map(k => k.p.join()).join('|') && ux2Sort(o.keys) && o.keys[n - 1].t < o0.keys[n - 1].t - 0.5 && Math.abs(o.keys[n - 1].t - uxSeat(o).t) < 0.05, by + ': ' + JSON.stringify([o.keys.map(k => [k.t, k.p]), uxSeat(o).t])); ok(r.near > 0.4 && r.front > 0.3, by + ' round: ' + JSON.stringify(r)); }
+  /* corners that are points of the path itself (the box\u2019s way): it stops at the last one */
+  await uxWalkSit(p, 0); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1'); await askTime(p, 4); await askDoIt(p); const m2 = await p.evaluate(() => window.__shotref.state.objects.find(o => o.name === 'Man 1').id), o1 = await uxOne(p, m2); const b = await p.evaluate(() => { const l = [...document.querySelectorAll('#tlRows .dia')].filter(d => d._id !== 'camera'), b = l[l.length - 1].getBoundingClientRect(); return { x: b.x + 3, y: b.y + b.height / 2, w: l[0].parentElement.getBoundingClientRect().width }; }); await p.mouse.move(b.x, b.y); await p.mouse.down(); await p.mouse.move(b.x - b.w * 0.2, b.y, { steps: 3 }); await p.mouse.move(b.x - b.w * 0.5, b.y, { steps: 3 }); await p.mouse.up(); await settle(p, 300); const o2 = await uxOne(p, m2); ok(o1.keys.length > 2 && o2.keys.map(k => k.p.join()).join('|') === o1.keys.map(k => k.p.join()).join('|') && ux2Sort(o2.keys) && o2.keys[o2.keys.length - 1].t < 4 && /It stops at the point before it/.test((await askToast(p)).text), 'the points of the path: ' + JSON.stringify([o1.keys.map(k => k.t), o2.keys.map(k => k.t)]) + (await askToast(p)).text); noErrors(p);
+});
+check('UX2 review people A7: an older file, whose seats don\u2019t say which chair they are on, two seats moved at once and a walk on from one to the other', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'chair', x: 0, z: 3, turn: 180, name: 'Chair 1' }, { type: 'chair', x: 1.5, z: 3, turn: 180, name: 'Chair 2' }, { type: 'person', x: 0, z: 0, name: 'A' }], () => { const S = window.__shotref, o = S.state.objects.find(o => o.name === 'A'), k = (t, x, z) => ({ t, p: [x, 0, z], r: [0, 0, 0], s: [1, 1, 1] }); o.opts.pose = 'walk'; o.keys = [k(0, 0, 0), k(1.5, 0, 2.3), k(3, 0, 2.3), k(4, 1.5, 2.3)]; o.acts = [{ t: 1.6, pose: 'sit', at: { p: [0, 0.1, 2.98], yaw: 180 } }, { t: 3, pose: 'walk' }, { t: 4, pose: 'sit', at: { p: [1.5, 0.1, 2.98], yaw: 180 } }]; });
+  await p.evaluate(() => { const S = window.__shotref; for (const x of S.state.objects) if (x.type === 'chair') x.base.p = [x.base.p[0] - 0.2, 0, x.base.p[2] - 0.4]; S.changed(true, true); }); await settle(p, 200); const o = await ux2One(p, 'A'); ok(JSON.stringify(o.keys.map(k => [k.p[0], k.p[2]])) === '[[0,0],[-0.2,1.9],[-0.2,1.9],[1.3,1.9]]' && Math.abs(o.acts[0].at.p[2] - 2.58) < 1e-3 && Math.abs(o.acts[2].at.p[0] - 1.3) < 1e-3, JSON.stringify([o.keys.map(k => k.p), o.acts])); noErrors(p);
+});
+check('UX2 review people A25: an animal\u2019s arrival dragged later on the timeline: Words says what its legs do', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'animal', kind: 'cat', x: 0, z: 0, name: 'Cat 1' }], () => { const S = window.__shotref; S.select(S.state.objects[0].id, 'single'); }); await askPick(p, 'Run\u2026', 'To the right'); await askTime(p, 0, 0.8); await askDoIt(p); ok((await askWords(p)).some(x => /Cat 1 runs/.test(x)), 'setup: ' + await askWords(p));
+  if (!(await p.locator('#tlRows .dia').count()) || !(await p.locator('#tlRows .dia').first().isVisible())) { await p.locator('button', { hasText: /^Tracks/ }).first().click(); await settle(p, 300); }
+  const b = await p.evaluate(() => { const l = [...document.querySelectorAll('#tlRows .dia')].filter(d => d._id !== 'camera'), b = l[l.length - 1].getBoundingClientRect(); return { x: b.x + 3, y: b.y + b.height / 2, w: l[0].parentElement.getBoundingClientRect().width }; }); await p.mouse.move(b.x, b.y); await p.mouse.down(); await p.mouse.move(b.x + b.w * 0.4, b.y, { steps: 3 }); await p.mouse.move(b.x + b.w * 0.8, b.y, { steps: 3 }); await p.mouse.up(); await settle(p, 300); const l = await askWords(p); ok(l.some(x => /Cat 1 (walks|trots)/.test(x)) && !l.some(x => /runs/.test(x)), 'dragged: ' + l); noErrors(p);
+});
+check('UX2 review people S8: a gap that is just wide enough is still a way round', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, name: 'Chair 1' }], () => { const S = window.__shotref; for (const [n, x, z, w, d] of [['W1', -0.8, 3.5, 0.1, 3], ['W2', 0.8, 3.5, 0.1, 3], ['W3', 0, 5, 1.7, 0.1]]) { S.ai.run('add_items', { items: [{ type: 'box', x, z, name: n }] }); const o = S.state.objects.find(o => o.name === n); o.base.p = [x, 0, z]; o.base.s = [w, 2, d]; } S.select(S.state.objects.find(o => o.name === 'Man 1').id, 'single'); });
+  await askPick(p, 'Sit\u2026', 'Chair 1'); ok(/round to the front/.test(await askSay(p)), await askSay(p)); await askDoIt(p); const id = await p.evaluate(() => ['Man 1', 'Chair 1'].map(n => window.__shotref.state.objects.find(o => o.name === n).id)), r = await uxRound(p, ...id); ok(r.front > 0.3 && r.near > 0.4, JSON.stringify(r)); noErrors(p);
+});
+/* ==== end of UX review round 1: people ==== */
+/* ---- UX review round 1: Still and framing (findings of the first review round on the camera, the picture's own camera and the assistant's) ---- */
+const r1Still = p => p.evaluate(() => { const S = window.__shotref, l = S.state.stillCams || {}; return JSON.parse(JSON.stringify(Object.values(l)[0] || null)); });
+const r1Video = p => p.evaluate(() => JSON.stringify(window.__shotref.state.camera));
+const r1Dof = (o = {}) => ({ on: true, fstop: 2.8, auto: true, strength: 3, ...o });
+const r1Row = (p, label, v) => p.evaluate(([l, v]) => { const s = [...document.querySelectorAll('#props .row')].find(r => r.textContent.startsWith(l)).querySelector('select'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); }, [label, v]).then(() => settle(p, 250));
+const r1Slide = (p, label, v) => p.evaluate(([l, v]) => { const r = [...document.querySelectorAll('#props .row')].find(r => r.querySelector('label') && r.querySelector('label').textContent.trim() === l), i = r.querySelector('input[type=range]') || r.querySelector('input'); i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); }, [label, v]).then(() => settle(p, 250));
+const r1Wheel = (p, then) => p.evaluate(then => { const S = window.__shotref, c = document.querySelector('#vp canvas'), r = c.getBoundingClientRect(); c.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, altKey: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true })); const f = S.evalCam(S.T).f; new Function('S', then)(S); return f; }, then);
+const r1Card = p => p.evaluate(() => { const b = document.querySelector('[data-role=picture-own]'); return b && !b.hidden ? b.querySelector('.note').textContent : ''; });
+
+check('UX2 review still: a focus picked in the picture, Blur background, its look and its f-number stay the picture\u2019s; the video\u2019s blur is as it was, also saved and opened', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(), dof: r1Dof({ on: false }) }, 'lens'); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 300); const was = await r1Video(p);
+  const q = await p.evaluate(() => { const o = window.__shotref.state.objects[0].base.p; return window.__shotref.project(o[0], 1.2, o[2]); }); await p.mouse.click(q[0], q[1], { button: 'middle' }); await settle(p, 300);
+  let s = await r1Still(p); ok(s && s.focusOn === 'm' && s.dof && s.dof.on === true, 'the picture has it: ' + JSON.stringify(s)); ok(await r1Video(p) === was, 'the video has none of it: ' + await r1Video(p));
+  await p.click('#props [data-role=blur-look] button:text-is("Dreamy")'); await settle(p, 200); s = await r1Still(p); ok(s.dof.strength === 4.5 && await r1Video(p) === was, 'the look: ' + JSON.stringify(s.dof));
+  await goAdvanced(p); await settle(p, 200); await p.click('#props .chips button:text-is("f/1.4")'); await settle(p, 200); s = await r1Still(p); ok(s.dof.fstop === 1.4 && await r1Video(p) === was, 'the f-number: ' + JSON.stringify(s.dof)); ok((await p.evaluate(() => window.__shotref.ensureDof().fstop)) === 1.4, 'and it is what is drawn');
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok((await r1Still(p)).dof.fstop === 2.8, 'undo takes back one step');
+  await p.click('#props label:has-text("Anamorphic look")'); await settle(p, 200); ok((await r1Still(p)).dof.anamorphic === true && await r1Video(p) === was, 'the oval blur');
+  const text = await p.evaluate(() => window.__shotref.projectText()); await openFile(p, 'again.shotref', text); await settle(p, 300); s = await r1Still(p); ok(s.dof.anamorphic === true && s.dof.strength === 4.5 && s.dof.on === true, 'saved and opened: ' + JSON.stringify(s.dof));
+  await cam2Mode(p, false); ok(!(await p.evaluate(() => window.__shotref.ensureDof().on)), 'Video has no blur'); await cam2Mode(p, true); ok(await p.evaluate(() => window.__shotref.ensureDof().on), 'Still has'); noErrors(p);
+});
+check('UX2 review still: blur switched off in the picture leaves the video\u2019s on, and Pick focus point too; the card names what is the picture\u2019s own', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(), dof: r1Dof() }, 'lens'); await cam2Mode(p, true); const was = await r1Video(p);
+  await p.click('#props label:has-text("Blur background")'); await settle(p, 250); let s = await r1Still(p); ok(s && s.dof.on === false && await r1Video(p) === was, 'off in the picture only: ' + JSON.stringify(s)); let c = await r1Card(p); ok(/^The blur is for the picture only\. The video keeps its own\.$/.test(c), 'only the blur: ' + c); ok(await p.locator('[data-role=picture-own] button:text-is("Back to the video\u2019s blur")').count() === 1, 'and the way back names it');
+  ok(/picture only/.test(await toastText(p)), 'said once: ' + await toastText(p));
+  await p.click('#props label:has-text("Blur background")'); await settle(p, 250); await p.selectOption('[data-role=follow-focus]', '#car'); await settle(p, 250); c = await r1Card(p); ok(/^The focus is for the picture only\. The video keeps its own\.$/.test(c), 'only the focus: ' + c);
+  await cam2Lens(p, '85mm'); c = await r1Card(p); ok(/^The lens and the focus are for the picture only\. The video keeps its own\.$/.test(c), 'two of them: ' + c);
+  await camTab(p, 'Shot'); await cam2Size(p, 'Close-up'); c = await r1Card(p); ok(/^This framing is for the picture only\. The video keeps its/.test(c), 'the framing: ' + c);
+  await p.click('[data-role=picture-own] button:has-text("Back to the video")'); await settle(p, 250); await p.evaluate(() => { const S = window.__shotref; S.state.camera.dof.on = false; S.changed(true, true); }); await camTab(p, 'Lens'); const off = await r1Video(p);
+  await p.click('#props label:has-text("Blur background")'); await settle(p, 250); await p.click('#props button:has-text("Pick focus point")'); await settle(p, 150); await p.keyboard.press('Escape'); await settle(p, 200); ok(await r1Video(p) === off, 'switching it on and Pick focus point: ' + await r1Video(p)); noErrors(p);
+});
+check('UX2 review still: the assistant\u2019s set_focus in Still is the picture\u2019s, all of it; timed focus changes are refused with a plain reason', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(), dof: r1Dof({ on: false }) }); await cam2Mode(p, true); const was = await r1Video(p), run = (n, i) => p.evaluate(([n, i]) => { const S = window.__shotref, r = S.ai.run(n, i); S.ai.finish(); return r; }, [n, i]);
+  let r = await run('set_focus', { on: true, fstop: 1.8, strength: 4, focus_on: 'Woman 1' }), s = await r1Still(p); ok(r.ok && s.dof.on && s.dof.fstop === 1.8 && s.dof.strength === 4 && s.focusOn === 'w' && await r1Video(p) === was, JSON.stringify([r, s]));
+  const text = await p.evaluate(() => window.__shotref.projectText()); r = await run('set_focus', { pulls: [{ to: 'Man 1', t: 2 }] }); ok(!r.ok && !r.changed && /switch to Video first/i.test(r.text), 'refused: ' + JSON.stringify(r)); ok(await p.evaluate(() => window.__shotref.projectText()) === text, 'nothing changed');
+  r = await run('set_focus', { on: true, focus_on: 'Man 1', pulls: [] }); ok(!r.ok && /switch to Video first/i.test(r.text), 'removing them too: ' + JSON.stringify(r));
+  r = await run('set_camera', { look_at: 'Man 1', lag: 1 }); ok(!r.ok && /Video/.test(r.text) && await r1Video(p) === was, 'operator lag is the video\u2019s: ' + JSON.stringify(r));
+  await cam2Mode(p, false); r = await run('set_focus', { pulls: [{ to: 'Man 1', t: 2 }] }); ok(r.ok && await p.evaluate(() => window.__shotref.state.camera.pulls.length) === 1, 'in Video it works: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 review lens: a lens turned with Alt and the wheel stays in the mode, shot, take, project and moment it began in', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => window.__shotref.setView('camera')); const fs = () => p.evaluate(() => window.__shotref.state.camera.keys.map(k => k.f).join());
+  /* Still, then Video */
+  await cam2Mode(p, true); let f = await r1Wheel(p, 'S.still.set(false)'); ok(f > 40, 'the wheel zooms: ' + f); await settle(p, 600); ok(await fs() === '35,35', 'the video keeps its lens: ' + await fs()); ok(Math.abs((await r1Still(p)).f - f) < 0.01, 'the picture has it');
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok(!(await r1Still(p)), 'its own undo step');
+  /* one shot, then another */
+  await p.evaluate(() => window.__shotref.newShot(true)); await settle(p, 300); const ids = await p.evaluate(() => { const S = window.__shotref; return [S.state.shotId, S.state.shots.find(s => s.id !== S.state.shotId).id]; });
+  f = await r1Wheel(p, 'S.switchShot(' + JSON.stringify(ids[1]) + ')'); await settle(p, 600); ok(await fs() === '35,35', 'the other shot keeps its lens: ' + await fs()); const other = await p.evaluate(id => window.__shotref.state.shots.find(s => s.id === id).camera.keys.map(k => k.f), ids[0]); ok(other.every(v => Math.abs(v - f) < 0.01), 'the first has it: ' + other);
+  await p.evaluate(() => window.__shotref.undo()); await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok(await p.evaluate(id => { const S = window.__shotref; return S.state.shotId === id && S.state.camera.keys.every(k => k.f === 35); }, ids[0]), 'the switch and the lens are two steps');
+  /* undo at once takes the lens back, and nothing comes after it */
+  const at = await p.evaluate(() => window.__shotref.history.at); await r1Wheel(p, 'S.undo()'); await settle(p, 600); ok(await fs() === '35,35' && await p.evaluate(() => window.__shotref.history.at) === at, 'undo: ' + await fs());
+  /* only from here, and the playhead moved at once: the key stays where the lens was turned */
+  await p.evaluate(() => { const S = window.__shotref; S.setT(2); S.select('camera'); }); await camTab(p, 'Lens'); await p.click('[data-role=lens-way] button:text-is("Only from here")'); await settle(p, 200); await r1Wheel(p, 'S.setT(4)'); await settle(p, 600); const ts = await p.evaluate(() => window.__shotref.state.camera.keys.map(k => k.t)); ok(ts.length === 3 && ts[1] === 2, 'the moment: ' + ts); ok(await p.evaluate(() => window.__shotref.T) === 4, 'the playhead stays');
+  /* another take, and another project */
+  await p.evaluate(() => { const S = window.__shotref; S.newTake(true); }); await settle(p, 300); const now = await fs(), first = await p.evaluate(() => window.__shotref.state.takes[0].id); await r1Wheel(p, 'S.switchTake(' + JSON.stringify(first) + ')'); await settle(p, 600); ok(await fs() === now, 'the other take: ' + await fs() + ' / ' + now);
+  await r1Wheel(p, 'S.newProject()'); await settle(p, 700); ok(await p.evaluate(() => window.__shotref.state.camera.keys.length === 0 && window.__shotref.state.camera.base.f === 35 && window.__shotref.history.at === window.__shotref.history.length - 1), 'a new project: ' + await p.evaluate(() => JSON.stringify(window.__shotref.state.camera.base))); noErrors(p);
+});
+check('UX2 review still: a file with a damaged picture camera opens, draws and keeps only what belongs to one; a shot with an odd id has no framing it was never given', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const pose = { p: [0, 1.6, 4], tg: [0, 1.2, 0], f: 50, roll: 0, fd: 4, lookAtId: null, follow: false, mount: null, mountSpot: null };
+  for (const pulls of [[null], 'x', [{ to: 'm', t: 1, d: 1 }]]) {
+    await openFile(p, 'bad.shotref', JSON.stringify(cam2Scene({ keys: cam2Keys(), dof: r1Dof() }, { still: true, stillCams: { _: { ...pose, pulls, fds: 'y', keys: [null], extra: { a: 1 }, dof: { on: true, fstop: 'big', auto: 3, strength: -1 } } } }))); await settle(p, 300);
+    const s = await r1Still(p); ok(s && !('pulls' in s) && !('fds' in s) && !('keys' in s) && !('extra' in s), 'only its own fields: ' + JSON.stringify(s)); ok(s.dof.on === true && s.dof.fstop > 0 && s.dof.strength > 0 && typeof s.dof.auto === 'boolean', 'the blur is repaired: ' + JSON.stringify(s.dof)); ok(Number.isFinite(await p.evaluate(() => window.__shotref.focus.at(0))), 'it has a focus');
+  }
+  for (const id of ['constructor', '__proto__', 'toString']) {
+    const cam = cam2Scene({ keys: cam2Keys() }).state.camera, d = cam2Scene({ keys: cam2Keys() }, { still: true, shotId: id, shots: [{ id, name: 'One', duration: 5, camera: cam }, { id: 'b', name: 'Two', duration: 5, camera: cam }] });
+    await openFile(p, 'odd.shotref', JSON.stringify(d).replace('"still":true', '"still":true,"stillCams":{"b":' + JSON.stringify(pose) + ',"' + id + '":' + JSON.stringify({ ...pose, f: 70 }) + '}')); await settle(p, 300); ok(await p.evaluate(() => window.__shotref.evalCam(0).f) === 70, id + ': its own framing: ' + await p.evaluate(() => JSON.stringify(window.__shotref.evalCam(0))));
+    await openFile(p, 'odd2.shotref', JSON.stringify({ ...d, state: { ...d.state, stillCams: { b: pose } } })); await settle(p, 300); ok(await p.evaluate(() => { const e = window.__shotref.evalCam(0); return e.f === 35 && Math.abs(e.p[2] - 6) < 1e-6; }), id + ': the video\u2019s framing: ' + await p.evaluate(() => JSON.stringify(window.__shotref.evalCam(0))));
+  }
+  noErrors(p);
+});
+check('UX2 review still: saved pictures of the same person at the same moment each have their own focus distance and eyes', async ({ open }) => {
+  const p = await cam2Open(open, { base: { p: [-0.7, 1.6, 8], tg: [-0.7, 1.4, 0], f: 35, roll: 0, fd: 8 }, dof: r1Dof({ auto: false }), focusOn: 'm' }); await cam2Mode(p, true);
+  await p.evaluate(() => { const S = window.__shotref, m = S.state.objects[0]; S.still.take(); m.base.p[2] = 4; S.changed(true, true); S.still.take(); S.mountCamera('m'); S.still.take(); m.opts.pose = 'sit'; S.changed(true, true); S.still.take(); }); await settle(p, 900);
+  const l = await p.evaluate(() => { const S = window.__shotref; return S.still.pics().map(f => S.still.within(f.id)); }); ok(l.length === 4 && l.every(Boolean), 'all four can be drawn: ' + JSON.stringify(l));
+  ok(Math.abs(l[0].focus - 8) < 0.4 && Math.abs(l[1].focus - 4) < 0.4, 'the focus: ' + l[0].focus + ' ' + l[1].focus); ok(l[2].cam[1] - l[3].cam[1] > 0.2, 'the eyes of somebody who stands and who sits: ' + l[2].cam[1] + ' ' + l[3].cam[1]);
+  const again = await p.evaluate(() => { const S = window.__shotref; return S.still.pics().map(f => f.id).reverse().map(id => S.still.within(id)).reverse(); }); ok(JSON.stringify(again) === JSON.stringify(l), 'in any order: ' + JSON.stringify(again)); noErrors(p);
+});
+check('UX2 review still: the Distance slider in the picture leaves the video\u2019s focus change alone and starts at the distance of this moment', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(), dof: r1Dof({ auto: false }), pulls: [{ from: 6, to: 3, t: 1, d: 0.5 }] }, 'lens'); await goAdvanced(p); await p.evaluate(() => window.__shotref.setT(3)); await settle(p, 250); await cam2Mode(p, true); const was = await r1Video(p);
+  const shown = await p.evaluate(() => { const r = document.querySelector('[data-role=focus-now]'); return r.textContent + '|' + [...r.querySelectorAll('input')].map(i => i.value).join(); }); ok(/\|3(\.00)?( m)?(,|$)/.test(shown), 'at 3 s the focus is at 3 m: ' + shown);
+  await r1Slide(p, 'Distance', 4.5); const s = await r1Still(p); ok(await r1Video(p) === was, 'the video: ' + await r1Video(p)); ok(s && Math.abs(s.fd - 4.5) < 0.01 && s.dof.auto === false && !s.focusOn, 'the picture: ' + JSON.stringify(s)); ok(Math.abs(await p.evaluate(() => window.__shotref.focus.at(3)) - 4.5) < 0.01, 'and it is sharp there'); noErrors(p);
+});
+const r1Fd = p => p.evaluate(() => { const S = window.__shotref; return [0, 1, 2, 3, 4, 4.9].map(t => Math.round(S.focus.at(t) * 100) / 100); });
+check('UX2 review framing: a shot size for the whole shot keeps focus distances that change with the keys, from the panel and the box', async ({ open }) => {
+  for (const how of ['panel', 'box']) {
+    const p = await cam2Open(open, { keys: cam2Keys().map(k => (k.t ? { ...k, t: 4.5 } : k)), dof: r1Dof({ auto: false }) }); await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 200); const was = await r1Fd(p); ok(was[0] === 6 && was[5] < 3.2, 'it changes: ' + was);
+    if (how === 'panel') { await cam2Size(p, 'Medium'); await cam2Use(p, 'The whole shot'); } else { await askPick(p, 'Frame someone\u2026', 'Medium shot', 'Man 1', 'The whole shot'); await askDoIt(p); }
+    const now = await r1Fd(p); ok(await p.evaluate(() => window.__shotref.state.camera.keys.length) === 0, how + ': the move is gone'); ok(now.every((v, i) => Math.abs(v - was[i]) < 0.03), how + ': the same distances: ' + was + ' / ' + now); ok(/[Yy]our focus change at .* is kept/.test(await toastText(p)), how + ' says so: ' + await toastText(p)); noErrors(p);
+  }
+});
+check('UX2 review still: Use it for the video too copies focus and blur, and asks about the video\u2019s focus changes', async ({ open }) => {
+  const use = async p => { await camTab(p, 'Shot'); await p.click('[data-role=picture-own] button:text-is("Use it for the video too")'); await settle(p, 300); }, vid = p => p.evaluate(() => { const c = window.__shotref.state.camera; return JSON.parse(JSON.stringify({ on: c.focusOn || null, pulls: c.pulls || null, dof: c.dof, keys: c.keys })); });
+  let p = await cam2Open(open, { keys: cam2Keys(), dof: r1Dof({ auto: false }), focusOn: 'm', pulls: [{ from: 'm', to: 6, t: 3, d: 0.5 }] }, 'lens'); await cam2Mode(p, true); await p.selectOption('[data-role=follow-focus]', '#car'); await settle(p, 250); await use(p);
+  ok(/focus change/.test(await p.textContent('#way b')), 'it asks: ' + await p.textContent('#way')); await p.keyboard.press('Escape'); await settle(p, 200); let v = await vid(p); ok(v.on === 'm' && v.pulls.length === 1, 'Escape changes nothing');
+  await use(p); await cam2Use(p, 'Keep the focus change'); v = await vid(p); ok(v.on === 'm' && v.pulls.length === 1 && /keeps its focus change/.test(await toastText(p)), 'kept: ' + await toastText(p));
+  await use(p); await cam2Use(p, 'This focus for the whole shot'); v = await vid(p); ok(v.on === 'car' && !v.pulls, 'replaced: ' + JSON.stringify(v)); ok(/^The video now has this focus for the whole shot\./.test(await toastText(p)), await toastText(p)); await cam2Undo(p); v = await vid(p); ok(v.on === 'm' && v.pulls.length === 1, 'undone in one step');
+  /* the framing and the focus together, both questions; two clicks while the question waits */
+  await cam2Size(p, 'Medium'); await use(p); await cam2Use(p, 'At the end of the move'); ok(await p.locator('#way').count() === 1, 'the second question'); await cam2Use(p, 'Keep the focus change'); v = await vid(p); ok(v.pulls.length === 1 && v.keys[1].p[2] !== 3, 'the framing went over, the focus change stays'); let t = await toastText(p); ok(/^The video now has this framing at the end of the move\./.test(t) && /[Yy]our focus change at 3 s is kept/.test(t), t); noErrors(p);
+  /* only the blur, and a lens with it */
+  p = await cam2Open(open, { keys: cam2Keys(), dof: r1Dof({ on: false }) }, 'lens'); await cam2Mode(p, true); await p.click('#props label:has-text("Blur background")'); await settle(p, 200); await p.click('#props [data-role=blur-look] button:text-is("Soft")'); await settle(p, 200); await use(p); v = await vid(p); t = await toastText(p); ok(v.dof.on && v.dof.strength === 2 && v.keys.length === 2 && /^The video now has this blur too\./.test(t), 'the blur: ' + t + JSON.stringify(v.dof)); ok(!(await r1Still(p)), 'the picture and the video are one again');
+  await camTab(p, 'Lens'); await cam2Lens(p, '50mm'); await use(p); t = await toastText(p); ok(/^50 mm for the whole video too\./.test(t), t); noErrors(p);
+});
+check('UX2 review still: Use it for the video too says whose aim it keeps; for the whole shot Keep in frame goes along', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(), lookAtId: 'm' }); await cam2Mode(p, true); await r1Row(p, 'Keep in frame', 'w'); const use = async w => { await p.click('[data-role=picture-own] button:text-is("Use it for the video too")'); await settle(p, 300); await cam2Use(p, w); };
+  await use('At the end of the move'); let c = await cam2Now(p); ok(c.look === 'm' && c.keys.length === 2, 'the video keeps Man 1: ' + c.look); ok(/It still looks at Man 1: Keep in frame is on\./.test(c.toast), c.toast); await cam2Undo(p);
+  await use('The whole shot'); c = await cam2Now(p); ok(c.look === 'w' && !c.keys.length, 'the whole shot: ' + c.look); ok(!/still looks at/.test(c.toast), c.toast); noErrors(p);
+});
+check('UX2 review still: a picture through somebody\u2019s eyes stays at their eyes when their height or body changes, in this shot and another', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.mountCamera('m')); await settle(p, 250); await cam2Mode(p, false); await p.evaluate(() => window.__shotref.newShot(true)); await settle(p, 250); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.mountCamera('m')); await settle(p, 250);
+  await p.evaluate(() => window.__shotref.select('m')); await settle(p, 300); await r1Slide(p, 'Height', 1); await settle(p, 200);
+  const r = await p.evaluate(() => { const S = window.__shotref, sp = S.mountSpotFor('m'); return Object.values(S.state.stillCams).map(q => [q.mountSpot, q.p[1] - sp.p[1], q.tg[1] - sp.aim[1]]); }); ok(r.length === 2 && r.every(q => q[0] === 'eyes' && Math.abs(q[1]) < 0.01 && Math.abs(q[2]) < 0.01), 'at the new eyes: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 review lens: a lens for the whole move also counts what a kept way adds; back to the first lens it is the same again', async ({ open }) => {
+  const z = [0, 0, 0, 0, 0, 0], k = cam2Keys(40, 40).map(x => ({ ...x, sp: 1 })); k[0].way = { id: 1, d: [[0, ...z, 0, 0, 0], [0.5, ...z, 10, 4, 0], [1, ...z, 0, 0, 0]] }; k[1].wayIn = 1;
+  const p = await cam2Open(open, { keys: k }, 'lens'); const f = t => p.evaluate(t => window.__shotref.evalCam(t).f, t), T = await p.evaluate(() => { const S = window.__shotref; let t = 0; for (let i = 0; i < 120; i++) if (S.evalCam(i / 24).f > S.evalCam(t).f) t = i / 24; S.setT(t); return t; }); await settle(p, 200); const was = await f(T), end = await f(5); ok(was > 49 && was < 50.5 && Math.abs(end - 40) < 0.01, 'about 50 in the middle: ' + was);
+  await p.evaluate(() => { const S = window.__shotref; for (const v of [60, 80, 90]) S.cam2.setLens(v, false); S.cam2.setLens(100, true); }); await settle(p, 200); ok(Math.abs(await f(T) - 100) < 0.05, '100 mm here: ' + await f(T)); ok(Math.abs(await f(5) / (await f(T)) - end / was) < 0.01, 'the zoom keeps its ratio: ' + await f(5));
+  await p.evaluate(v => window.__shotref.cam2.setLens(v, true), was); await settle(p, 200); ok(Math.abs(await f(T) - was) < 0.05 && Math.abs(await f(5) - end) < 0.05, 'and back: ' + await f(T));
+  await cam2Mode(p, true); await cam2Lens(p, '85mm'); await camTab(p, 'Shot'); await p.click('[data-role=picture-own] button:text-is("Use it for the video too")'); await settle(p, 300); await cam2Mode(p, false); ok(Math.abs(await f(T) - 85) < 0.05, 'Use it for the video too: ' + await f(T)); noErrors(p);
+});
+check('UX2 review still: a new move by the assistant starts from what the picture shows, in the video\u2019s own terms; so does a new shot', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => window.__shotref.setT(3)); await settle(p, 200); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.mountCamera('car')); await settle(p, 250); const pic = (await cam2Now(p)).e;
+  const run = i => p.evaluate(i => { const S = window.__shotref, r = S.ai.run('set_camera_move', i); S.ai.finish(); return r; }, i), kept = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state.camera, S.state.stillCams, S.history.at]); }), before = await kept(); let r = await run({ preset: 'nothing' }); ok(!r.ok && await kept() === before, 'a refused move changes nothing: ' + JSON.stringify(r));
+  r = await run({ preset: 'dollyIn' }); let c = await cam2Now(p); ok(r.ok && !c.mount && cam2Dist(c.keys[0].p, pic.p) < 0.02 && cam2Dist(c.keys[0].tg, pic.tg) < 0.02 && Math.abs(c.keys[0].f - pic.f) < 0.01, 'it starts there: ' + JSON.stringify([c.keys[0], pic])); ok(!(await r1Still(p)), 'and the picture shows the move');
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 250); ok((await r1Still(p)).mount === 'car', 'undone');
+  /* the video rides on the car, the picture is free */
+  await p.evaluate(() => { const S = window.__shotref; delete S.state.stillCams; const c = S.state.camera; S.still.set(false); S.mountCamera('car'); S.applyMove('panL'); S.still.set(true); S.setT(3); }); await settle(p, 250); await p.evaluate(() => window.__shotref.mountCamera(null)); await settle(p, 200); await cam2Size(p, 'Medium'); const free = (await cam2Now(p)).e; r = await run({ preset: 'dollyIn' }); await settle(p, 200);
+  const e = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return { mount: c.mount, w: S.camToWorld(c.keys[0].p, 3) }; }); ok(r.ok && e.mount === 'car' && cam2Dist(e.w, free.p) < 0.05, 'in the car\u2019s terms: ' + JSON.stringify([e, free.p]));
+  /* a new shot from a picture on the car */
+  await p.evaluate(() => { const S = window.__shotref; S.mountCamera('m'); }); await settle(p, 250); const eyes = (await cam2Now(p)).e; await p.evaluate(() => window.__shotref.newShot(false)); await settle(p, 400); c = await cam2Now(p); ok(cam2Dist(c.e.p, eyes.p) < 0.02 && cam2Dist(c.e.tg, eyes.tg) < 0.05 && c.mount === 'm', 'a new shot starts from the picture: ' + JSON.stringify([c.e, eyes, c.mount])); noErrors(p);
+});
+check('UX2 review still: the video\u2019s prompt and the scene the assistant reads tell the video\u2019s camera from the picture\u2019s', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(), dof: r1Dof({ on: false }) }), get = () => p.evaluate(() => { const S = window.__shotref; return { prompt: S.ai.run('get_prompt', {}).text, scene: S.ai.sceneText(), own: S.promptText() }; }); const vid = await get();
+  await cam2Mode(p, true); await cam2Size(p, 'Close-up'); await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_camera', { shot_size: 'cu', person: 'Woman 1', lens: 135 }); S.ai.run('set_focus', { on: true, fstop: 1.4, focus_on: 'Woman 1' }); S.ai.finish(); }); await settle(p, 250); const e = (await cam2Now(p)).e, now = await get();
+  ok(now.own === vid.own, 'the video prompt is the same: ' + now.own + ' / ' + vid.own); ok(now.prompt.includes(vid.own), 'and what the assistant gets: ' + now.prompt.slice(0, 500)); ok(/[Ss]till/.test(now.prompt) && /telephoto|135/.test(now.prompt), 'beside the still one');
+  const line = (t, w) => t.split('\n').find(l => l.startsWith(w)); ok(line(now.scene, 'Camera:') === line(vid.scene, 'Camera:') && line(now.scene, 'Focus:') === line(vid.scene, 'Focus:'), 'the camera line is the video\u2019s: ' + line(now.scene, 'Camera:') + line(now.scene, 'Focus:')); const own = line(now.scene, 'Picture camera'); ok(own && /135 mm/.test(own) && /f\/1\.4/.test(own) && /Woman 1/.test(own), 'the picture\u2019s has its own: ' + own);
+  const e2 = (await cam2Now(p)).e, drawn = await p.evaluate(() => window.__shotref.ai.renderCamPos()); ok(JSON.stringify(e2) === JSON.stringify(e) && cam2Dist(drawn, e.p) < 0.05, 'the picture on screen stays: ' + drawn); noErrors(p);
+});
+check('UX2 review framing: the second end of a named move is framed like the first, the points between go along, and the move keeps its name', async ({ open }) => {
+  const p = await cam2Open(open); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.applyMove('orbitL'); }); await settle(p, 250); const keys = () => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.camera.keys))), was = await keys(); ok(was.length === 5, 'an orbit');
+  const go = (w, d) => p.evaluate(([w, d]) => { const S = window.__shotref, k = S.state.camera.keys, e = S.evalCam(w === 'end' ? k[4].t : 0); S.cam2.frameIn(w, { p: e.p.map((v, i) => v + d[i]), tg: e.tg }); S.changed(true, true); }, [w, d]); await go('end', [0, 1, 0]); const a = await keys(); await go('start', [0, 0, 2]); const b = await keys();
+  ok(a[2].p[1] - was[2].p[1] > 0.3, 'the end takes the middle along: ' + (a[2].p[1] - was[2].p[1])); ok(b[2].p[2] - a[2].p[2] > 0.6 && Math.abs(b[4].p[2] - a[4].p[2]) < 1e-3, 'and so does the start: ' + b.map((k, i) => (k.p[2] - a[i].p[2]).toFixed(2))); noErrors(p);
+});
+check('UX2 review framing: after Set start a size goes to the end without a question; once another move is there, or after going elsewhere, it is asked again', async ({ open }) => {
+  const p = await cam2Open(open, {}, 'move'); await p.evaluate(() => window.__shotref.setPref('askBox', false)); const start = async () => { await camTab(p, 'Move'); await p.click('#cbStart:visible, #props .movecard button:has-text("Set start")'); await settle(p, 300); }, asked = () => p.locator('#way').count();
+  await start(); await camTab(p, 'Shot'); await cam2Size(p, 'Medium'); ok(!(await asked()) && (await cam2Now(p)).keys.length === 2, 'the end is framed'); await cam2Size(p, 'Close-up'); ok(!(await asked()), 'and tried again, still no question');
+  await p.evaluate(() => { const S = window.__shotref; S.setT(1); S.setT(5 - 1 / 24); }); await settle(p, 200); await cam2Size(p, 'Medium'); ok(await asked() === 1, 'gone elsewhere and back: it asks'); await p.keyboard.press('Escape'); await settle(p, 150);
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.setT(0); S.changed(true, true); }); await settle(p, 200); await start(); await p.evaluate(() => { const S = window.__shotref, T = S.T; S.applyMove('dollyIn'); S.setT(T); }); await settle(p, 200); await camTab(p, 'Shot'); await cam2Size(p, 'Medium'); ok(await asked() === 1, 'another move: it asks'); await p.keyboard.press('Escape');
+  /* the other way round: Set end first leaves the playhead at 0, where a new move also starts */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.keys = []; S.setT(3); S.changed(true, true); }); await settle(p, 200); await camTab(p, 'Move'); await p.click('#cbEnd:visible, #props .movecard button:has-text("Set end")'); await settle(p, 300); ok(await p.evaluate(() => window.__shotref.T) === 0, 'at the start'); await p.evaluate(() => window.__shotref.applyMove('dollyIn')); await settle(p, 200); await camTab(p, 'Shot'); await cam2Size(p, 'Medium'); ok(await asked() === 1, 'Set end, then a move: it asks'); noErrors(p);
+});
+check('UX2 review framing: a preview in the box leaves the keys picked on the timeline picked, tried or cancelled', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => { const S = window.__shotref; S.setT(1); S.select('camera'); S.setKeySel([{ id: 'camera', t: 0 }, { id: 'camera', t: 5 }]); }); await settle(p, 200); const sel = () => p.evaluate(() => window.__shotref.keySel().length); ok(await sel() === 2, 'two picked');
+  await askPick(p, 'Stay still'); await settle(p, 300); ok(await p.evaluate(() => window.__shotref.ask.ghost().look), 'the preview shows'); ok(await sel() === 2, 'still picked while it shows: ' + await sel()); await p.click('[data-role=ask-cancel]'); await settle(p, 250); ok(await sel() === 2, 'and after Cancel: ' + await sel()); noErrors(p);
+});
+/* end of UX review round 1: Still and framing */
+/* ---- UX review round 2: Still (Still against the video, lens limits, steering, the assistant's edits when the mode changes) ---- */
+const r2Walk = { keys: [0, 5].map(t => ({ t, p: [t ? 4 : -4, 0, 0], r: [0, 90, 0], s: [1, 1, 1] })) };
+const r2Open = async (open, camera, tab, man = {}) => { const d = cam2Scene(camera); d.state.objects[0] = { ...d.state.objects[0], ...man }; const p = await cam2Open(open, camera, tab, { objects: d.state.objects }); return p; };
+/* an answer that calls one tool; `between` runs on the page after the request and before the call arrives */
+const r2Ask = (p, name, input, between) => p.evaluate(async ([name, input, between]) => {
+  const S = window.__shotref; let n = 0, back = null;
+  const ag = S.ai.agentWith(async req => { if (++n === 1) { await new Function('S', 'return (async () => {' + between + '})()')(S); return { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name, input }] } }; } if (n === 2) back = JSON.stringify(req.messages[req.messages.length - 1]); return { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done' }] } }; }, { check: false });
+  const r = await ag.ask('Reframe'); return { ok: r.ok, back };
+}, [name, input, between]);
+check('UX2 round 2 still: somebody framed out of the picture in Still keeps their Real look in the video\u2019s prompt', async ({ open }) => {
+  const p = await r2Open(open, { keys: cam2Keys() }, 'shot', { real: { text: 'a tired detective in a grey coat' } }); const vid = await p.evaluate(() => window.__shotref.promptText()); ok(/tired detective/.test(vid), 'set-up: ' + vid);
+  await cam2Mode(p, true); await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_camera', { position: [30, 1.6, 0], aim: [40, 1.6, 0] }); S.ai.finish(); S.select('m'); }); await settle(p, 400);
+  const pic = (await cam2Now(p)).e; ok(pic.p[0] === 30, 'the picture looks away'); ok(/detective/.test(await p.evaluate(() => window.__shotref.promptText())), 'in Still the video prompt has them');
+  const drawn = await p.evaluate(() => window.__shotref.ai.renderCamPos()); ok(cam2Dist(drawn, pic.p) < 0.05, 'the picture on screen stays: ' + drawn);
+  await cam2Mode(p, false); ok(await p.evaluate(() => window.__shotref.promptText()) === vid, 'and back in Video: ' + await p.evaluate(() => window.__shotref.promptText())); noErrors(p);
+});
+check('UX2 round 2 still: a tilted picture has Level in Simple, and a level one has none beside a tilted video', async ({ open }) => {
+  const row = 'Dutch roll', shown = p => p.evaluate(() => [...document.querySelectorAll('#props .row label')].some(l => l.textContent.trim() === 'Dutch roll'));
+  let p = await cam2Open(open, { keys: cam2Keys() }, 'lens'); const was = await r1Video(p); await cam2Mode(p, true); await goAdvanced(p); await settle(p, 200); await r1Slide(p, row, 12); ok((await cam2Now(p)).e.roll === 12, 'tilted'); await p.click('#bAdv'); await settle(p, 300);
+  ok(await shown(p), 'Simple shows it'); await p.click('#props [data-role=put-back]:text-is("Level")'); await settle(p, 300); ok(!(await cam2Now(p)).e.roll && !(await shown(p)), 'level again, and the row goes'); ok(await r1Video(p) === was, 'the video is as it was'); noErrors(p);
+  p = await cam2Open(open, { keys: cam2Keys().map(k => ({ ...k, roll: 10 })) }, 'lens'); await cam2Mode(p, true); ok(await shown(p), 'the picture shows the video\u2019s tilt'); await p.click('#props [data-role=put-back]:text-is("Level")'); await settle(p, 300); ok(!(await cam2Now(p)).e.roll && !(await shown(p)), 'the picture is level: no row'); await cam2Mode(p, false); ok(await shown(p) && (await cam2Now(p)).e.roll === 10, 'the video is still tilted'); noErrors(p);
+});
+check('UX2 round 2 still: V, or the other mode, while W steers the camera ends the steering as one step; an export then starts', async ({ open, downloads }) => {
+  for (const how of ['v', 'still']) {
+    const p = await cam2Open(open, {}); await p.evaluate(() => { const S = window.__shotref; S.setView('camera'); document.activeElement && document.activeElement.blur(); }); await settle(p, 300); const a = await cam2Now(p);
+    await p.keyboard.down('w'); await settle(p, 300); if (how === 'v') await p.keyboard.press('v'); else await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 200); const mid = await cam2Now(p); ok(mid.e.p[2] < a.e.p[2] - 0.05, how + ': it moved'); ok(mid.n === a.n + 1, how + ': one step, at once: ' + (mid.n - a.n));
+    await p.keyboard.up('w'); await settle(p, 200); if (how === 'v') { await p.keyboard.press('Escape'); await settle(p, 200); const b = await cam2Now(p); ok(b.n === a.n + 1, 'no second step: ' + (b.n - a.n)); }
+    await p.evaluate(() => { const S = window.__shotref; S.still.set(false); S.exportVideo(); }); await downloads(p).wait('.mp4', 40000); ok(!/Let go of the mouse/.test(await toastText(p)), await toastText(p)); noErrors(p);
+  }
+});
+check('UX2 round 2 still: an answer asked for in Still changes the picture also when the person goes to Video meanwhile, and the other way round', async ({ open }) => {
+  const med = { shot_size: 'medium', person: 'Man 1' };
+  let p = await r2Open(open, { keys: cam2Keys() }, 'shot', r2Walk); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); let was = await r1Video(p), r = await r2Ask(p, 'set_camera', med, 'S.still.set(false); S.setT(1);'); await settle(p, 300);
+  ok(r.ok && await r1Video(p) === was, 'the video keeps its move: ' + await r1Video(p)); const s = await r1Still(p); ok(s && Math.abs(s.tg[0] - 3.17) < 0.3, 'the picture is framed where they are at its own moment: ' + JSON.stringify(s)); let c = await cam2Now(p); ok(c.T === 1 && !(await p.evaluate(() => window.__shotref.state.still)), 'the person stays in Video at 1 s'); ok(/picture/.test(r.back), 'the answer is told: ' + r.back);
+  const drawn = await p.evaluate(() => window.__shotref.ai.renderCamPos()); ok(cam2Dist(drawn, c.e.p) < 0.05, 'the video is on screen: ' + drawn); await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); ok(!(await r1Still(p)) && await r1Video(p) === was, 'one step back'); noErrors(p);
+  /* focus changes at set times can't come from that answer */
+  await cam2Mode(p, true); was = await r1Video(p); r = await r2Ask(p, 'set_focus', { pulls: [{ to: 'Woman 1', t: 2 }] }, 'S.still.set(false);'); ok(await r1Video(p) === was && !/switch to Video first/.test(r.back), 'pulls: ' + r.back);
+  /* and to another shot as well */
+  await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4)); r = await r2Ask(p, 'set_camera', med, 'S.still.set(false); S.setT(1); S.newShot(true);'); await settle(p, 300); let l = await p.evaluate(() => { const S = window.__shotref; return { on: S.state.shotId, ids: S.state.shots.map(x => x.id), keys: S.state.shots.map(x => x.camera.keys.length), pics: S.state.stillCams, still: !!S.state.still }; }); ok(l.keys.every(n => n === 2) && !l.still && l.on === l.ids[1], 'both moves stay: ' + JSON.stringify(l)); ok(Object.keys(l.pics).length === 1 && Math.abs((l.pics[l.ids[0]] || l.pics._).tg[0] - 3.17) < 0.3, 'the first shot\u2019s picture: ' + JSON.stringify(l.pics)); noErrors(p);
+  /* asked in Video, then Still */
+  p = await r2Open(open, { keys: cam2Keys() }, 'shot', r2Walk); r = await r2Ask(p, 'set_camera_move', { keys: [{ t: 0, position: [1, 2, 7], aim: [0, 1, 0] }, { t: 5, position: [2, 2, 7], aim: [0, 1, 0] }] }, 'S.still.set(true); S.setT(3); S.cam2.setLens(85, true);'); await settle(p, 300);
+  c = await cam2Now(p); ok(c.keys.length === 2 && c.keys[0].p[0] === 1 && Math.abs(c.keys[0].f - 35) < 0.01, 'the video has the move it asked for: ' + JSON.stringify(c.keys)); ok((await r1Still(p)).f === 85 && c.T === 3, 'the picture stays the person\u2019s own'); noErrors(p);
+  /* an error on the way leaves the mode alone */
+  r = await r2Ask(p, 'set_camera', { shot_size: 'nothing' }, 'S.still.set(false);'); ok(!(await p.evaluate(() => window.__shotref.state.still)) && await p.evaluate(() => window.__shotref.T) === 3, 'still in Video'); noErrors(p);
+});
+check('UX2 round 2 still: the assistant frames and focuses a picture on where people are at the playhead', async ({ open }) => {
+  const at = async (camera, input, tool = 'set_camera') => { const p = await r2Open(open, camera, 'shot', r2Walk); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4.5)); await settle(p, 200); const r = await p.evaluate(([t, i]) => { const S = window.__shotref, r = S.ai.run(t, i); S.ai.finish(); return r; }, [tool, input]); await settle(p, 250); noErrors(p); return { r, p, e: (await cam2Now(p)).e, x: await p.evaluate(() => window.__shotref.evalObj(window.__shotref.state.objects[0], window.__shotref.T).p[0]) }; };
+  for (const camera of [{ keys: cam2Keys() }, {}]) for (const input of [{ shot_size: 'medium', person: 'Man 1' }, { shot_size: 'medium', person: 'Man 1', side: 'front' }, { position: [3, 1.6, 6], aim_item: 'Man 1' }, { position: [3, 1.6, 6], look_at: 'Man 1', follow: true }]) {
+    const q = await at(camera, input), what = (camera.keys ? 'a move' : 'no move') + ' ' + JSON.stringify(input); ok(q.r.ok && q.x > 3, what + ': ' + q.r.text); ok(Math.abs(q.e.tg[0] - q.x) < 0.5, what + ' aims at ' + q.e.tg[0] + ', they are at ' + q.x); if (input.position) ok(cam2Dist(q.e.p, input.position) < 0.02, what + ' stands at ' + q.e.p); ok(!/at 0 s/.test(q.r.text), what + ': ' + q.r.text);
+  }
+  /* behind the camera at 0 s, in front of it at the playhead, and the other way round */
+  const turned = { base: { p: [0, 1.6, 0.5], tg: [5, 1.2, 0], f: 35, roll: 0, fd: 5 } }; let q = await at(turned, { on: true, focus_on: 'Man 1' }, 'set_focus'); ok(q.r.ok && Math.abs(await q.p.evaluate(() => window.__shotref.focus.at(4.5)) - 3.2) < 0.5, 'in focus: ' + q.r.text); ok(/m at 4\.5 s/.test(q.r.text), q.r.text);
+  q = await at({ base: { ...turned.base, tg: [-5, 1.2, 0] } }, { on: true, focus_on: 'Man 1' }, 'set_focus'); ok(!q.r.ok && /behind the camera at 4\.5 s/.test(q.r.text), 'refused: ' + q.r.text);
+});
+check('UX2 round 2 lens: a lens for the whole move never passes the lens limit between two stops, and the message gives the lens that is there', async ({ open }) => {
+  const z = [0, 0, 0, 0, 0, 0], way = add => { const k = cam2Keys(40, 40).map(x => ({ ...x, sp: 1 })); k[0].way = { id: 1, d: [[0, ...z, 0, 0, 0], [0.5, ...z, add, 0, 0], [1, ...z, 0, 0, 0]] }; k[1].wayIn = 1; return k; };
+  const lenses = p => p.evaluate(() => { const S = window.__shotref; return Array.from({ length: 120 }, (_, i) => S.evalCam(i / 24).f); }), far = l => l.reduce((b, f, i) => (Math.abs(f - 40) > Math.abs(l[b] - 40) ? i : b), 0);
+  let p = await cam2Open(open, { keys: way(10) }, 'lens'); const set = f => p.evaluate(f => window.__shotref.cam2.setLens(f, true), f).then(() => settle(p, 200)); ok(Math.max(...await lenses(p)) > 49, 'set-up');
+  await set(100); let t = await toastText(p); ok(/^100 mm here\. The zoom is kept\./.test(t), 'a zoom between the stops counts: ' + t); await set(300); let l = await lenses(p); t = await toastText(p); ok(Math.max(...l) <= 300.001 && Math.min(...l) >= 299, 'at most 300 mm: ' + Math.max(...l)); ok(/^300 mm for the whole move, as far as the lens can\./.test(t), t); noErrors(p);
+  p = await cam2Open(open, { keys: way(-10) }, 'lens'); const i = far(await lenses(p)); await p.evaluate(t => window.__shotref.setT(t), i / 24); await settle(p, 200); await set(300); const now = (await cam2Now(p)).e.f; t = await toastText(p); ok(/^\d+ mm (here|for the whole move)/.test(t) && parseInt(t) === Math.round(now), Math.round(now) + ' mm at the playhead: ' + t); ok(Math.abs(now - 300) < 0.5 && /as far as the lens can/.test(t), t); /* (round 3, A11: 300 is what was asked for, so 300 it is; it was 200, with a message that said so) */ noErrors(p);
+  p = await cam2Open(open, { keys: way(-10) }, 'lens'); await set(10); l = await lenses(p); ok(Math.min(...l) >= 7.999, 'and never under 8 mm: ' + Math.min(...l)); noErrors(p);
+});
+/* end of UX review round 2: Still */
+
+/* ==== UX review round 2: people, sizes, takes ==== */
+const r2Key = (t, x, z = 0, r = 0) => ({ t, p: [x, 0, z], r: [0, r, 0], s: [1, 1, 1] });
+const r2Path = (p, name, keys, more = {}, duration = 5) => p.evaluate(([name, keys, more, duration]) => { const S = window.__shotref, o = S.state.objects.find(o => o.name === name); o.keys = keys; for (const [k, v] of Object.entries(more)) o[k] = v; S.state.settings.duration = duration; S.changed(true, true); }, [name, keys, more, duration]).then(() => settle(p, 250));
+/* a GLB with one mesh: a ball of radius 1 (rings x sides points), its node turned about Y by `turn` degrees */
+const r2Ball = (turn, rings = 24, sides = 48) => {
+  const pos = [], idx = []; for (let i = 0; i <= rings; i++) for (let j = 0; j <= sides; j++) { const a = Math.PI * i / rings, b = 2 * Math.PI * j / sides; pos.push(Math.sin(a) * Math.cos(b), Math.cos(a), Math.sin(a) * Math.sin(b)); }
+  for (let i = 0; i < rings; i++) for (let j = 0; j < sides; j++) { const a = i * (sides + 1) + j, b = a + sides + 1; idx.push(a, a + 1, b, b, a + 1, b + 1); }
+  const P = Buffer.from(new Float32Array(pos).buffer), I = Buffer.from(new Uint32Array(idx).buffer), h = turn * Math.PI / 360;
+  const js = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, rotation: [0, Math.sin(h), 0, Math.cos(h)] }], meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }], buffers: [{ byteLength: P.length + I.length }], bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: P.length }, { buffer: 0, byteOffset: P.length, byteLength: I.length }], accessors: [{ bufferView: 0, componentType: 5126, count: pos.length / 3, type: 'VEC3', min: [-1, -1, -1], max: [1, 1, 1] }, { bufferView: 1, componentType: 5125, count: idx.length, type: 'SCALAR' }] };
+  let J = Buffer.from(JSON.stringify(js)); J = Buffer.concat([J, Buffer.alloc((4 - J.length % 4) % 4, 32)]); const u = (...n) => Buffer.from(new Uint32Array(n).buffer);
+  return Buffer.concat([u(0x46546C67, 2, 28 + J.length + P.length + I.length), u(J.length, 0x4E4F534A), J, u(P.length + I.length, 0x004E4942), P, I]);
+};
+const r2Model = (glb, more = {}) => JSON.stringify({ app: 'ShotRef', version: 2, state: { v: 2, settings: { duration: 3, fps: 24 }, camera: { base: { p: [0, 2, 7], tg: [0, 1, 0], f: 35, roll: 0, fd: 7 }, keys: [] }, objects: [{ id: 'm1', type: 'model', name: 'Ball', color: '#ffffff', asset: 'a1', base: { p: [0, 0, 0], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: {}, visible: true }] }, assets: { a1: { kind: 'model', name: 'ball.glb', b64: glb.toString('base64'), mime: 'model/gltf-binary', ...more } } });
+const r2Size = p => p.$$eval('#props [data-role=size] input', l => l.map(i => +i.value));
+
+check('UX2 round 2 people A2: a walk whose end is past the cut: another start, in Words or in the panel, never moves the sitting down into the shot', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, turn: 180, name: 'Chair 1' }]);
+  const set = () => r2Path(p, 'Man 1', [r2Key(1, 0, 0), r2Key(6, 0, 2.4)], { acts: [{ t: 1, pose: 'walk' }, { t: 6.25, pose: 'sit', at: { p: [0, 0.1, 2.98], yaw: 180 } }] }, 4);
+  const good = async (what, k0) => { const o = await ux2One(p, 'Man 1'), end = o.keys[o.keys.length - 1].t, sit = o.acts.find(a => a.pose === 'sit').t; ok(Math.abs(o.keys[0].t - k0) < 0.05 && Math.abs(sit - end - 0.25) < 0.05, what + ': sits at ' + sit + ', arrives at ' + end + ', sets off at ' + o.keys[0].t); };
+  await set(); await p.evaluate(() => { const S = window.__shotref, l = S.ask.lines().find(l => l.kind === 'path'); S.ask.retime(l, 2, l.t1); }); await good('Words', 2);
+  await p.evaluate(() => { window.__shotref.undo(); }); await good('undo', 1);
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.select(S.state.objects.find(o => o.name === 'Man 1').id, 'single'); }); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); await p.locator('#props [data-role=walk-times] button').click(); await settle(p, 250);
+  await p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === 'Starts at'), i = r.querySelector('input'); i.value = '2'; i.dispatchEvent(new Event('change')); }); await settle(p, 250); await good('the panel', 2); noErrors(p);
+});
+check('UX2 round 2 people S11: a chair moved to where no way leads round it any more: they never walk through the chair, and it says that something is in the way', async ({ open }) => {
+  const p = await open(); await settle(p, 300); const { m, c } = await uxWalkSit(p, 0); await p.evaluate(m => { const S = window.__shotref; S.ai.run('set_path', { id: m, points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 2.4, t: 4 }] }); S.ai.run('add_action', { id: m, t: 4, pose: 'sit', on: 'Chair 1' }); S.changed(true, true); }, m); await settle(p, 250); let r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3, 'setup: ' + JSON.stringify(r));
+  /* walls round the place the chair goes to; then the chair, turned a little */
+  await p.evaluate(() => { const S = window.__shotref; for (const [n, x, z, w, d] of [['W1', 1.3, 4, 0.1, 2], ['W2', 3.3, 4, 0.1, 2], ['W3', 2.3, 3.1, 2, 0.1], ['W4', 2.3, 4.9, 2, 0.1]]) { S.ai.run('add_items', { items: [{ type: 'box', x, z, name: n }] }); const o = S.state.objects.find(o => o.name === n); o.base.p = [x, 0, z]; o.base.s = [w, 2, d]; } S.changed(true, true); }); await settle(p, 200);
+  await p.evaluate(c => { const S = window.__shotref, o = S.state.objects.find(o => o.id === c); o.base.p = [2, 0, 4]; o.base.r = [0, 90, 0]; S.changed(true, true); }, c); await settle(p, 300);
+  r = await uxRound(p, m, c); const o = await uxOne(p, m), t = await askToast(p); ok(r.near > 0.35 && r.front > 0.3, 'through the chair: ' + JSON.stringify([r, o.keys.map(k => k.p)])); ok(/in the way/.test(t.text) && t.acts.join() === 'Undo', 'it says so: ' + JSON.stringify(t));
+  await p.evaluate(() => window.__shotref.undo()); r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3, 'undone: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 round 2 people A11: a car that drives away and comes back drives, and so does whoever is in it; one that waits is parked; somebody who walks round in a ring walks', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'car', x: 0, z: 0, name: 'Car 1' }, { type: 'person', x: 4, z: 0, name: 'Man 1' }]); const text = () => p.evaluate(() => window.__shotref.promptText());
+  await p.evaluate(() => { const S = window.__shotref, f = n => S.state.objects.find(o => o.name === n); S.ai.run('add_action', { id: f('Man 1').id, t: 0, pose: 'drive', on: 'Car 1' }); f('Man 1').keys = []; S.changed(true, true); });
+  await r2Path(p, 'Car 1', [r2Key(0, 0), r2Key(2, 3), r2Key(4.5, 0)]); let t = await text(); ok(!/is parked/.test(t) && /drives/.test(t) && !/sits at the wheel/.test(t), 'there and back: ' + t); ok(/and back/.test(t), 'and back: ' + t);
+  await r2Path(p, 'Car 1', []); t = await text(); ok(/is parked/.test(t) && !/drives/.test(t), 'waiting: ' + t);
+  await r2Path(p, 'Car 1', [r2Key(3, 0), r2Key(5, 3)], {}, 2); t = await text(); ok(/is parked/.test(t) && !/drives/.test(t), 'only after the cut: ' + t);
+  const q = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }]); await r2Path(q, 'Man 1', [r2Key(0, 0, 0), r2Key(1.5, 2, 0), r2Key(3, 1, 1.7), r2Key(4.5, 0, 0)], { opts: { pose: 'walk' } }); t = await q.evaluate(() => window.__shotref.promptText()); ok(/ walks /.test(t), 'a ring: ' + t); noErrors(p); noErrors(q);
+});
+check('UX2 round 2 people A14: an animal told to sit on the way does it where it arrives; when that is after the cut, Words leaves it out, and a longer shot tells it again', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'animal', kind: 'dog', x: 0, z: 0, name: 'Dog 1' }]), lines = () => p.evaluate(() => window.__shotref.ask.lines().filter(l => l.kind === 'act').map(l => [l.at, l.t0, l.t1]));
+  await r2Path(p, 'Dog 1', [r2Key(0, 0, 0, 90), r2Key(6, 5, 0, 90)], { acts: [{ t: 2, pose: 'sit' }] }, 4); let l = await lines(); ok(!l.length, 'after the end: ' + JSON.stringify(l));
+  await r2Path(p, 'Dog 1', [r2Key(0, 0, 0, 90), r2Key(6, 5, 0, 90)], {}, 8); l = await lines(); ok(l.length === 1 && l[0][0] === 2 && l[0][1] === 6 && l[0][2] === 8, 'longer: ' + JSON.stringify(l)); noErrors(p);
+});
+check('UX2 round 2 people A15: Stretch to whole shot, Ends at, a stretched shot and Words clear the run that was picked for an animal; moving it without another pace keeps it', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'animal', kind: 'dog', x: 0, z: 0, name: 'Dog 1' }]), says = () => p.evaluate(() => window.__shotref.ask.lines().filter(l => l.kind === 'path').map(l => l.parts.map(x => x.text || x).join('')).join(' | '));
+  const set = d => r2Path(p, 'Dog 1', [r2Key(0, 0, 0, 90), r2Key(0.8, 4, 0, 90)], { opts: { kind: 'dog', goals: [{ dir: 'right', go: 'run', p: [4, 0] }] } }, d), panel = async () => { await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.select(S.state.objects[0].id, 'single'); }); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); };
+  const field = (label, v) => p.evaluate(([label, v]) => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === label), i = r.querySelector('input'); i.value = v; i.dispatchEvent(new Event('change')); }, [label, v]).then(() => settle(p, 250));
+  await set(8); ok(/runs/.test(await says()), 'setup: ' + await says()); await panel(); if (!(await p.locator('#props [data-role=walk-stretch]').count())) throw new Error('no Stretch button'); await p.locator('#props [data-role=walk-times] button').click(); await settle(p, 250);
+  await field('Starts at', '2'); ok(/runs/.test(await says()), 'only moved: ' + await says());
+  await p.click('#props [data-role=walk-stretch]'); await settle(p, 250); ok(/walks/.test(await says()), 'stretched: ' + await says()); await p.evaluate(() => window.__shotref.undo()); ok(/runs/.test(await says()), 'undone: ' + await says());
+  await field('Ends at', '8'); ok(/walks/.test(await says()), 'Ends at: ' + await says());
+  await set(1); ok(/runs/.test(await says()), 'setup 2'); await p.evaluate(() => { window.__shotref.setDuration(10); }); await settle(p, 250); ok(/walks/.test(await says()), 'the shot stretched: ' + await says());
+  /* two runs without a wait between them: a later start of the second takes longer over the first */
+  await r2Path(p, 'Dog 1', [r2Key(0, 0, 0, 90), r2Key(0.8, 4, 0, 90), r2Key(1.6, 4, 4, 0)], { opts: { kind: 'dog', goals: [{ dir: 'right', go: 'run', p: [4, 0] }, { dir: 'camera', go: 'run', p: [4, 4] }] } }, 8); await p.evaluate(() => { const S = window.__shotref, l = S.ask.lines().filter(l => l.kind === 'path').pop(); S.ask.retime(l, 5, 5.8); }); await settle(p, 250); ok(/^Dog 1 walks.*\| Dog 1 (runs|trots)/.test(await says()), 'the leg before it: ' + await says()); noErrors(p);
+});
+check('UX2 round 2 sizes A12: a model with a turned part measures what it is, a typed size is the size it gets, and a detailed one is measured once', async ({ open }) => {
+  const p = await open(); await openFile(p, 'ball.shotref', r2Model(r2Ball(45))); await p.evaluate(() => window.__shotref.select('m1')); await p.waitForSelector('#props [data-role=size]'); await settle(p, 300);
+  let v = await r2Size(p); ok(v.every(x => Math.abs(x - 2) < 0.02), 'a ball 2 m wide reads ' + v);
+  const w = p.getByLabel('Width in metres', { exact: true }); await w.fill('2'); await w.press('Enter'); await settle(p, 200); let s = await p.evaluate(() => window.__shotref.state.objects[0].base.s); ok(s.every(x => Math.abs(x - 1) < 0.01), '2 typed: scale ' + s);
+  await w.fill('3'); await w.press('Enter'); await settle(p, 200); s = await p.evaluate(() => window.__shotref.state.objects[0].base.s); ok(s.every(x => Math.abs(x - 1.5) < 0.01), '3 typed: scale ' + s);
+  await openFile(p, 'big.shotref', r2Model(r2Ball(45, 400, 500))); await p.evaluate(() => window.__shotref.select('m1')); await p.waitForSelector('#props [data-role=size]'); await settle(p, 300);
+  const reads = await p.evaluate(async () => { const S = window.__shotref; const n0 = S.exactReads(), wait = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); for (let i = 0; i < 6; i++) { S.state.objects[0].base.p[0] = i; S.changed(true, true); await wait(); } return [n0, S.exactReads()]; }); ok(reads[0] > 0 && reads[1] === reads[0], 'measured again: ' + reads); v = await r2Size(p); ok(v.every(x => Math.abs(x - 2) < 0.02), 'the detailed one: ' + v); noErrors(p);
+});
+check('UX2 round 2 sizes A16: Enter on a focused tick box in the panel toggles it; Space still plays', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref, o = S.addObject('box'); S.select(o.id); S.changed(true, true); }); const keep = p.getByLabel('Keep the proportions'); await keep.waitFor(); await settle(p, 200);
+  await keep.focus(); await p.keyboard.press('Enter'); ok(!await keep.isChecked(), 'Enter unticks it'); const w = p.getByLabel('Width in metres', { exact: true }); await w.fill('3'); await w.press('Enter'); await settle(p, 200); const s = await p.evaluate(() => window.__shotref.state.objects.at(-1).base.s); ok(s[0] > s[1] * 1.5, 'and it holds: ' + s);
+  await keep.focus(); await p.keyboard.press('Enter'); ok(await keep.isChecked(), 'and ticks it again'); await p.keyboard.press(' '); await settle(p, 150); ok(await p.evaluate(() => window.__shotref.playing) && await keep.isChecked(), 'Space plays'); noErrors(p);
+});
+check('UX2 round 2 sizes A17: the Scale fields in Advanced keep the shape of an animal and of a model that may not be changed; a box still stretches', async ({ open }) => {
+  const p = await open(); await openFile(p, 'nd.shotref', r2Model(r2Ball(0), { source: { site: 'sketchfab', id: 'a'.repeat(32), title: 'Ball', creator: 'Someone', licence: 'CC BY-ND 4.0' } })); await p.evaluate(() => { const S = window.__shotref; S.setSimple(false); S.addObject('animal', null, false, [2, 0, 0]); S.addObject('box', null, false, [4, 0, 0]); S.changed(true, true); }); await settle(p, 300);
+  for (const [type, even] of [['model', true], ['animal', true], ['box', false]]) {
+    await p.evaluate(t => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === t).id); }, type); await settle(p, 350); const x = p.locator('#props .row', { has: p.locator('label', { hasText: /^Scale$/ }) }).locator('input'); const was = await p.evaluate(t => window.__shotref.state.objects.find(o => o.type === t).base.s, type);
+    for (const [i, n] of [[0, 2], [1, 3]]) { await x.nth(i).fill(String(n)); await x.nth(i).press('Enter'); await settle(p, 150); const s = await p.evaluate(t => window.__shotref.state.objects.find(o => o.type === t).base.s, type); ok(Math.abs(s[i] - n) < 0.01 && (even ? s.every((v, j) => Math.abs(v / was[j] - n / was[i]) < 0.01) : Math.abs(s[2] - was[2]) < 0.01), type + ' ' + 'XYZ'[i] + ': ' + s); }
+  }
+  /* the Scale handles of Precise move: one of them dragged sideways */
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 300);
+  for (const [type, even] of [['animal', true], ['box', false]]) {
+    const at = await p.evaluate(t => { const S = window.__shotref, o = S.state.objects.find(o => o.type === t); o.base.s = [1, 1, 1]; o.base.r = [0, 0, 0]; S.select(o.id); S.changed(true, true); return S.project(o.base.p[0], 0, o.base.p[2]); }, type); await settle(p, 300); await p.click('#selBar button[aria-label="Precise move"]'); await settle(p, 200); await p.click('#vpRight [data-g=scale]'); await settle(p, 200);
+    let s = [1, 1, 1]; for (let dx = 30; dx < 160 && s.every(v => Math.abs(v - 1) < 0.02); dx += 8) { await p.mouse.move(at[0] + dx, at[1]); await settle(p, 40); if (!(await p.evaluate(() => window.__shotref.gizmoAxis()))) continue; await p.mouse.down(); await p.mouse.move(at[0] + dx + 20, at[1], { steps: 3 }); await p.mouse.move(at[0] + dx + 40, at[1], { steps: 3 }); await p.mouse.up(); await settle(p, 150); s = await p.evaluate(t => window.__shotref.state.objects.find(o => o.type === t).base.s, type); }
+    const wide = Math.max(...s) / Math.min(...s); ok(s.some(v => Math.abs(v - 1) > 0.05) && (even ? wide < 1.01 : wide > 1.05), type + ', the handle: ' + s);
+  } noErrors(p);
+});
+check('UX2 round 2 sizes S15: a flat prop in the selection does not take Height away from the box beside it', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); const f = S.addObject('plane', null, false, [0, 0, 0]), b = S.addObject('box', null, false, [2, 0, 0]); f.name = 'بلاط 🟫'; b.name = 'Box 1'; S.changed(true, true); S.selectMany([f.id, b.id]); }); await settle(p, 350);
+  const h = p.getByLabel('Height in metres', { exact: true }), all = () => p.evaluate(() => window.__shotref.state.objects.map(o => o.base.s.slice())); ok(await p.evaluate(() => document.querySelectorAll('#props [data-role=size]').length) === 1, 'both picked'); ok(await h.isEnabled(), 'Height is off'); const was = await all(), h0 = +(await h.inputValue()); ok(h0 > 0, 'it reads ' + h0);
+  await h.fill(String(h0 * 2)); await h.press('Enter'); await settle(p, 200); const now = await all(); ok(JSON.stringify(now[0]) === JSON.stringify(was[0]) && Math.abs(now[1][1] / was[1][1] - 2) < 0.02, 'only the box: ' + JSON.stringify([was, now]));
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id, 'single'); }); await settle(p, 300); ok(!(await h.isEnabled()), 'alone it has none'); noErrors(p);
+});
+const r2Compare = async p => { await takeCmd(p, 'compare'); await p.waitForFunction(() => !document.querySelector('#cmpView').hidden, null, { timeout: 30000 }); };
+check('UX2 round 2 takes A5: another project opened over Compare takes closes it, and its buttons do nothing to the new one', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); S.addObject('box'); S.state.settings.duration = 1; S.changed(true, true); }); await takeCmd(p, 'newtake'); await settle(p, 200); const text = await p.evaluate(() => window.__shotref.projectText()), id = await p.evaluate(() => window.__shotref.state.takeId);
+  await r2Compare(p); await openFile(p, 'version 2.shotref', text); ok(!await isOpen(p, 'mCompare'), 'still open over the new project'); await p.evaluate(() => { for (const x of ['A', 'B']) document.querySelector('#cmpUse' + x).onclick({ currentTarget: document.querySelector('#cmpUse' + x) }); }); ok(await p.evaluate(() => window.__shotref.state.takeId) === id, 'an old button switched the take');
+  await r2Compare(p); ok(await p.isVisible('#cmpUseB'), 'Compare opens again'); await p.click('#cmpUseB'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.takeId) !== id, 'and works'); noErrors(p);
+}, { timeout: 90000 });
+check('UX2 round 2 takes S3: two equal takes look equal in Compare, opened from Still with a framing of its own too', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 1; S.state.camera.keys[1].t = 0.9; S.changed(true, true); }); await cam2Mode(p, true); await cam2Size(p, 'Close-up'); ok(await r1Still(p), 'setup: the picture has its own camera'); await cam2Mode(p, false); await takeCmd(p, 'newtake'); await settle(p, 250); await p.evaluate(() => window.__shotref.still.set(true)); /* (Still hides the Take menu and the message; what opens Compare is the message's own button) */
+  const was = await p.evaluate(() => JSON.stringify(window.__shotref.state)); await p.evaluate(() => [...document.querySelectorAll('#toast .tact')].find(b => /^Compare with/.test(b.textContent)).click()); await p.waitForFunction(() => !document.querySelector('#cmpView').hidden, null, { timeout: 30000 }); await p.evaluate(() => { const l = document.querySelector('#cmpPlay'); if (l.textContent.trim() !== '▶') l.click(); });
+  for (const u of [0, 1]) { await p.evaluate(u => { const r = document.querySelector('#cmpScrub'); r.value = u; r.dispatchEvent(new Event('input', { bubbles: true })); }, u); const same = await p.evaluate(async () => { const px = []; for (const id of ['#cmpImgA', '#cmpImgB']) { const im = document.querySelector(id); await im.decode(); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d'); g.drawImage(im, 0, 0); px.push(g.getImageData(0, 0, c.width, c.height).data); } let d = 0; for (let i = 0; i < px[0].length; i++) d += Math.abs(px[0][i] - px[1][i]); return d / px[0].length; }); ok(same < 0.5, 'at ' + u + ' they differ by ' + same); }
+  ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === was && await p.evaluate(() => window.__shotref.still.on()), 'the scene and Still are as they were'); noErrors(p);
+}, { timeout: 90000 });
+check('UX2 round 2 takes S14: New asks before it replaces an empty stage with a camera move, a written prompt or a focus change on it, and not on a bare one', async ({ open }) => {
+  const p = await open(), pick = async () => { await fileCmd(p, 'new'); await p.click('#startGrid [data-kind=t-walk].card'); await settle(p, 350); return isOpen(p, 'mConfirm'); };
+  for (const what of ['move', 'prompt', 'focus']) {
+    await p.evaluate(what => { const S = window.__shotref; S.loadStarter('empty'); const s = S.state; if (what === 'move') S.applyMove('dollyIn'); if (what === 'prompt') s.ownPrompt = { text: 'نص 🎬', from: 'x', photos: [] }; if (what === 'focus') s.camera.pulls = [{ from: 3, to: 6, t: 1, d: 1 }]; S.changed(true, true); }, what); await settle(p, 200);
+    ok(await pick(), what + ': not asked'); await p.keyboard.press('Escape'); await settle(p, 150); ok(await nObj(p) === 0, what + ': lost');
+    if (await isOpen(p, 'mStart')) await p.keyboard.press('Escape');
+  }
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('empty'); S.addObject('box'); S.changed(true, true); S.state.objects.length = 0; S.changed(true, true); }); ok(!await pick(), 'a bare stage asked'); ok(await nObj(p) > 0, 'nothing opened'); noErrors(p);
+});
+check('UX2 round 2 sizes A17: the assistant cannot stretch an animal out of shape either; one number still makes it bigger, and a box still stretches', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const r = await p.evaluate(() => {
+    const S = window.__shotref, run = items => { let x; try { x = JSON.stringify(S.ai.run('change_items', { items })); } catch (e) { x = String(e && e.message || e); } S.ai.finish(); return x; }, of = t => S.state.objects.find(o => o.type === t);
+    S.addObject('animal', null, false, [2, 0, 0]); S.changed(true, true); const a = of('animal'), was = a.base.s.slice(), said = run([{ id: a.id, scale: [1, 3, 1] }]), after = of('animal').base.s.slice();
+    run([{ id: a.id, scale: 2 }]); const big = of('animal').base.s.slice(); run([{ id: of('box').id, scale: [1, 3, 1] }]); return { was, said, after, big, box: of('box').base.s };
+  });
+  ok(JSON.stringify(r.after) === JSON.stringify(r.was) && /one number/.test(r.said), 'refused: ' + r.said + ' ' + r.after); ok(r.big.join() === '2,2,2' && r.box.join() === '1,3,1', r.big + ' / ' + r.box); noErrors(p);
+});
+/* ==== end of UX review round 2: people, sizes, takes ==== */
+
+/* ---- UX review round 2: focus, and shots whose end was cut off ---- */
+/* the camera's own focus distance by key: a fixed distance (not the aim) at each of [t, metres] */
+const r2Keys = (l, more = {}) => l.map(([t, fd]) => ({ t, p: [t / 9, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd, ...more }));
+const r2Cam = (p, o) => p.evaluate(o => { const S = window.__shotref, c = S.state.camera; for (const k of ['pulls', 'fds', 'focusOn', 'cutEnd']) delete c[k]; const { duration, auto, ...x } = o; if (duration) S.state.settings.duration = duration; if (auto != null) c.dof.auto = auto; Object.assign(c, x); S.changed(true, true); }, o);
+check('UX2 round 2 focus: Use it for the video too asks first when only a focus change past the end would go (A1, S4)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const pull = { from: 'ann', to: 'bo', t: 6, d: 0.5 };
+  await r2Cam(p, { duration: 8, keys: r2Keys([[0, 6], [7, 6]]), focusOn: 'ann', pulls: [pull], auto: false }); await setDur(p, 4, 'keep'); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.focus.start('bo')); await settle(p, 200);
+  const use = async way => { await p.evaluate(() => window.__shotref.cam2.useForVideo()); await settle(p, 200); ok(await p.isVisible('#way'), 'it asks'); const said = await p.textContent('#way'); await p.check('#way input[value=' + way + ']'); await p.click('#way [data-way=ok]'); await settle(p, 200); return said; };
+  const said = await use('keep'); ok(/past its end|after its end/.test(said), 'and says where it is: ' + said); ok(canon((await r1Cam(p)).pulls) === canon([pull]), 'kept: ' + JSON.stringify(await r1Cam(p))); await use('use'); ok(!(await r1Cam(p)).pulls && (await r1Cam(p)).focusOn === 'bo', 'and replaced only when chosen'); await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); await cam2Mode(p, false); await setDur(p, 8, 'keep'); ok(canon((await r1Cam(p)).pulls) === canon([pull]), 'back with the length'); noErrors(p);
+});
+check('UX2 round 2 focus: on a camera that stands still with a focus change, the focus chosen in Still is the picture\'s own, also after opening again (A3)', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.focus.start('ann'); S.focus.pull(1, 'bo', 0.5); S.setT(3); }); await settle(p, 150); const video = await r1Cam(p);
+  await cam2Mode(p, true); await p.evaluate(() => { window.__shotref.focus.start(2); }); await settle(p, 200); const look = () => p.evaluate(() => ({ at: window.__shotref.focus.at(3), own: !!window.__shotref.cam2.stillPose() }));
+  let r = await look(); ok(near2(r.at, 2) && r.own, 'the picture: ' + JSON.stringify(r)); ok(canon(await r1Cam(p)) === canon(video), 'the video keeps its own: ' + JSON.stringify((await r1Cam(p)).pulls)); await r1Reopen(p); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(3)); r = await look(); ok(near2(r.at, 2) && r.own, 'opened again: ' + JSON.stringify(r));
+  /* the focus change taken away: the picture and the video are one again, and a still camera without one never had two */
+  await cam2Mode(p, false); await p.evaluate(() => { const S = window.__shotref; delete S.state.camera.pulls; S.changed(true, true); }); ok(!(await p.evaluate(() => window.__shotref.state.stillCams)), 'one again'); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.focus.start('bo')); ok((await r1Cam(p)).focusOn === 'bo', 'and shared'); noErrors(p);
+});
+check('UX2 round 2 focus: Cut the end off from the box leaves a move alone that ends one frame past the new end (A6)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const ts = async () => (await r1Cam(p)).keys.map(k => +k.t.toFixed(4)).join();
+  for (const sp of [{}, { sp: 1 }]) { await r2Cam(p, { duration: 8, keys: r2Keys([[0, 6], [2, 6], [5, 6]], sp) }); const was = await ts(); ok(await p.evaluate(() => window.__shotref.ask.step({ op: 'length', s: 5 })) === true, 'setup'); await settle(p, 200); ok(await ts() === was, 'the box: ' + await ts() + ' / ' + was); await p.evaluate(() => window.__shotref.addObject('box')); await settle(p, 100); ok(await ts() === was, 'and at the next edit: ' + await ts()); }
+  noErrors(p);
+});
+check('UX2 round 2 focus: a new move after a cut, or somebody deleted then, keeps the distances of what is hidden (A7, S6)', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true }); const at = () => p.evaluate(() => [0, 1, 2, 3, 4, 5, 6, 7.5].map(t => window.__shotref.evalCam(t).fd)), same = (a, b, w) => ok(a.every((v, i) => near2(v, b[i], 0.03)), w + ': ' + JSON.stringify([a, b]));
+  for (const how of ['static', 'dollyIn', 'framing']) { await r2Cam(p, { duration: 8, keys: r2Keys([[0, 3], [2, 3], [6, 6], [7, 4]]), auto: false }); const was = await at(); await setDur(p, 4, 'keep'); await p.evaluate(h => { const S = window.__shotref; S.setT(0); if (h === 'framing') { const e = S.evalCam(0); S.cam2.frameIn('whole', { p: e.p, tg: e.tg }); S.changed(true, true); } else S.applyMove(h); }, how); await settle(p, 150); await setDur(p, 8, 'keep'); same(await at(), was, how); }
+  /* Follow Focus on somebody whose walk goes on past the cut; and a hidden change to somebody who is deleted */
+  const walk = async o => { await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(x => x.id === 'ann').keys = [[1, 0], [6, 3]].map(([t, z]) => ({ t, p: [-0.8, 0, z], r: [0, 0, 0], s: [1, 1, 1] })); }); await r2Cam(p, { duration: 8, keys: r2Keys([[0, 6], [7, 6]]), ...o }); }, seen = () => p.evaluate(() => [0, 2, 3.5, 5, 6, 7.5].map(t => window.__shotref.focus.at(t))), del = async () => { await p.evaluate(() => { document.activeElement.blur(); window.__shotref.select('ann', 'single'); }); await p.keyboard.press('Delete'); await settle(p, 200); ok(!(await p.evaluate(() => window.__shotref.state.objects.some(o => o.id === 'ann'))), 'setup: deleted'); };
+  await walk({ focusOn: 'ann', auto: false }); let was = await seen(); await setDur(p, 4, 'keep'); await del(); await setDur(p, 8, 'keep'); same(await seen(), was, 'followed'); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.undo(); S.undo(); }); await settle(p, 200);
+  await walk({ focusOn: 'bo', auto: false, pulls: [{ from: 'bo', to: 'ann', t: 6.5, d: 0.5 }] }); was = await seen(); await setDur(p, 4, 'keep'); await del(); await setDur(p, 8, 'keep'); same(await seen(), was, 'pulled to'); noErrors(p);
+});
+check('UX2 round 2 focus: the assistant\'s focus change always gets there by the shot\'s last frame (A8, S8)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const r = await p.evaluate(() => { const S = window.__shotref, out = []; for (const [t, over] of [[4.99, 0.5], [4.7, 2], [2, 0.5], [0, 0.001]]) { const q = S.ai.run('set_focus', { focus_on: 'Ann', pulls: [{ to: 'Bo', t, over }] }); S.ai.finish(); const l = (Math.round(5 * 24) - 1) / 24, x = (S.state.camera.pulls || [{}])[0]; out.push({ ok: q.ok, end: x.t + x.d, t: x.t, d: x.d, l, at: S.focus.at(l), bo: S.focus.at(l, 'bo') }); } return out; });
+  ok(r.every(q => q.ok && q.end <= q.l + 1e-6 && q.d >= 1 / 24 - 1e-6 && near2(q.at, q.bo)), JSON.stringify(r)); ok(near2(r[2].t, 2) && near2(r[2].d, 0.5), 'one that fits stays: ' + JSON.stringify(r[2])); noErrors(p);
+});
+check('UX2 round 2 focus: an assistant\'s move that gives only metres at a later key follows the aim until then (A9)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const r = await p.evaluate(() => { const S = window.__shotref, a = S.state.objects.find(o => o.id === 'ann'); a.keys = [[0, 0], [1, 3], [2, 0]].map(([t, z]) => ({ t, p: [-0.8, 0, z], r: [0, 0, 0], s: [1, 1, 1] })); S.changed(true, true); const K = (t, m = {}) => ({ t, position: [0, 1.6, 7], ...m }); const q = S.ai.run('set_camera_move', { look_at: 'Ann', keys: [K(0), K(2), K(4, { focus: 2 })] }); S.ai.finish();
+    return { ok: q.ok, text: q.text, on: [0, 0.5, 1, 1.5, 2].map(t => S.focus.at(t)), aim: [0, 0.5, 1, 1.5, 2].map(t => { const e = S.evalCam(t); return Math.hypot(...e.p.map((v, i) => v - e.tg[i])); }), last: [S.focus.at(4), S.focus.at(4.9)] }; });
+  ok(r.ok && r.aim[2] < r.aim[0] - 1.5, 'setup: ' + JSON.stringify(r)); ok(r.on.every((v, i) => near2(v, r.aim[i], 0.03)), 'the aim: ' + JSON.stringify(r)); ok(r.last.every(v => near2(v, 2)), 'and 2 m from 4 s on: ' + r.last); noErrors(p);
+});
+check('UX2 round 2 focus: halfway through a focus change a new shot and the picture\'s prompt have the distance that is sharp then (A10, S10)', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.focus.start('ann'); S.focus.pull(1, 'bo', 2); S.setT(2); }); await settle(p, 150);
+  const r = await p.evaluate(() => { const S = window.__shotref; return { at: S.focus.at(2), ends: [S.focus.at(1), S.focus.at(3)], line: S.focus.blurLine(2), after: S.focus.blurLine(3.5) }; }); ok(r.at > r.ends[0] + 0.5 && r.at < r.ends[1] - 0.5, 'setup: ' + JSON.stringify(r)); ok(r.line.includes('The focus is on a spot ' + +r.at.toFixed(1) + ' m from the camera.') && /The focus is on Bo\./.test(r.after), 'the prompt: ' + JSON.stringify(r));
+  for (const ai of [false, true]) { await p.evaluate(ai => { const S = window.__shotref; if (ai) { S.ai.run('add_shot', { name: 'Next' }); S.ai.finish(); } else S.newShot(false); }, ai); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.shots.length) === 2 && near2(await p.evaluate(() => window.__shotref.focus.at(0)), r.at, 0.03) && !(await r1Cam(p)).pulls, (ai ? 'the assistant\'s' : 'the') + ' new shot: ' + JSON.stringify([await r1Cam(p), r.at])); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.setT(2); }); await settle(p, 200); }
+  noErrors(p);
+});
+check('UX2 round 2 focus: the video prompt tells a fixed distance, one that changes with the camera\'s keys, and how far somebody hidden is (S10, A13)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const line = async o => { await r2Cam(p, o); return p.evaluate(() => window.__shotref.focus.blurLine()); };
+  let s = await line({ auto: false, base: { p: [0, 1.6, 6], tg: [0, 1.4, 0], f: 50, roll: 0, fd: 3 } }); ok(/The focus is on a spot 3 m from the camera\./.test(s), 'fixed: ' + s); ok(/a spot 3 m from/.test(await p.evaluate(() => window.__shotref.focus.blurLine(1))), 'in a picture too');
+  s = await line({ keys: r2Keys([[0, 3], [2, 6], [4, 6]]) }); ok(/The focus is on a spot 3 m from the camera; at 2(\.\d)? s it reaches a spot 6 m away\./.test(s), 'by key: ' + s); s = await line({ keys: [], auto: true }); ok(!/The focus/.test(s), 'the aim says nothing: ' + s);
+  s = await p.evaluate(() => { const S = window.__shotref; S.focus.start('bo'); S.state.objects.find(o => o.id === 'bo').visible = false; S.changed(true, true); return [S.focus.blurLine(), S.focus.at(0)]; }); ok(s[0].includes('The focus is on a spot ' + +s[1].toFixed(1) + ' m from the camera.') && !/Bo/.test(s[0]), 'hidden: ' + s); noErrors(p);
+});
+check('UX2 round 2 focus: a new move from a picture with its own focus keeps the fixed distance of the video (S5)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const go = async (tool, input) => { await cam2Mode(p, false); await r2Cam(p, { keys: r2Keys([[0, 3], [4, 3]]), auto: false }); await cam2Mode(p, true); await p.evaluate(() => { window.__shotref.setT(1); window.__shotref.focus.start(8); }); return p.evaluate(([tool, input]) => { const S = window.__shotref, own = S.focus.at(1); let q = { ok: true }; if (tool) { q = S.ai.run(tool, input); S.ai.finish(); } else S.applyMove('dollyIn'); S.still.set(false); return { own, ok: q.ok, on: [0, 2, 4].map(t => S.evalCam(t).fd), at: [0, 2, 4].map(t => S.focus.at(t)) }; }, [tool, input]); };
+  for (const [w, ...a] of [['the panel'], ['the assistant', 'set_camera_move', { preset: 'dollyIn' }], ['its own keys', 'set_camera_move', { keys: [{ t: 0, position: [0, 1.6, 7], aim: [0, 1, 0] }, { t: 4, position: [0, 1.6, 5] }] }]]) { const r = await go(...a); ok(r.own === 8 && r.ok, 'setup: ' + JSON.stringify(r)); ok(r.at.every(v => near2(v, 3)), w + ': ' + JSON.stringify(r)); }
+  noErrors(p);
+});
+check('UX2 round 2 focus: an end cut off by one frame stays hidden: a size at the end is keyed at the end you see, and a stretch leaves it past the end (S7)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const last = 119 / 24, cut = async (more = {}) => { await r2Cam(p, { duration: 5, keys: r2Keys([[0, 6], [2, 6], [last, 6]], more) }); await p.evaluate(l => { const S = window.__shotref; S.state.objects.find(o => o.id === 'ann').keys = [0, l].map((t, i) => ({ t, p: [-0.8, 0, i], r: [0, 0, 0], s: [1, 1, 1] })); S.changed(true, true); document.activeElement.blur(); document.querySelector('#inDur').value = 5; }, last); await settle(p, 200); await setDur(p, 4.96, 'keep'); ok(near2(await r1Last(p), 118 / 24, 1e-6), 'setup'); };
+  const frame = () => p.evaluate(() => { const S = window.__shotref, k = S.state.camera.keys, e = S.evalCam(k[k.length - 1].t); S.cam2.frameIn('end', { p: [e.p[0] + 1, e.p[1], e.p[2]], tg: e.tg }); S.changed(true, true); return JSON.parse(JSON.stringify(k)); });
+  for (const open2 of [false, true]) { await cut(); const was = (await r1Cam(p)).keys; if (open2) await r1Reopen(p); const k = await frame(); ok(k.length === 4 && near2(k[2].t, 118 / 24, 1e-6) && canon(k[3].p) === canon(was[2].p) && near2(k[3].t, last, 1e-6), (open2 ? 'opened again: ' : 'framed: ') + JSON.stringify(k.map(x => [x.t, x.p]))); }
+  for (const sp of [{}, { sp: 1 }]) { await cut(sp); await setDur(p, 8, 'fit'); let e = await r1Last(p); const z = async () => [(await r1Cam(p)).keys[2].t, (await tsOf(p, 'ann')).k[1]]; ok((await z()).every(t => t > e + 1e-6), 'stretched: ' + JSON.stringify([await z(), e])); await setDur(p, 4.96, 'fit'); e = await r1Last(p); ok((await z()).every(t => t > e + 1e-6), 'and back: ' + JSON.stringify([await z(), e])); await setDur(p, 5, 'keep'); ok((await z()).every(t => near2(t, last, 1e-4)) && !('cutEnd' in await r1Cam(p)), 'the frame back: ' + JSON.stringify([await z(), await r1Cam(p)])); }
+  /* an older file's rounding is no cut: its last key belongs to the last frame, as before */
+  await r2Cam(p, { duration: 5, keys: r2Keys([[0, 6], [5, 6]]) }); const k = await frame(); ok(k.length === 2 && k[1].t === 5, 'a frame over in an older file: ' + JSON.stringify(k.map(x => x.t))); noErrors(p);
+});
+check('UX2 round 2 focus: Preview of a focus change ends inside the shot after another frame rate, Undo and a new project (S13)', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.setFps(60); S.focus.start('ann'); S.focus.pull(1, 'bo', 0.5); }); await settle(p, 200);
+  const start = async () => { await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; S.setT((Math.round(s.duration * s.fps) - 1) / s.fps); }); await p.click('[data-role=pull-preview]'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.playing), 'setup: it plays'); }, end = async what => { await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 6000 }).catch(() => {}); const r = await p.evaluate(() => [window.__shotref.playing, window.__shotref.T, window.__shotref.state.settings.fps]); ok(!r[0] && r[1] <= await r1Last(p) + 1e-6 && Math.abs(r[1] * r[2] - Math.round(r[1] * r[2])) < 1e-6, what + ': ' + r + ' / ' + await r1Last(p)); };
+  await start(); await p.evaluate(() => window.__shotref.setFps(24)); await end('another frame rate'); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 3; S.changed(true, true); S.state.settings.duration = 9; S.changed(true, true); }); await start(); await p.evaluate(() => window.__shotref.undo()); await end('Undo'); await start(); await p.evaluate(() => window.__shotref.newProject(true)); await settle(p, 300); if (await p.isVisible('#mConfirm')) await p.click('#cfYes').catch(() => {}); await settle(p, 300); await end('a new project'); noErrors(p);
+});
+
+/* UX2 clear layout. Exercise the visible controls, including an empty and an occupied set. */
+const layoutTab = async (p, k) => { await p.click('#rightTabs [data-rt=' + k + ']'); await settle(p, 220); };
+const layoutHeads = p => p.$$eval('#props>.sec>h3', hs => hs.map(h => h.firstChild.textContent));
+check('UX2 panels 15 16 31: one person, two changes and the exact pose picker when the box is off', async ({ open }) => {
+  const p = await askOpen(open); await layoutTab(p, 'settings');
+  ok((await layoutHeads(p)).slice(0, 3).join() === 'Appearance,Doing now,Position', (await layoutHeads(p)).join());
+  ok(!await p.isVisible('#props .posegrid') && await p.locator('#props .doing [data-change]').count() === 2, 'no second set of poses');
+  await p.click('[data-change=look]'); await settle(p, 250); ok((await askLabels(p)).includes('The camera'), 'look targets');
+  await askEsc(p); await p.click('[data-change=action]'); await settle(p, 220); ok((await askLabels(p)).includes('Wave'), 'all actions');
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); await settle(p, 250);
+  await p.click('[data-change=action]'); await p.click('.posegrid button:text-is("Wave")'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.objects.find(x => x.id === 'w').opts.pose === 'wave'), 'at the playhead'); noErrors(p);
+});
+check('UX2 panels 20 26 31: Scene holds the selection, Words stays open and a new subject starts at the top', async ({ open }) => {
+  const p = await askOpen(open);
+  const name = '🎬 مرحبا <b>name</b>'.repeat(15);
+  await p.evaluate(name => { const S = window.__shotref; S.state.objects.find(x => x.id === 'w').name = name; S.changed(true, true); }, name); await settle(p, 250);
+  ok(await p.isVisible('#words') && await p.getAttribute('[data-rt=settings]', 'data-tip') === name && !await p.$('[data-rt=settings] b'), 'safe name');
+  await layoutTab(p, 'scene'); ok((await layoutHeads(p))[0] === 'Scene look' && await p.isVisible('.wxstrip'), 'weather without clearing');
+  await layoutTab(p, 'settings'); await p.evaluate(() => { const S = window.__shotref; document.querySelector('#right').scrollTop = 450; S.select('m', 'single'); }); await settle(p, 250);
+  ok(await p.evaluate(() => !document.querySelector('#right').scrollTop), 'back at top');
+  await p.evaluate(() => window.__shotref.select('w', 'toggle')); await settle(p, 220); ok(await p.innerText('[data-rt=settings]') === '2 items', 'pair');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 220); ok(!await p.isVisible('[data-rt=settings]') && await p.isVisible('[data-rt=scene]'), 'empty selection'); noErrors(p);
+});
+check('UX2 panels 33 34: framing groups and a live lens', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.select('camera'); S.setPref('camTab','shot'); }); await layoutTab(p,'settings');
+  ok((await layoutHeads(p))[0] === 'Framing' && (await p.locator('.posehead').allTextContents()).join() === 'Size,Angle,Two people', 'framing groups');
+  await p.click('#props button:text-is("Lens")'); await p.click('#props button:text-is("85mm")'); await settle(p, 300);
+  ok(await p.innerText('#props .chips button[aria-pressed=true]') === '85mm', '85 only'); noErrors(p);
+});
+check('UX2 panels 36 37: one Fog slider and a night clock that yields to a hand change', async ({ open }) => {
+  const p = await askOpen(open); await layoutTab(p, 'scene'); await p.click('#props button:has-text("Night")'); await settle(p, 250);
+  if (await p.getAttribute('[data-role=scene-more]', 'aria-expanded') === 'false') await p.click('[data-role=scene-more]'); await settle(p, 300);
+  ok(await p.locator('#props [aria-label=Fog]').count() === 1 && /22:00.*Moonlight/s.test(await p.innerText('#props')), await p.innerText('#props'));
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.sunEl = 14; S.changed(true,true); }); await settle(p, 220); ok((await p.innerText('#props')).includes('Custom'), 'custom light'); noErrors(p);
+});
+check('UX2 panels 53: material codes are unnamed, meaningful material names stay', async () => {
+  const { partName } = await import('../src/paint.js');
+  ok(['a1a1a1', '#a1a1a1', 'A1a1a', 'ff0000.001'].every(v => !partName(v)) && partName('Leather') === 'Leather', 'colour names');
+  /* a word made of a to f is a word: a colour code has a # or a digit (UX2 fix C Q17) */
+  for (const [n, want] of [['Facade', 'Facade'], ['Decade', 'Decade'], ['facade.001', 'Facade'], ['Bed', 'Bed'], ['#facade', null], ['#abc', null], ['fac4de', null], ['ffffff80', null]]) ok(partName(n) === want, n + ': ' + partName(n));
+});
+
+check('UX2 box 17 21: slim choices, live typed seconds, one click, Esc, empty and undo', async ({ open }) => {
+  const p = await askOpen(open), slim = () => p.isVisible('#askAll');
+  ok(await slim() && (await p.locator('#askBox').boundingBox()).height < 62, 'one line');
+  await p.click('#askSlim button:has-text("Wave")'); await settle(p, 250);
+  const before = await p.evaluate(() => window.__shotref.history.length);
+  await p.fill('#askFoot input','2'); await settle(p, 200);
+  /* The gesture preview starts 0.6 s before the selected time. */
+  ok((await askGhost(p)).play.t0 === 1.4 && (await askSaid(p)).endsWith('at 2 s') && await p.evaluate(() => window.__shotref.history.length) === before, 'preview only');
+  await askDoIt(p); ok(await slim() && (await objOf(p,'w')).acts.some(a => a.pose === 'wave' && a.t === 2), 'first click');
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 250); ok(!(await objOf(p,'w')).acts?.length, 'undo');
+  await p.click('#askAll'); await p.keyboard.press('Escape'); await settle(p, 200); ok(await slim(), 'Esc');
+  await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 350); ok(!await slim() && await p.isVisible('#askOpts'), 'empty'); noErrors(p);
+});
+check('UX2 box 27 31 35: tool names, cast first and an edit button outside a stable camera row', async ({ open }) => {
+  const p = await askOpen(open);
+  await askLoad(p, (s,O) => { s.objects.unshift(O('floor','plane','Floor',0,0),O('pet','animal','Cat',0,1)); }, null);
+  const labels = await askTiles(p); ok(labels.slice(0,3).join() === 'Man 1,Woman 1,Cat' && labels.at(-1) === 'Length and size…', labels.join());
+  await askPick(p,'Camera…'); const first = await askLabels(p);
+  await askPick(p,'Move…','Dolly in'); await askDoIt(p);
+  await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 250); await openActions(p);
+  ok(await p.isVisible('#askEdit') && (await askLabels(p)).join() === first.join(), 'camera order'); noErrors(p);
+});
+check('UX2 box 19 ideas 1 3: two people talk sitting, preview then three shots, one undo and frame both', async ({ open }) => {
+  const p = await askOpen(open);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); const ps = S.state.objects.filter(o => o.type === 'person'); S.select(ps[0].id,'single'); S.newShot(); S.newShot(); S.switchShot(S.state.shots[0].id); S.select(ps[0].id,'single'); S.select(ps[1].id,'toggle'); }); /* (two shots after this one) */ await settle(p, 350);
+  const count = () => p.evaluate(() => window.__shotref.state.shots?.length || 1), whole = () => p.evaluate(() => window.__shotref.projectText()).then(t => canon(JSON.parse(t).state)), order = () => p.evaluate(() => window.__shotref.state.shots.map(s => s.id)); const before = await whole(); /* (before the first preview: UX2 fix D R12) */
+  await askPick(p,'Talk to each other'); await p.click('#askRows button:text-is("sit")'); await p.click('#askRows button:text-is("All three, as shots")'); await settle(p, 300);
+  const was = await order(); ok(await count() === 3 && !(await p.isDisabled('[data-role=ask-do]')), 'preview: ' + await askSaid(p)); await askEsc(p); ok(await whole() === before, 'Cancel leaves everything as it was before the first preview');
+  await askPick(p,'Talk to each other'); await p.click('#askRows button:text-is("sit")'); await p.click('#askRows button:text-is("All three, as shots")'); await settle(p, 300); await askDoIt(p); const made = await order(), after = await whole();
+  ok(made.length === 5 && made[0] === was[0] && made[3] === was[1] && made[4] === was[2], 'the two angles come right after this shot: ' + made + ' was ' + was);
+  ok(await count() === 5 && await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').every(o => o.opts.seated && /talk/.test(o.opts.pose) && o.opts.lookAt)), 'seated dialogue');
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 250); ok(await whole() === before, 'one undo, and everything is as it was'); await p.evaluate(() => window.__shotref.redo()); await settle(p, 250); ok(await whole() === after, 'redo brings all of it back'); await p.evaluate(() => window.__shotref.undo()); await settle(p, 250);
+  await askPick(p,'Frame both','Close'); ok(!await p.isDisabled('[data-role=ask-do]'), 'choose size'); await askDoIt(p); noErrors(p);
+});
+check('UX2 box 44: choose a driver or nobody before driving', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s,O) => { s.objects = [s.objects[0],O('auto','car','Car',0,0)]; }, 'auto');
+  await askPick(p,'Drive…'); ok((await askLabels(p)).join() === 'Man 1,Nobody', 'driver first');
+  await askPick(p,'Man 1','Straight ahead'); ok(!(await objOf(p,'m')).opts.seated, 'preview'); await askDoIt(p);
+  ok((await objOf(p,'m')).opts.seated === 'auto' && (await objOf(p,'auto')).keys.length >= 2, 'driving'); const seat = await p.evaluate(() => { const S = window.__shotref, end = S.state.objects.find(o => o.id === 'auto').keys.slice(-1)[0].t; return [0, end].map(t => { const m = S.state.objects.find(o => o.id === 'm'), c = S.shownObj('auto', t), a = S.shownObj('m', t), y = -c.r[1] * Math.PI / 180, dx = a.p[0] - c.p[0], dz = a.p[2] - c.p[2]; return { pose: S.poseAt(m, t), x: dx * Math.cos(y) + dz * Math.sin(y), z: -dx * Math.sin(y) + dz * Math.cos(y) }; }); });
+  ok(seat.every(q => q.pose === 'drive' && q.x > 0.2 && q.x < 0.6 && Math.abs(q.z) < 0.8), 'at the wheel, front left, from start to end: ' + JSON.stringify(seat)); noErrors(p);
+});
+check('UX2 box idea 5: enter from picture left, Cancel or keep a path', async ({ open }) => {
+  const p = await askOpen(open); await askPick(p,'Enter…'); ok(await p.isVisible('#askRows') && !(await objOf(p,'w')).keys.length, 'only preview'); await askEsc(p);
+  ok(!(await objOf(p,'w')).keys.length, 'Cancel'); await askPick(p,'Enter…'); await askDoIt(p);
+  ok((await objOf(p,'w')).keys.length >= 2, 'entry'); noErrors(p);
+});
+
+check('UX2 view 18: a split path keeps its camera, panels can be reopened, resizing restores the layout', async ({ open }) => {
+  const p = await open(); await settle(p, 250);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setView('editor'); S.select('camera'); S.applyMove('orbitL'); S.line.open(); });
+  await p.click('#bSplit'); await settle(p, 350);
+  if (!await p.isVisible('#stopRow')) await p.click('#lineBar .stops');
+  for (const [width, height] of [[1424,835],[1280,720],[1024,700],[1100,700],[1920,1080]]) {
+    await p.setViewportSize({ width, height }); await settle(p, 450);
+    const c = await p.locator('#camFrame').boundingBox(), b = await p.locator('#lineBar').boundingBox();
+    ok(c.width >= 318 && c.height >= 178 && b.x + b.width < c.x && b.y + b.height <= (await p.locator('#stopRow').boundingBox()).y, JSON.stringify([width,c,b]));
+    ok(await p.isVisible('#rightStrip') === (width < 1200), 'fold ' + width);
+    if (width === 1024) { await p.click('#rightStrip'); await settle(p, 200); ok(await p.isVisible('#props'), 'open'); await p.click('#rightClose'); }
+  }
+  noErrors(p);
+});
+check('UX2 view 28: placing hides the model drawer and Back restores this same search', async ({ freshContext }) => {
+  const p = await drawerPage(freshContext); await p.evaluate(() => { window.__reply = q => ({ ok:true, results:[{ id:'1', title:q, site:'polypizza' }] }); });
+  await p.fill('#fmQ','chair'); await p.press('#fmQ','Enter'); await p.waitForSelector('.fmTile:not(.ghost)');
+  const before = await drawerSees(p); await p.evaluate(() => window.fm.fold()); ok(!await p.isVisible('#fmQ'), 'clear floor');
+  await p.evaluate(() => window.fm.open()); ok(await p.inputValue('#fmQ') === 'chair' && canon(await drawerSees(p)) === canon(before), 'no new search'); noErrors(p);
+});
+check('UX2 view 29: item tools avoid names and the camera picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setView('editor'); S.select(S.state.objects.find(o => o.type === 'person').id,'single'); }); await settle(p, 400);
+  const checkBar = () => p.evaluate(() => { const r = document.querySelector('#selBar').getBoundingClientRect();
+    return r.width > 0 && [...document.querySelectorAll('#pipFrame,.lbl3d')].every(e => { const q = e.getBoundingClientRect(); return !q.width || q.bottom <= r.top || q.top >= r.bottom || q.left >= r.right || q.right <= r.left; }); });
+  ok(await checkBar(), 'single');
+  await p.setViewportSize({width:1280,height:720}); await settle(p,400);
+  ok(await checkBar() && await p.evaluate(() => { const b=document.querySelector('#selBar').getBoundingClientRect(), l=document.querySelector('.lbl3d.sel').getBoundingClientRect(); return b.bottom < l.top || b.right < l.left || b.left > l.right; }), 'clear of the selected person as well as their name');
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.filter(o => o.type === 'person')[1].id,'toggle'); }); await settle(p, 300); ok(await checkBar(), 'pair'); noErrors(p);
+});
+check('UX2 view 30 32: View by keyboard, Preferences directly, Help has the demo', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.focus('#bViewMenu'); await p.keyboard.press('Enter'); await p.keyboard.press('Home');
+  ok(await p.evaluate(() => document.activeElement.dataset.cmd === 'reset'), 'first item that works (nothing is selected, so nothing to zoom to)'); await p.keyboard.press('Escape'); /* (reached with the arrows: Tab leaves the menu, UX2 fix C Q11) */
+  ok(await p.evaluate(() => document.activeElement.id === 'bViewMenu'), 'returns');
+  await menuCmd(p,'#bViewMenu','snap'); await p.click('#bViewMenu'); ok(await p.getAttribute('#ctxMenu [data-cmd=snap]', 'aria-checked') === 'true', 'snap'); await p.keyboard.press('Escape');
+  await p.click('#bMenu'); ok(await p.isVisible('#mSettings') && await p.innerText('#mSettingsT') === 'Preferences', 'direct'); await p.keyboard.press('Escape');
+  await p.click('#bHelp'); ok(await p.isVisible('#ctxMenu [data-cmd=demo]'), 'demo'); noErrors(p);
+});
+
+check('UX2 idea 6: reverse keeps the same side, makes one independent shot after this one and undoes together', async ({ open }) => {
+  const p = await cam2Open(open);
+  await p.evaluate(() => window.__shotref.setPref('askBox', false));
+  await p.selectOption('#props .row:has-text("Person") select', 'w'); await cam2Size(p,'Over shoulder');
+  const before = await cam2Now(p);
+  ok(await p.isVisible('#bReverse') && /Man 1.*Woman 1/.test(await p.textContent('#reverseInfo')), 'names even with the box off');
+  await p.focus('#bReverse'); await p.keyboard.press('Enter'); await settle(p,450);
+  const after = await cam2Now(p), shots = await p.evaluate(() => window.__shotref.state.shots);
+  ok(shots.length === 2 && canon(shots[0].camera.base) === canon(before.base) && after.n === before.n + 1, 'original unchanged');
+  ok(after.e.p[2] * before.e.p[2] > 0 && after.e.p[0] > 0.7 && after.e.tg[0] < -0.6 && after.e.f === before.e.f, JSON.stringify([before.e,after.e]));
+  await p.click('#bUndo'); await settle(p,300); ok(canon((await cam2Now(p)).base) === canon(before.base),'undo');
+  await p.click('#bRedo'); await settle(p,300); ok(canon((await cam2Now(p)).base) === canon(after.base),'redo');
+  await cam2Mode(p,true); ok(!await p.isVisible('#bReverse'),'no new video shot in Still'); noErrors(p);
+});
+check('UX2 idea 6: framing from the box, a changed frame and a missing person', async ({ open }) => {
+  const p = await cam2Open(open);
+  await askMake(p,'Frame someone…','Over the shoulder','Woman 1');
+  ok(await p.isVisible('#bReverse'), 'also from the box');
+  await cam2Size(p,'Medium'); ok(!await p.isVisible('#bReverse'),'no stale angle');
+  await cam2Size(p,'Over shoulder'); ok(await p.isVisible('#bReverse'),'back');
+  await p.evaluate(() => window.__shotref.select('m')); await p.click('#props [data-role="frame-cam"]'); await settle(p,300);
+  ok(!await p.isVisible('#bReverse'), 'picking a new face is not a committed reverse');
+  await cam2Size(p,'Over shoulder'); ok(await p.isVisible('#bReverse'),'new pair committed');
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o=>o.id==='m').visible=false; S.changed(true,true); });
+  await settle(p,350); ok(!await p.isVisible('#bReverse'),'no hidden partner');
+  await p.click('#bUndo'); await settle(p, 350); ok(await p.isVisible('#bReverse'), 'shown again'); await p.evaluate(() => { document.activeElement.blur(); window.__shotref.select('w', 'single'); }); await p.keyboard.press('Delete'); await settle(p, 350);
+  ok(await objOf(p, 'w') === null && !await p.isVisible('#bReverse'), 'somebody deleted'); await p.click('#bUndo'); await settle(p, 350); ok(await p.isVisible('#bReverse'), 'and back with undo'); noErrors(p);
+});
+
+check('UX2 box 19: same pose lists complete choices, walk side by side and a pending preview stays up', async ({ open }) => {
+  const p = await askOpen(open);
+  await p.evaluate(() => { const S = window.__shotref; S.select('m','toggle'); }); await settle(p,300);
+  await askPick(p,'Same pose…'); ok((await askLabels(p)).includes('Wave') && (await askLabels(p)).includes('Talk') && (await askLabels(p)).includes('Point'), 'named choices');
+  await askPick(p,'Wave'); const before = await p.evaluate(() => window.__shotref.history.length);
+  const b = await p.locator('#c').boundingBox(); await p.mouse.click(b.x + 80, b.y + b.height / 2); await settle(p,300);
+  ok(await p.isVisible('[data-role=ask-do]') && (await askGhost(p)).figures === 2,'pending until confirmed');
+  await askDoIt(p); ok((await objOf(p,'m')).opts.pose === 'wave' && (await objOf(p,'w')).opts.pose === 'wave' && await p.evaluate(() => window.__shotref.history.length) === before+1,'both in one step');
+  await p.evaluate(() => { const S = window.__shotref; S.undo(); S.select('w','single'); S.select('m','toggle'); }); await settle(p,300);
+  await askPick(p,'Talk to each other'); await p.click('#askRows button:text-is("walk side by side")'); await settle(p,300); ok(!await p.isDisabled('[data-role=ask-do]'), await askSaid(p)); await askDoIt(p);
+  const ends = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').map(o => o.keys.at(-1).p));
+  ok(Math.abs(Math.hypot(ends[0][0]-ends[1][0],ends[0][2]-ends[1][2])-1.1)<.05,'together '+JSON.stringify(ends)); noErrors(p);
+});
+check('UX2 box 31: length and size offers the output size and keeps it on undo', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.select(null)); await settle(p,200);
+  const size = () => p.evaluate(() => window.__shotref.state.settings.size), old = await size();
+  await askPick(p,'Length and size…'); ok((await askLabels(p)).includes('Size…'), 'output sizes'); await askPick(p,'Size…','720p'); ok(await size()===old,'preview only');
+  await askDoIt(p); ok(await size()===1280,'720p'); await p.click('#bUndo'); await settle(p,250); ok(await size()===old,'restored'); noErrors(p);
+});
+
+check('UX2 view 28: real placement flow with a local model and a stand-in desktop search', async ({ freshContext, fixtures }) => {
+  const fc = await freshContext();
+  const bytes = fs.readFileSync(path.join(fixtures,'cube.glb')).toString('base64');
+  await fc.ctx.addInitScript(FAKE_DESKTOP + '(' + (data => {
+    const model = { id:'busstop', site:'polypizza', title:'Bus stop', licence:'CC0', free:true, creator:'Fixture' };
+    window.__queries = []; window.shotrefDesktop.models = {
+      search: async q => { window.__queries.push(q); return { ok:true, total:1, results:[model] }; },
+      status:async () => ({ok:true}), thumb:async () => null, onProgress() {},
+      get:async () => ({ok:true, model, bytes:Uint8Array.from(atob(data), c=>c.charCodeAt(0)).buffer})
+    };
+  }).toString() + ')(' + JSON.stringify(bytes) + ')');
+  const p = await fc.open(); await settle(p,400); await p.click('#bFindModel'); await p.fill('#fmQ','bus'); await p.press('#fmQ','Enter'); await settle(p,500);
+  const before = await p.evaluate(() => [window.__shotref.state.objects.length,window.__queries.join()]);
+  await p.click('.fmTile[data-id=busstop]'); await p.waitForSelector('#modeBar button:text-is("Back to the search")');
+  ok(!await p.isVisible('#fmQ') && await p.evaluate(()=>window.__shotref.state.objects.length)===before[0]+1,'only the floor');
+  await p.click('#modeBar button:text-is("Back to the search")'); await settle(p,300);
+  ok(await p.isVisible('#fmQ') && await p.inputValue('#fmQ')==='bus' && canon(await p.evaluate(()=>[window.__shotref.state.objects.length,window.__queries.join()]))===canon(before),'same results without leaving the model behind'); noErrors(p);
+});
+
+check('UX2 box 17: with the box off, All actions opens for one action and returns to the selection', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox',false); S.changed(true,true); }); await settle(p,300);
+  const once = async () => { ok(!await p.isVisible('#askBox') && await p.isVisible('#props'), 'off'); await p.click('#props button:text-is("All actions…")'); await settle(p,250); ok(await p.isVisible('#askOpts'), 'open once'); };
+  await once(); await askPick(p,'Wave'); await askEsc(p); await once(); await askPick(p,'Wave'); await askTime(p,2); await askDoIt(p);
+  ok(!await p.isVisible('#askBox') && await p.isVisible('#props') && !(await p.evaluate(()=>window.__shotref.getPref('askBox'))) && (await objOf(p,'w')).acts.some(a=>a.pose==='wave' && a.t===2), 'stays off'); noErrors(p);
+});
+check('UX2 box 44: drive an empty car and undo without inventing a driver', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p,(s,O)=>{s.objects=[O('car','car','Car 1',0,0)];},'car');
+  await askPick(p,'Drive…'); ok((await askLabels(p)).join()==='Nobody','nobody available'); await askMake(p,'Nobody','Straight ahead');
+  ok((await objOf(p,'car')).keys.length>1 && await p.evaluate(()=>window.__shotref.state.objects.length)===1,'one car');
+  await p.click('#bUndo'); await settle(p,300); ok(!(await objOf(p,'car')).keys.length,'undo'); noErrors(p);
+});
+
+/* ---- UX2 round 3, focus: the last findings on focus changes and on what is hidden past a cut end (A and S: the reviewer's numbers) ---- */
+const r3Del = async (p, id) => { await p.evaluate(id => { document.activeElement.blur(); window.__shotref.select(id, 'single'); }, id); await p.keyboard.press('Delete'); await settle(p, 200); ok(!(await p.evaluate(id => window.__shotref.state.objects.some(o => o.id === id), id)), 'setup: deleted'); };
+const r3Fd = (p, ts) => p.evaluate(ts => ts.map(t => window.__shotref.focus.at(t)), ts);
+const r3Same = (a, b, w, e = 0.04) => ok(a.length === b.length && a.every((v, i) => near2(v, b[i], e)), w + ': ' + JSON.stringify([a, b]));
+const r3Way = (o = {}) => { const z = [0, 0, 0, 0, 0, 0], k = r2Keys([[0, 4], [5, 4]], { sp: 1 }); k[1].p = [0, 1.6, 4]; k[0].way = { id: 1, d: [[0, ...z, 0, 0, 0], [0.5, 0.4, 0, 0, 0, 0, 0, 0, 0, o.fd || 0], [1, ...z, 0, 0, 0]] }; k[1].wayIn = 1; return k; };
+check('UX2 round 3 focus: a size at the end you see never changes a stop hidden right after it, on a kept way either (A2, S1)', async ({ open }) => {
+  const p = await open(); await focusScene(p);
+  for (const by of ['frame', 'key']) { await r2Cam(p, { duration: 8, keys: r3Way() }); await settle(p, 200); await setDur(p, 6, 'keep'); await setDur(p, 5, 'keep'); const was = await r1Cam(p); ok(was.cutEnd && was.keys.length === 2 && was.keys[0].way, 'setup: ' + JSON.stringify(was));
+    const r = await p.evaluate(by => { const S = window.__shotref, l = 119 / 24, e = S.evalCam(l), mid = S.evalCam(2).p, q = { p: [e.p[0] + 1, e.p[1], e.p[2]], tg: e.tg }; S.setT(l); if (by === 'frame') S.cam2.frameIn('end', q); else S.writeCam({ p: q.p }, false); S.changed(true, true); return { want: q.p, at: S.evalCam(l).p, mid, mid2: S.evalCam(2).p, k: S.state.camera.keys.map(k => ({ t: k.t, p: k.p })) }; }, by);
+    const z = r.k[r.k.length - 1]; ok(near2(z.t, 5, 1e-6) && canon(z.p) === canon(was.keys[1].p), by + ': the hidden stop stays: ' + JSON.stringify(r.k)); ok(r.want.every((v, i) => near2(v, r.at[i])), by + ': framed: ' + JSON.stringify(r)); }
+  noErrors(p);
+});
+check('UX2 round 3 focus: what a cut hides stays hidden at another frame rate, and what is seen stays seen (A3, S3)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const pose = x => ({ p: [x, 0, 0], r: [0, 0, 0], s: [1, 1, 1] });
+  for (const [dur, f, fps] of [[1.1, 26, 60], [5.1, 122, 60], [5.09, 122, 30], [1.09, 26, 25]]) { await p.evaluate(() => { document.activeElement.blur(); window.__shotref.setFps(24); }); await p.evaluate(([f, a, b, c]) => { const o = window.__shotref.state.objects.find(o => o.id === 'ann'); o.keys = [{ t: 0, ...a }, { t: (f - 1) / 24, ...b }, { t: f / 24, ...c }, { t: (f + 1) / 24, ...a }]; o.acts = [{ t: 0.5, pose: 'point' }, { t: f / 24, pose: 'wave' }]; }, [f, pose(0), pose(1), pose(2)]);
+    await r2Cam(p, { duration: 8, keys: r2Keys([[0, 6], [f / 24, 6]]) }); await settle(p, 200); await setDur(p, dur, 'keep'); ok((await r1Last(p)) < f / 24 - 1e-6, 'setup ' + dur); await p.evaluate(n => window.__shotref.setFps(n), fps); await settle(p, 150);
+    const e = await r1Last(p), t = await tsOf(p, 'ann'), c = (await r1Cam(p)).keys, w = dur + ' s to ' + fps + ': ' + JSON.stringify([e, t, c.map(k => k.t)]); ok(t.k.length === 4 && t.a.length === 2 && t.k[1] <= e + 1e-6 && t.k[2] > e + 1e-6 && t.k[3] > t.k[2] && t.a[0] < e && t.a[1] > e + 1e-6 && c[1].t > e + 1e-6, w); }
+  /* a coarser rate: hidden ones close together never push each other back into the shot */
+  await p.evaluate(a => { const S = window.__shotref, o = S.state.objects.find(o => o.id === 'ann'); S.setFps(60); o.acts = []; o.keys = [0, 60, 66, 67, 68, 69].map((f, i) => ({ t: f / 60, ...a, p: [i, 0, 0] })); S.state.settings.duration = 1.1; S.state.camera.keys = []; S.changed(true, true); S.setFps(24); }, pose(0)); await settle(p, 150);
+  { const e = await r1Last(p), k = (await tsOf(p, 'ann')).k; ok(k.length === 6 && k[1] <= e + 1e-6 && k.slice(2).every((t, i) => t > e + 1e-6 && (!i || t > k[i + 1])), 'crowded: ' + JSON.stringify([e, k])); }
+  noErrors(p);
+});
+check('UX2 round 3 focus: somebody deleted leaves distances with moments of their own: an edit halfway keeps the rest, and the prompt tells the change (A5)', async ({ open }) => {
+  const p = await open(); await focusScene(p, { walk: true }); await p.evaluate(() => window.__shotref.focus.start('ann')); await r2Cam(p, { focusOn: 'ann', auto: false, keys: [] }); const ts = [0, 0.5, 1, 4, 4.5, 4.9], was = await r3Fd(p, ts); await r3Del(p, 'ann'); r3Same(await r3Fd(p, ts), was, 'kept');
+  const l = (await r1Cam(p)).fds, own = l.filter(k => !k.mid); ok(own.length >= 2 && own.length <= 6 && own[0].t === 0 && own.length < l.length, 'moments: ' + JSON.stringify(own)); ok(/at \d(\.\d+)? s it reaches a spot/.test(await p.evaluate(() => window.__shotref.focus.blurLine())), 'the prompt: ' + await p.evaluate(() => window.__shotref.focus.blurLine()));
+  await p.evaluate(() => { const S = window.__shotref; S.setT(2.5); S.writeCam({ fd: 3 }, true); }); const now = await r3Fd(p, [0, 2.5, 4.9]); r3Same(now, [was[0], 3, was[5]], 'edited halfway'); noErrors(p);
+});
+check('UX2 round 3 focus: somebody deleted after a cut keeps the hidden distances, also after the assistant\'s shorter length and when a car or a chair carries them (A6, A7, S4)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const ts = [0, 1, 3, 4.5, 5.5, 6.5, 7.5], cut = { panel: () => setDur(p, 4, 'keep'), assistant: () => p.evaluate(() => { const S = window.__shotref; ok2(S.ai.run('set_scene', { duration: 4 })); S.ai.finish(); function ok2(r) { if (!r.ok) throw new Error(r.text || r.error); } }) };
+  const walk = [[2, 0], [7, 3]].map(([t, z]) => ({ t, p: [-0.8, 0, z], r: [0, 0, 0], s: [1, 1, 1] }));
+  for (const [who, how] of [['walks', 'assistant'], ['rides', 'panel'], ['rides', 'assistant'], ['sits', 'panel']]) {
+    await focusScene(p); await p.evaluate(([who, walk]) => { const S = window.__shotref, a = S.state.objects.find(o => o.id === 'ann'); if (who === 'walks') { a.keys = walk; return; } const q = S.addObject('box', null, false, [-0.8, 0, 0]), x = S.state.objects.find(y => y.id === (q && q.id || q)) || S.state.objects[S.state.objects.length - 1]; x.id = 'cart'; x.name = 'Cart'; x.base.p = [-0.8, 0, 0]; x.keys = walk; if (who === 'rides') { a.parent = 'cart'; a.base.p = [0, 0, 0]; } else a.acts = [{ t: 0, pose: 'sit', at: { p: [0, 0, 0], yaw: 0, on: 'cart', seat: [0, 0, 0, 0] } }]; }, [who, walk]);
+    await r2Cam(p, { duration: 8, focusOn: 'ann', auto: false, keys: [] }); await settle(p, 200); const was = await r3Fd(p, ts); ok(was[2] - was[6] > 1, 'setup ' + who + ': ' + was); await cut[how](); ok(await p.evaluate(() => window.__shotref.state.settings.duration) === 4, 'setup: cut'); const known = (await r1Cam(p)).cutEnd; await r3Del(p, 'ann'); await setDur(p, 8, 'keep'); r3Same(await r3Fd(p, ts), was, who + ', ' + how); ok(known === true, who + ', ' + how + ': the cut is known');
+  }
+  noErrors(p);
+});
+check('UX2 round 3 focus: with the video\'s blur off, focus and blur chosen in Still leave its focus changes alone (A8, S6)', async ({ open }) => {
+  const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.focus.start('ann'); S.focus.pull(1, 'bo', 1); S.state.camera.dof.on = false; S.changed(true, true); });
+  for (const how of ['tick', 'assistant', 'panel']) { await cam2Mode(p, false); const was = await r1Video(p); await cam2Mode(p, true); if (how === 'tick') await p.locator('#props label', { hasText: 'Blur background' }).first().click(); else if (how === 'assistant') await p.evaluate(() => { const S = window.__shotref; S.ai.run('set_focus', { focus_on: 'Bo' }); S.ai.finish(); }); else await p.evaluate(() => window.__shotref.focus.start('bo'));
+    await settle(p, 250); ok(await r1Video(p) === was, how + ' changed the video: ' + was + ' / ' + await r1Video(p)); ok(await r1Still(p), how + ': the picture has its own'); await p.evaluate(() => { const S = window.__shotref; delete S.state.stillCams; S.changed(true, true); }); }
+  noErrors(p);
+});
+check('UX2 round 3 focus: a focus change that a later one has overtaken is over: a new shot follows who is sharp (A9, S11)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const r = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; c.focusOn = 'ann'; c.pulls = [{ from: 'ann', to: 9, t: 1, d: 4 }, { from: 9, to: 'bo', t: 2, d: 1 }]; S.changed(true, true); S.setT(3.5); const at = [S.focus.at(3.5), S.focus.at(3.5, 'bo')], line = S.focus.blurLine(3.5); S.newShot(false); const n = S.state.camera; return { at, line, on: n.focusOn, auto: n.dof.auto, pulls: n.pulls }; });
+  ok(near2(...r.at) && r.on === 'bo' && !r.pulls && !/a spot/.test(r.line), JSON.stringify(r)); noErrors(p);
+});
+check('UX2 round 3 focus: the assistant\'s focus changes near the end each happen, by the last frame, in a move too (A10, S10)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const l = 119 / 24, r = await p.evaluate(() => { const S = window.__shotref, get = () => JSON.parse(JSON.stringify(S.state.camera.pulls || [])); const a = S.ai.run('set_focus', { focus_on: 'Ann', pulls: [{ to: 'Bo', t: 4.93 }, { to: 'Ann', t: 4.98 }] }); S.ai.finish(); const two = get(), at = [117, 118, 119].map(f => [S.focus.at(f / 24), S.focus.at(f / 24, 'ann'), S.focus.at(f / 24, 'bo')]);
+    const K = (t, m = {}) => ({ t, position: [t / 9, 1.6, 7], aim: [0, 1.4, 0], ...m }); const b = S.ai.run('set_camera_move', { keys: [K(0), K(119 / 24), K(5, { focus: 2 })] }); S.ai.finish(); const one = get(); const c = S.ai.run('set_camera_move', { keys: [K(0, { focus_on: 'Ann' }), K(5, { focus_on: 'Bo' })] }); S.ai.finish(); return { ok: [a.ok, b.ok, c.ok, b.text], two, at, one, long: get() }; });
+  ok(r.ok[0] && r.ok[1] && r.ok[2], JSON.stringify(r.ok)); ok(r.two.length === 2 && r.two[1].t - r.two[0].t > 0.9 / 24 && r.two[1].t + r.two[1].d <= l + 1e-6, 'two of them: ' + JSON.stringify(r.two)); ok(near2(r.at[1][0], r.at[1][2]) && near2(r.at[2][0], r.at[2][1]), 'both get there: ' + JSON.stringify(r.at));
+  for (const q of [r.one, r.long]) ok(q.length === 1 && q[0].t + q[0].d <= l + 1e-6 && q[0].d >= 0.9 / 24, 'in a move: ' + JSON.stringify(q)); noErrors(p);
+});
+check('UX2 round 3 focus: the video prompt tells distance changes before a focus change, and says when the shot ends before the focus gets there (A14, S12)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const line = async o => { await r2Cam(p, o); return p.evaluate(() => window.__shotref.focus.blurLine()); };
+  let s = await line({ duration: 4, auto: false, keys: [], fds: [{ t: 0, fd: 2 }, { t: 2, fd: 6 }], pulls: [{ from: null, to: 'bo', t: 5, d: 0.5 }] }); ok(/on a spot 2 m from the camera; at 2(\.\d)? s it reaches a spot 6 m away\./.test(s), 'a pull past the end: ' + s);
+  s = await line({ duration: 8, auto: false, keys: [], fds: [{ t: 0, fd: 2 }, { t: 2, fd: 6 }], pulls: [{ from: null, to: 'bo', t: 5, d: 0.5 }] }); ok(/at 2(\.\d)? s it reaches a spot 6 m away, then at 5(\.\d)? s it shifts to/.test(s), 'before the pull: ' + s);
+  s = await line({ duration: 5, auto: false, keys: [], focusOn: 'ann', pulls: [{ from: 'ann', to: 'bo', t: 4, d: 2 }] }); ok(!/shifts to/.test(s) && /at 4(\.\d)? s it starts to shift toward .*reaching a spot \d+(\.\d)? m from the camera at the end/.test(s), 'cut off halfway: ' + s);
+  s = await line({ duration: 3, auto: false, keys: [], fds: [{ t: 0, fd: 2 }, { t: 6, fd: 8 }] }); const e = await r1Last(p), d = await p.evaluate(e => +window.__shotref.focus.at(e).toFixed(1), e); ok(s.includes('it reaches a spot ' + d + ' m away.'), 'still on its way: ' + s);
+  s = await line({ duration: 5, auto: false, keys: [], fds: [{ t: 0, fd: 3 }, { t: 6, fd: 3 }] }); ok(!/reaches/.test(s), 'one that stays: ' + s); noErrors(p);
+});
+check('UX2 round 3 focus: a distance that changes on the way between two equal stops outlives a new move (S5)', async ({ open }) => {
+  const p = await open(); await focusScene(p); const at = () => p.evaluate(() => [0, 1, 2, 2.5, 3, 4, 4.9].map(t => window.__shotref.evalCam(t).fd));
+  for (const how of ['static', 'dollyIn', 'ai']) { await r2Cam(p, { duration: 5, keys: r3Way({ fd: 3 }), auto: false }); const was = await at(); ok(was[3] > was[0] + 2, 'setup: ' + was); await p.evaluate(h => { const S = window.__shotref; S.setT(0); if (h === 'ai') { S.ai.run('set_camera_move', { preset: 'craneUp' }); S.ai.finish(); } else S.applyMove(h); }, how); await settle(p, 150); r3Same(await at(), was, how); ok((await r1Cam(p)).fds.filter(k => !k.mid).length >= 3, how + ': with moments of its own'); }
+  noErrors(p);
+});
+
+
+/* ==== UX review round 3: rest ==== */
+const r3Says = p => p.evaluate(() => window.__shotref.ask.lines().filter(l => l.kind === 'path').map(l => l.parts.map(x => x.text || x).join('')).join(' | '));
+const r3Field = (p, label, v) => p.evaluate(([label, v]) => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === label), i = r.querySelector('input'); i.value = v; i.dispatchEvent(new Event('change')); }, [label, v]).then(() => settle(p, 250));
+/* a GLB with one cube of 1 m, `node` merged into its node; at: where it is repeated (EXT_mesh_gpu_instancing); morph: a shape that makes it wider by 1 m, this much of it */
+const r3Cube = (node = {}, { at = null, morph = null } = {}) => {
+  const pos = [], idx = []; for (let i = 0; i < 8; i++) pos.push(i & 1 ? 0.5 : -0.5, i & 2 ? 1 : 0, i & 4 ? 0.5 : -0.5);
+  for (const [a, b, c, d] of [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]) idx.push(a, c, b, a, d, c);
+  const F = a => Buffer.from(new Float32Array(a).buffer), parts = [F(pos), Buffer.from(new Uint32Array(idx).buffer)], acc = [{ bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [-0.5, 0, -0.5], max: [0.5, 1, 0.5] }, { bufferView: 1, componentType: 5125, count: 36, type: 'SCALAR' }];
+  const mesh = { primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }, more = {}; let n = { mesh: 0, ...node };
+  if (at) { parts.push(F(at.flat())); acc.push({ bufferView: 2, componentType: 5126, count: at.length, type: 'VEC3' }); n.extensions = { EXT_mesh_gpu_instancing: { attributes: { TRANSLATION: 2 } } }; more.extensionsUsed = ['EXT_mesh_gpu_instancing']; }
+  if (morph != null) { parts.push(F(pos.map((v, i) => (i % 3 ? 0 : v)))); acc.push({ bufferView: 2, componentType: 5126, count: 8, type: 'VEC3', min: [-0.5, 0, 0], max: [0.5, 0, 0] }); mesh.primitives[0].targets = [{ POSITION: 2 }]; mesh.weights = [morph]; }
+  let o = 0; const views = parts.map(b => { const v = { buffer: 0, byteOffset: o, byteLength: b.length }; o += b.length; return v; }), bin = Buffer.concat(parts), u = (...n) => Buffer.from(new Uint32Array(n).buffer);
+  let J = Buffer.from(JSON.stringify({ asset: { version: '2.0' }, ...more, scene: 0, scenes: [{ nodes: [0] }], nodes: [n], meshes: [mesh], buffers: [{ byteLength: bin.length }], bufferViews: views, accessors: acc })); J = Buffer.concat([J, Buffer.alloc((4 - J.length % 4) % 4, 32)]);
+  return Buffer.concat([u(0x46546C67, 2, 28 + J.length + bin.length), u(J.length, 0x4E4F534A), J, u(bin.length, 0x004E4942), bin]);
+};
+check('UX2 round 3 rest: W held while another shot, take, mode, undo or project comes on screen steers only the camera it began on, until it is pressed again (A1, S7)', async ({ open }) => {
+  const cam = p => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state.camera, S.state.stillCams || null]); });
+  for (const how of ['shot', 'new shot', 'take', 'new take', 'still', 'undo', 'open']) {
+    const p = await cam2Open(open, {}); const file = await p.evaluate(() => window.__shotref.projectText());
+    await p.evaluate(how => { const S = window.__shotref; if (how === 'shot' || how === 'undo') { S.newShot(false); S.state.camera.base.p = [5, 1.6, 9]; S.changed(true, true); } if (how === 'take') { S.newTake(); } S.setView('camera'); document.activeElement && document.activeElement.blur(); }, how); await settle(p, 400);
+    const z0 = (await cam2Now(p)).e.p, n0 = (await cam2Now(p)).n; await p.keyboard.down('w'); await settle(p, 250); ok(cam2Dist((await cam2Now(p)).e.p, z0) > 0.05, how + ', setup: it steers'); let left = null;
+    if (how === 'shot') left = await p.evaluate(() => { const S = window.__shotref, id = S.state.shotId; S.switchShot(S.state.shots[0].id); return id; });
+    else if (how === 'new shot') await p.evaluate(() => window.__shotref.newShot(false));
+    else if (how === 'take') await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes.find(t => t.id !== S.state.takeId).id); });
+    else if (how === 'new take') await p.evaluate(() => window.__shotref.newTake());
+    else if (how === 'still') await p.evaluate(() => window.__shotref.still.set(true));
+    else if (how === 'undo') await p.evaluate(() => window.__shotref.undo());
+    else { await openFile(p, 'again.shotref', file); await p.evaluate(() => { window.__shotref.setView('camera'); document.activeElement && document.activeElement.blur(); }); }
+    const was = await cam(p); await settle(p, 200); await p.keyboard.down('w'); await settle(p, 200); await p.keyboard.down('w'); await settle(p, 200); /* (held down: the keyboard repeats it) */
+    ok(await cam(p) === was, how + ': the camera that came moved along: ' + was + ' ' + await cam(p)); await p.keyboard.up('w'); await settle(p, 150); ok(await cam(p) === was, how + ': nor when it is let go');
+    if (left) ok(await p.evaluate(([id, z]) => Math.hypot(...window.__shotref.state.shots.find(s => s.id === id).camera.base.p.map((v, i) => v - z[i])) > 0.05, [left, z0]), 'the shot it was steered on keeps it');
+    if (how === 'undo') { const c = await cam2Now(p); ok(cam2Dist(c.e.p, z0) < 1e-6 && c.n === n0, 'one undo takes the steering back: ' + JSON.stringify([c.e.p, z0, c.n, n0])); }
+    if (how !== 'open') { const a = (await cam2Now(p)).e.p; await p.keyboard.down('w'); await settle(p, 250); await p.keyboard.up('w'); await settle(p, 150); ok(cam2Dist((await cam2Now(p)).e.p, a) > 0.05, how + ': pressed again it steers'); }
+    noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: another start or end of a walk never takes what comes after it past what a file keeps (A4, S2)', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }]), times = async () => { await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.select(S.state.objects[0].id, 'single'); }); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); const b = p.locator('#props [data-role=walk-times] button'); if (await b.getAttribute('aria-expanded') !== 'true') await b.click(); await settle(p, 250); };
+  const look = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], n = S.normalize(JSON.parse(S.projectText())).state.objects[0], f = q => [q.keys.map(k => +k.t.toFixed(3)), (q.acts || []).map(a => a.pose + ' ' + +a.t.toFixed(3))]; return { now: f(o), again: f(n), last: (S.state.settings.duration * 24 - 1) / 24 }; });
+  await r2Path(p, 'Man 1', [r2Key(0, 0), r2Key(2, 3)], { acts: [{ t: 300, pose: 'talk' }, { t: 599, pose: 'wave' }] }); await times(); await r3Field(p, 'Ends at', '4.5'); let r = await look();
+  ok(r.now[0][1] === 4.5 && r.now[1].length === 2 && canon(r.again) === canon(r.now), 'Ends at: ' + JSON.stringify(r)); ok(parseFloat(r.now[1][1].slice(5)) > parseFloat(r.now[1][0].slice(5)) + 1, 'in their order: ' + JSON.stringify(r.now));
+  await r2Path(p, 'Man 1', [r2Key(0, 0), r2Key(300, 30), r2Key(599, 60)], { acts: [{ t: 599.5, pose: 'wave' }] }, 120); await times(); await r3Field(p, 'Starts at', '5'); r = await look();
+  ok(r.now[0].length === 3 && r.now[0][0] === 5 && r.now[1].length === 1 && canon(r.again) === canon(r.now), 'Starts at: ' + JSON.stringify(r)); ok(r.now[0][1] > r.last && r.now[0][2] > r.now[0][1], 'hidden stays hidden');
+  /* one that fits is moved as it is */
+  await r2Path(p, 'Man 1', [r2Key(0, 0), r2Key(2, 3)], { acts: [{ t: 100, pose: 'wave' }] }, 8); await times(); await r3Field(p, 'Starts at', '3'); r = await look(); ok(r.now[0].join() === '3,5' && r.now[1][0] === 'wave 103', 'one that fits: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 round 3 rest: a lens for a move with a kept way is the lens you get, also past what the lens can, and the same again changes nothing (A11, S9)', async ({ open }) => {
+  const z = [0, 0, 0, 0, 0, 0], way = (f, add) => { const k = cam2Keys(f, f).map(x => ({ ...x, sp: 1 })); k[0].way = { id: 1, d: [[0, ...z, 0, 0, 0], [0.5, ...z, add, 3, 0], [1, ...z, 0, 0, 0]] }; k[1].wayIn = 1; return k; };
+  const lens = p => p.evaluate(() => { const S = window.__shotref; return S.evalCam(S.T).f; }), all = p => p.evaluate(() => { const S = window.__shotref; return Array.from({ length: 120 }, (_, i) => S.evalCam(i / 24)).map(e => [e.f, e.roll]); });
+  for (const at of [2.5, 1.7]) {
+    let p = await cam2Open(open, { keys: way(40, -10) }, 'lens'); const set = f => p.evaluate(f => window.__shotref.cam2.setLens(f, true), f).then(() => settle(p, 200)); await p.evaluate(t => window.__shotref.setT(Math.round(t * 24) / 24), at); await settle(p, 200); const roll = (await all(p)).map(x => x[1]);
+    await set(300); ok(near2(await lens(p), 300, 0.1), at + ' s, 300 mm: ' + await lens(p)); await set(300); ok(near2(await lens(p), 300, 0.1), at + ' s, 300 mm again: ' + await lens(p)); await set(100); ok(near2(await lens(p), 100, 0.1), at + ' s, and 100 mm: ' + await lens(p)); ok((await all(p)).every((x, i) => near2(x[1], roll[i], 0.02)), 'the tilt on the way stays'); noErrors(p); await p.close();
+    p = await cam2Open(open, { keys: way(290, 40) }, 'lens'); await p.evaluate(t => window.__shotref.setT(Math.round(t * 24) / 24), at); await settle(p, 200); await p.evaluate(() => { const S = window.__shotref; for (const f of [280, 240, 220]) S.cam2.setLens(f, false); }); await set(200); const t = await toastText(p), l = (await all(p)).map(x => x[0]);
+    ok(near2(await lens(p), 200, 0.1) && /^200 mm/.test(t), at + ' s, 200 mm: ' + await lens(p) + ' ' + t); ok(Math.max(...l) < 200.5 && Math.min(...l) > 193, 'and nowhere longer than what was seen: ' + [Math.min(...l), Math.max(...l)]);
+    await p.evaluate(() => window.__shotref.undo()); await cam2Mode(p, true); await cam2Lens(p, '85mm'); await camTab(p, 'Shot'); await p.click('[data-role=picture-own] button:text-is("Use it for the video too")'); await settle(p, 300); await cam2Mode(p, false); ok(near2(await lens(p), 85, 0.1), 'Use it for the video too: ' + await lens(p)); noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: an answer keeps the moment it was asked about, for Try again and when an undo brings another shot (A12, S8)', async ({ open }) => {
+  let p = await r2Open(open, { keys: cam2Keys() }, 'shot', r2Walk); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); let was = await r1Video(p);
+  await p.evaluate(async () => { const S = window.__shotref; let n = 0; const ag = S.ai.agentWith(async () => (++n === 2 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'set_camera', input: { shot_size: 'medium', person: 'Man 1' } }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done' }] } }), { check: false }); await ag.ask('Reframe'); S.still.set(false); S.setT(0); await ag.ask('Go on', { continue: true }); }); await settle(p, 300);
+  let s = await r1Still(p); ok(await r1Video(p) === was && s && Math.abs(s.tg[0] - 3.17) < 0.3, 'Try again: ' + JSON.stringify(s)); noErrors(p); await p.close();
+  p = await r2Open(open, { keys: cam2Keys() }, 'shot', r2Walk); await p.evaluate(() => { const S = window.__shotref; S.newShot(true); S.switchShot(S.state.shots[0].id); }); await settle(p, 200); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200);
+  await r2Ask(p, 'set_camera', { shot_size: 'medium', person: 'Man 1' }, 'S.undo(); S.setT(1);'); await settle(p, 300); const r = await p.evaluate(() => { const S = window.__shotref; return { on: S.state.shots.findIndex(x => x.id === S.state.shotId), T: S.T, first: (S.state.stillCams || {})[S.state.shots[0].id] || null }; });
+  ok(r.on === 1 && r.T === 1 && r.first && Math.abs(r.first.tg[0] - 3.17) < 0.3, 'undone meanwhile: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 round 3 rest: a model measures every copy of a repeated part, and the shape a part has now (A13, S15)', async ({ open }) => {
+  const h = Math.PI / 8, turn = { rotation: [0, Math.sin(h), 0, Math.cos(h)] }, c = Math.SQRT1_2;
+  for (const [what, glb, w] of [['two cubes', r3Cube({}, { at: [[0, 0, 0], [5, 0, 0]] }), [6, 1, 1]], ['two cubes, turned', r3Cube(turn, { at: [[0, 0, 0], [5, 0, 0]] }), [7 * c, 7 * c, 1]], ['half of a wider shape', r3Cube({}, { morph: 0.5 }), [1.5, 1, 1]], ['a wider shape, turned', r3Cube(turn, { morph: 1 }), [3 * c, 3 * c, 1]], ['10,000 cubes', r3Cube(turn, { at: Array.from({ length: 10000 }, (_, i) => [i % 100 / 10, 0, Math.floor(i / 100) / 10]) }), [21.8 * c, 21.8 * c, 1]]]) {
+    const p = await open(); await openFile(p, 'm.shotref', r2Model(glb)); await p.evaluate(() => window.__shotref.select('m1')); await p.waitForSelector('#props [data-role=size]'); await settle(p, 300);
+    let v = await r2Size(p); ok(v.every((x, i) => Math.abs(x - w[i]) < 0.02), what + ' reads ' + v + ', not ' + w); const f = p.locator('#props [data-role=size] input').first(); await f.fill('3'); await f.press('Enter'); await settle(p, 300);
+    const s = await p.evaluate(() => window.__shotref.state.objects[0].base.s[0]); ok(Math.abs(s * w[0] - 3) < 0.02, what + ': 3 m typed gives ' + s * w[0]); v = await r2Size(p); ok(Math.abs(v[0] - 3) < 0.02, what + ' then reads ' + v); noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: New asks before it takes away a framing, a lens, blur or focus distances on an empty stage (A15, S17)', async ({ open }) => {
+  const edits = { lens: 'c.base.f = 85', framing: 'c.base.p = [1, 2, 9]', blur: 'c.dof.on = true', distances: 'c.fds = [{ t: 0, fd: 2 }, { t: 2, fd: 5 }]', handheld: 'c.shake = 0.5' };
+  for (const [what, js] of Object.entries({ nothing: '', ...edits })) {
+    const p = await open(); await p.evaluate(js => { const S = window.__shotref; S.loadStarter('empty'); S.changed(true, true); new Function('c', js)(S.state.camera); S.changed(true, true); }, js); await settle(p, 300);
+    await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=t-walk]'); await settle(p, 400); ok(await isOpen(p, 'mConfirm') === !!js, what + (js ? ': nothing asked' : ': asked')); noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: Words says how an animal goes on each leg, also back to where it set off and after the assistant changes its pace (A16, S16)', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'animal', kind: 'dog', x: 0, z: 0, name: 'Dog 1' }]), set = (go = ['run', 'run']) => r2Path(p, 'Dog 1', [r2Key(0, 0, 0, 90), r2Key(0.8, 4, 0, 90), r2Key(1.6, 0, 0, -90)], { opts: { kind: 'dog', goals: [{ dir: 'right', go: go[0], p: [4, 0] }, { dir: 'left', go: go[1], p: [0, 0] }] } }, 9);
+  const speed = v => p.evaluate(v => { const S = window.__shotref, r = S.ai.run('change_items', { items: [{ id: 'Dog 1', path_speed: v }] }); S.ai.finish(); if (!r.ok) throw new Error(r.text); }, v).then(() => settle(p, 250));
+  await set(); ok(/^Dog 1 runs.*\| Dog 1 runs/.test(await r3Says(p)), 'setup: ' + await r3Says(p));
+  await p.evaluate(() => { const S = window.__shotref, l = S.ask.lines().filter(l => l.kind === 'path').pop(); S.ask.retime(l, 0.8, 7); }); await settle(p, 250); ok(/^Dog 1 runs.*\| Dog 1 walks/.test(await r3Says(p)), 'back at a walk: ' + await r3Says(p));
+  await set(); await speed(1); ok(/^Dog 1 walks.*\| Dog 1 walks/.test(await r3Says(p)), 'the assistant: ' + await r3Says(p)); await p.evaluate(() => window.__shotref.undo()); ok(/^Dog 1 runs.*\| Dog 1 runs/.test(await r3Says(p)), 'undone');
+  /* there, back and there again: each arrival its own word */
+  await r2Path(p, 'Dog 1', [r2Key(0, 0, 0, 90), r2Key(0.8, 4, 0, 90), r2Key(4.5, 0, 0, -90), r2Key(5.3, 4, 0, 90)], { opts: { kind: 'dog', goals: [{ dir: 'right', go: 'run', p: [4, 0] }, { dir: 'left', go: 'walk', p: [0, 0] }, { dir: 'right', go: 'run', p: [4, 0] }] } }, 9); ok(/runs.*\|.*walks.*\|.*runs/.test(await r3Says(p)), 'three legs: ' + await r3Says(p));
+  await p.evaluate(() => { const S = window.__shotref, l = S.ask.lines().filter(l => l.kind === 'path').pop(); S.ask.retime(l, 4.5, 8.8); }); await settle(p, 250); ok(/runs.*\|.*walks.*\|.*walks/.test(await r3Says(p)), 'only the last one slower: ' + await r3Says(p)); noErrors(p);
+});
+check('UX2 round 3 rest: a chair moved so that a wall is on the way to its front: they go round the wall, or it says that something is in the way (S13)', async ({ open }) => {
+  for (const shut of [false, true]) {
+    const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, turn: 180, name: 'Chair 1' }], () => { const S = window.__shotref; for (const r of [S.ai.run('set_path', { id: 'Man 1', points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 2.4, t: 3 }] }), S.ai.run('add_action', { id: 'Man 1', t: 3.5, pose: 'sit', on: 'Chair 1' })]) if (!r.ok) throw new Error(r.text); });
+    const walls = shut ? [[1.6, 2, 0.2, 5], [6, 2, 0.2, 5], [3.8, -0.5, 4.6, 0.2], [3.8, 4.5, 4.6, 0.2]] : [[1.6, 1.2, 0.2, 1.6]]; await p.evaluate(walls => { const S = window.__shotref; walls.forEach(([x, z, w, d], i) => { S.ai.run('add_items', { items: [{ type: 'box', x, z, name: 'W' + i }] }); const o = S.state.objects.find(o => o.name === 'W' + i); o.base.p = [x, 0, z]; o.base.s = [w, 2, d]; }); S.changed(true, true); }, walls); await settle(p, 250);
+    const straight = await ux2One(p, 'Man 1'), move = to => p.evaluate(to => { const S = window.__shotref; S.state.objects.find(o => o.name === 'Chair 1').base.p = to; S.changed(true, true); }, to).then(() => settle(p, 300));
+    await move([0.6, 0, 3]); let o = await ux2One(p, 'Man 1'); ok(o.keys.length === straight.keys.length, 'nothing on the way: they go straight'); await move([3.4, 0, 3]); o = await ux2One(p, 'Man 1');
+    const in0 = await p.evaluate(walls => { const S = window.__shotref, id = S.state.objects.find(o => o.name === 'Man 1').id; let n = 0; for (let t = 0; t < 4; t += 1 / 48) { const q = S.shownObj(id, t).p; if (walls.some(([x, z, w, d]) => Math.abs(q[0] - x) < w / 2 && Math.abs(q[2] - z) < d / 2)) n++; } return n; }, walls), t = await askToast(p);
+    if (shut) ok(/in the way/.test(t.text) && t.acts.join() === 'Undo', 'it says so: ' + JSON.stringify(t)); else ok(in0 === 0, 'through the wall: ' + JSON.stringify(o.keys.map(k => [k.t, k.p]))); noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: a car keyed a few centimetres at a time drives; one that only trembles is parked; a stop in the middle is still a stop (S14)', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'car', x: 0, z: 0, name: 'Car 1' }]), says = () => p.evaluate(() => window.__shotref.promptText()), hop = (from, n, x0, by) => Array.from({ length: n }, (_, i) => r2Key((from + i) / 24, x0 + by * i, 0, 90));
+  await r2Path(p, 'Car 1', hop(0, 100, -2, 0.04)); let s = await says(); ok(/ (drives|travels) /.test(s) && !/is parked/.test(s), 'it drives: ' + s); ok(/^Car 1 drives[^|]*$/.test(await r3Says(p)), 'one drive in Words: ' + await r3Says(p));
+  await r2Path(p, 'Car 1', [...hop(0, 40, -2, 0.04), ...hop(79, 40, -0.44, 0.04)]); const l = await p.evaluate(() => window.__shotref.ask.lines().filter(l => l.kind === 'path').map(l => [l.at, l.t1])); ok(l.length === 2 && near2(l[0][1], 39 / 24, 0.05) && near2(l[1][0], 79 / 24, 0.05), 'a stop in the middle: ' + JSON.stringify(l));
+  await r2Path(p, 'Car 1', Array.from({ length: 100 }, (_, i) => r2Key(i / 24, (i % 2) * 0.02, 0, 90))); s = await says(); ok(/is parked/.test(s), 'trembling: ' + s); noErrors(p);
+});
+/* end of UX review round 3: rest */
+
+/* ---- UX2 fix B: the corrections of the review of group B (docs/ux-audit/2026-12-29-full), one check for each finding ---- */
+const fixCafe = async (open, pick = [0, 1], box = true) => { const p = await open(); await settle(p, 300); await p.evaluate(([pick, box]) => { const S = window.__shotref; S.loadStarter('cafe'); S.setPref('askBox', box); S.setPref('rightTab', 'words'); S.setView('editor'); const ps = S.state.objects.filter(o => o.type === 'person'); pick.forEach((i, n) => S.select(ps[i].id, n ? 'toggle' : 'single')); }, [pick, box]); await settle(p, 400); return p; };
+const fixPeople = p => p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.objects.filter(o => o.type === 'person'))));
+/* the two along the shot, 24 times a second: how near they come to each other, and what the shot check says of them */
+const fixPair = p => p.evaluate(() => { const S = window.__shotref, [a, b] = S.state.objects.filter(o => o.type === 'person'), gap = []; for (let f = 0; f < S.state.settings.duration * 24; f++) { const x = S.shownObj(a.id, f / 24).p, y = S.shownObj(b.id, f / 24).p; gap.push(Math.hypot(x[0] - y[0], x[2] - y[2])); } S.applyAll(S.T); return { min: Math.min(...gap), end: gap[gap.length - 1], gap: gap.filter((g, i) => i % 6 === 0).map(g => Math.round(g * 100) / 100), says: S.ai.scan().map(i => i.text).filter(t => /into each other|walks? (?:through|into)|passes through/.test(t)) }; });
+const fixRow = async (p, l) => { await p.click('#askRows button:text-is("' + l + '")'); await settle(p, 300); };
+const fixUndo = async p => { await p.click('#bUndo'); await settle(p, 300); };
+check('UX2 fix B 1: the other angle is sharp on the person it is about, also in each of the three shots; a focus on something else stays', async ({ open }) => {
+  const p = await fixCafe(open), ids = (await fixPeople(p)).map(o => o.id), thing = await p.evaluate(() => window.__shotref.state.objects.find(o => o.type !== 'person').id);
+  for (const [focus, want] of [[ids[0], ids[1]], [ids[1], ids[1]], [thing, thing]]) {
+    await p.evaluate(([a, f]) => { const S = window.__shotref; S.setView('camera'); S.select('camera', 'single'); S.setPref('camTab', 'shot'); const c = S.state.camera; c.dof = { on: true, fstop: 1.8, auto: true, strength: 3 }; c.focusOn = f; S.changed(true, true); S.cam2.frameShot('ots', a); }, [ids[0], focus]); await settle(p, 400);
+    await p.click('#bReverse'); await settle(p, 400); const r = await p.evaluate(() => { const S = window.__shotref; return { on: S.state.camera.focusOn, n: S.state.shots.length, was: S.state.shots[0].camera.focusOn }; });
+    ok(r.n === 2 && r.on === want && r.was === focus, 'focus: ' + JSON.stringify([r, focus, ids])); await fixUndo(p);
+  }
+  /* a focus change between the two that is under way: the one the new shot is about */
+  await p.evaluate(([a, b]) => { const S = window.__shotref, c = S.state.camera; c.focusOn = a; c.pulls = [{ from: a, to: b, t: 0, d: 4 }]; S.changed(true, true); S.setT(1); S.cam2.frameShot('ots', a); }, ids); await settle(p, 400); await p.click('#bReverse'); await settle(p, 400);
+  { const f = await p.evaluate(b => { const S = window.__shotref; return { on: S.state.camera.focusOn, at: S.focus.at(S.T), face: S.focus.at(S.T, b), drawn: S.focus.drawn(S.T) }; }, ids[1]); ok(f.on === ids[1] && Math.abs(f.at - f.face) < 0.01 && Math.abs(f.drawn - f.face) < 0.01, 'halfway through a focus change: ' + JSON.stringify(f)); } await fixUndo(p);
+  await p.evaluate(([a, b]) => { const S = window.__shotref, c = S.state.camera; delete c.pulls; c.focusOn = a; S.changed(true, true); S.setT(0); S.setView('editor'); S.select(a, 'single'); S.select(b, 'toggle'); }, ids); await settle(p, 300);
+  await askPick(p, 'Talk to each other'); await fixRow(p, 'All three, as shots'); await askDoIt(p);
+  const l = await p.evaluate(() => { const S = window.__shotref; return S.state.shots.map(s => (s.id === S.state.shotId ? S.state.camera : s.camera).focusOn); }); ok(l.join() === [ids[0], ids[1], ids[0]].join(), 'three shots: ' + l + ' / ' + ids); noErrors(p);
+});
+check('UX2 fix B 2: two people stand up and take the same pose at the playhead or another time, and stay up; a conversation starts there too', async ({ open }) => {
+  const p = await fixCafe(open), ids = (await fixPeople(p)).map(o => o.id);
+  const pair = () => p.evaluate(ids => { const S = window.__shotref; S.select(ids[0], 'single'); S.select(ids[1], 'toggle'); }, ids).then(() => settle(p, 300));
+  await p.evaluate(ids => { const S = window.__shotref, os = ids.map(id => S.state.objects.find(o => o.id === id)); for (const o of os) if (!o.opts.seated) S.sitPerson(o); S.setT(2); for (const o of os) { o.opts.pose = 'sit'; S.setPoseAt(o, 'wave', 2); } S.setT(4); }, ids); await pair();
+  const at = ts => p.evaluate(([ids, ts]) => ids.map(id => ts.map(t => window.__shotref.poseAt(window.__shotref.state.objects.find(o => o.id === id), t)).join()), [ids, ts]), all = async (ts, want, what) => { const r = await at(ts); ok(r.every(x => x === want), what + ': ' + JSON.stringify(r)); };
+  await all([0, 3], 'sit,sit+wave', 'setup');
+  await askPick(p, 'Stand up'); ok(await p.inputValue('#askFoot .num input') === '4', 'the time shows: ' + await p.inputValue('#askFoot .num input')); const w = await askLabels(p); ok(w.includes('From the start') && w.includes('At the playhead, 4 s'), 'times: ' + w);
+  await askDoIt(p); await all([0, 3, 4.5], 'sit,sit+wave,stand', 'at 4 s'); await fixUndo(p);
+  await askPick(p, 'Stand up'); await askTime(p, 1); await askDoIt(p); await all([0, 1.5, 3], 'sit,stand,wave', 'before they wave: they wave standing'); await fixUndo(p);
+  await p.evaluate(id => window.__shotref.select(id, 'single'), ids[0]); await settle(p, 250); await askPick(p, 'Stand up'); await askTime(p, 1); await askDoIt(p); ok((await at([0, 1.5, 3]))[0] === 'sit,stand,wave', 'one person: ' + await at([0, 1.5, 3])); await fixUndo(p); await pair();
+  await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); await askPick(p, 'Same pose…', 'Point'); await askDoIt(p); await all([3, 4.5], 'sit+wave,sit+point', 'the same pose'); await fixUndo(p); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200);
+  await askPick(p, 'Talk to each other'); ok(!(await p.isDisabled('[data-role=ask-do]')) && / at 4 s$/.test(await askSaid(p)), 'a timed action: ' + await askSaid(p) + ' / ' + await askSay(p)); await askDoIt(p);
+  await all([0, 3, 4.5], 'sit,sit+wave,sit+talk', 'talking'); const q = await fixPeople(p); ok(q.every((o, i) => o.acts.at(-1).look === ids[1 - i]), 'eyes: ' + JSON.stringify(q.map(o => o.acts))); await fixUndo(p); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200);
+  await askPick(p, 'Talk to each other'); await fixRow(p, 'stand'); await askDoIt(p); await all([3, 5.4], 'sit+wave,talk', 'standing'); await fixUndo(p);
+  /* on the way somewhere at that moment: the reason, and what to do */
+  await p.evaluate(ids => { const S = window.__shotref, o = S.state.objects.find(x => x.id === ids[0]); o.acts = []; o.opts.seated = null; o.opts.pose = 'walk'; const k = (t, x) => ({ t, p: [x, 0, 3], r: [0, 90, 0], s: [1, 1, 1] }); o.keys = [k(0, -3), k(5, 3)]; S.changed(true, true); S.setT(2); }, ids); await settle(p, 300);
+  await askPick(p, 'Talk to each other'); const why = await askSay(p), name = (await fixPeople(p))[0].name; ok(await p.isDisabled('[data-role=ask-do]') && why.includes(name + ' is walking at 2 s') && /playhead/.test(why), 'why: ' + why); noErrors(p);
+});
+check('UX2 fix B 3: a folded panel opens for whatever points into it: Show me, Frame with camera, the photo, the focus lane and an empty stage', async ({ open, fixtures }) => {
+  const p = await open(); await p.setViewportSize({ width: 1100, height: 700 }); await settle(p, 300);
+  const start = async (kind = 'cafe') => { await p.evaluate(kind => { const S = window.__shotref; if (S.tour.active()) S.tour.end(); S.loadStarter(kind); S.setView('editor'); S.setPref('camTab', 'move'); }, kind); await settle(p, 200); if (!await p.evaluate(() => window.__shotref.renderStats().split)) await p.click('#bSplit'); await settle(p, 350); if (await p.isVisible('#rightClose')) await p.click('#rightClose'); await settle(p, 200); ok(await p.isVisible('#rightStrip'), 'setup: folded'); };
+  const inView = async (q, what) => { const b = await p.locator(q).first().boundingBox(); ok(b && b.width > 40 && b.x >= 0 && b.x + b.width <= 1100 && b.y >= 0 && b.y < 700, what + ': ' + JSON.stringify(b)); };
+  for (const [k, q] of [['lens', '#right [data-role=lens]'], ['weather', '#right .wxstrip']]) { await start(); await p.evaluate(k => window.__shotref.tour.showMe(k), k); await settle(p, 600); await inView(q, k); ok(!await p.isVisible('#rightStrip'), k + ': open'); }
+  await p.evaluate(() => window.__shotref.setPref('askBox', false)); for (const [k, q] of [['move', '#right .movegrid'], ['follow', '#right [data-role=follow-row]']]) { await start(); await p.evaluate(k => window.__shotref.tour.showMe(k), k); await settle(p, 600); await inView(q, k + ' without the box'); } await p.evaluate(() => { const S = window.__shotref; if (S.tour.active()) S.tour.end(); S.setPref('askBox', true); });
+  await start(); await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); }); await settle(p, 300); await p.evaluate(() => document.querySelector('#props [data-role=frame-cam]').click()); await settle(p, 400); await inView('#props .posegrid', 'Frame with camera');
+  await start(); await p.evaluate(() => { const S = window.__shotref, [a, b] = S.state.objects.filter(o => o.type === 'person'), c = S.state.camera; c.dof = { on: true, fstop: 2, auto: false, strength: 3 }; c.focusOn = a.id; c.pulls = [{ from: a.id, to: b.id, t: 1, d: 1 }]; S.tour.setTracks('open'); S.changed(true, true); }); await settle(p, 400); await p.evaluate(() => document.querySelector('[data-role=focus-track] .lab').click()); await settle(p, 400); await inView('#right [data-role=lens]', 'the focus lane');
+  await start(); await p.setInputFiles('#fPlate', path.join(fixtures, 'location.jpg')); await p.waitForFunction(() => window.__shotref.state.plate && window.__shotref.state.plate.asset); await settle(p, 400); await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(null); }); await settle(p, 300); if (await p.isVisible('#rightClose')) await p.click('#rightClose'); await settle(p, 200); ok(await p.isVisible('#rightStrip'), 'photo setup');
+  await p.evaluate(() => document.querySelector('#cbPlate').click()); await settle(p, 500); ok(!await p.isVisible('#rightStrip') && await p.evaluate(() => { const h = [...document.querySelectorAll('#props .sec>h3')].find(h => h.textContent.trim().startsWith('Location photo')), r = h && h.getBoundingClientRect(); return !!r && r.width > 40 && r.top >= 0 && r.top < innerHeight; }), 'the photo');
+  await start('empty'); await p.evaluate(() => window.__shotref.tour.showMe('walk')); await settle(p, 500); await inView('#left [data-body=man]', 'the left panel'); noErrors(p);
+});
+check('UX2 fix B 6: turning, panning and zooming the view keep what was typed or half chosen; a plain click on the floor folds the box', async ({ open }) => {
+  const p = await askOpen(open), b = await p.locator('#c').boundingBox(), x = b.x + 60, y = b.y + b.height * 0.45, up = () => p.isVisible('#askOpts');
+  const drag = async (o = {}) => { const { back, ...m } = o; await p.mouse.move(x, y); await p.mouse.down(m); await p.mouse.move(x + 50, y + 14, { steps: 5 }); await p.mouse.move(x + (back ? 1 : 80), y + (back ? 1 : 20), { steps: 5 }); await p.mouse.up(m); await settle(p, 250); };
+  await askType(p, 'walk to tab'); for (const o of [{}, { back: true }, { button: 'right' }, { button: 'middle' }]) { await drag(o); ok(await up() && await p.inputValue('#askIn') === 'walk to tab', 'typed, after ' + JSON.stringify(o)); } await p.mouse.wheel(0, 240); await settle(p, 250); ok(await p.inputValue('#askIn') === 'walk to tab', 'zoom');
+  await p.fill('#askIn', ''); await askEsc(p); await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 300); await askPick(p, 'Move…'); const was = await askLabels(p); await drag(); ok(await up() && (await askLabels(p)).join() === was.join(), 'half chosen: ' + await askLabels(p));
+  await p.mouse.click(x, y); await settle(p, 300); ok(!await p.isVisible('#askBack') || await p.isVisible('#askAll'), 'a click folds it'); noErrors(p);
+});
+check('UX2 fix B 7: All actions with the box off is for that item, once: another selection, another project, Esc or the preference ends it', async ({ open }) => {
+  const p = await askOpen(open), S = f => p.evaluate(f).then(() => settle(p, 350)), box = () => p.isVisible('#askBox');
+  await S(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); const once = async () => { ok(!await box() && !await p.isVisible('#rightTabs [data-rt=words]'), 'off'); await p.click('#props button:text-is("All actions…")'); await settle(p, 250); ok(await p.isVisible('#askOpts'), 'open'); };
+  await once(); await S(() => window.__shotref.select('m', 'single')); await once(); await S(() => window.__shotref.select(null)); ok(!await box(), 'nothing selected'); await S(() => window.__shotref.select('w', 'single'));
+  await once(); await p.keyboard.press('Escape'); await settle(p, 250); await once(); await openFile(p, 'other.shotref', JSON.stringify(askScene())); await settle(p, 400); ok(!await box(), 'another project'); await S(() => window.__shotref.select('w', 'single'));
+  await once(); await S(() => { const S = window.__shotref; S.setPref('askBox', true); S.changed(true, true); }); ok(await box(), 'on'); await S(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); await once(); await p.keyboard.press('Escape'); await settle(p, 250); ok(!await box(), 'Esc'); noErrors(p);
+});
+const fixOff = p => p.$$eval('#askOpts .opt', l => Object.fromEntries(l.map(b => [b.querySelector('.cap').textContent, (b.querySelector('.why') || {}).textContent || ''])));
+check('UX2 fix B 8: whoever can\u2019t drive or enter now is shown with the reason', async ({ open }) => {
+  const p = await askOpen(open);
+  await askLoad(p, (s, O) => { const P = (id, name, x, more = {}) => ({ ...O(id, 'person', name, x, 3), opts: { body: 'man', pose: 'stand' }, ...more });
+    s.objects = [O('k', 'car', 'Car 1', 0, 0), P('free', 'Ann', -2), P('waves', 'Bo', -1, { acts: [{ t: 3, pose: 'wave' }] }), P('walks', 'Cy', 1, { opts: { body: 'man', pose: 'walk' }, keys: [askKey(0, 1, 3), askKey(3, 4, 3)] }), P('shut', 'Di', 2, { locked: true }), P('rides', 'Ed', 3)]; }, 'rides');
+  await askMake(p, 'Get in…', 'Car 1', 'Passenger seat', 'For the whole shot'); ok((await objOf(p, 'rides')).opts.seated === 'k', 'setup: ' + JSON.stringify(await objOf(p, 'rides')));
+  await p.evaluate(() => window.__shotref.select('k', 'single')); await settle(p, 250); await askPick(p, 'Drive…'); const r = await fixOff(p);
+  ok(Object.keys(r).sort().join() === 'Ann,Bo,Cy,Di,Ed,Nobody' && !r.Ann && !r.Nobody && r.Bo && r.Cy && r.Di === 'locked', 'who: ' + JSON.stringify(r)); ok(new Set([r.Bo, r.Cy, r.Di]).size === 3 && [r.Bo, r.Cy, r.Ed].every(x => x.length < 24), 'reasons: ' + JSON.stringify(r));
+  await p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: /^Bo$/ }) }).evaluate(b => b.click()); await settle(p, 200); ok('Bo' in await fixOff(p), 'a greyed one does nothing');
+  if (!r.Ed) { await askMake(p, 'Ed', 'Straight ahead'); const e = await objOf(p, 'rides'); ok(e.opts.pose === 'drive' && e.opts.seated === 'k', 'the passenger takes the wheel: ' + JSON.stringify(e)); }
+  for (const [id, gone] of [['waves', true], ['walks', true], ['free', false]]) { await p.evaluate(id => window.__shotref.select(id, 'single'), id); await settle(p, 300); await openActions(p); const e = (await fixOff(p))['Enter…']; ok(e != null && !!e === gone, id + ': ' + e); } noErrors(p);
+});
+check('UX2 fix B 9: the pose list stays open while poses are tried, and the keys stay on the button that was picked', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); await settle(p, 250);
+  const list = () => p.isVisible('#props .poseChoices'), word = '#props [aria-label$="Choose a pose at the playhead"]', button = l => '#props .poseChoices .posegrid button:text-is("' + l + '")', pick = l => p.click(button(l)).then(() => settle(p, 300)), pose = async () => (await objOf(p, 'w')).opts.pose;
+  await p.click(word); for (const [l, k] of [['Wave', 'wave'], ['Crouch', 'crouch'], ['Arms folded', 'folded']]) { await pick(l); ok(await list() && await pose() === k, l + ' ' + await pose()); }
+  await p.keyboard.press('Tab'); await p.focus(button('Point')); await p.keyboard.press('Enter'); await settle(p, 300); const on = () => p.evaluate(() => document.activeElement.textContent.slice(0, 20));
+  ok(await on() === 'Point' && await pose() === 'point', 'focus: ' + await on()); await p.keyboard.press('Tab'); ok(await p.evaluate(() => !!document.activeElement.closest('.poseChoices')), 'Tab goes on from there: ' + await on());
+  await cam2Mode(p, true); if (!await list()) await p.click(word); await pick('Cheer'); ok(await list(), 'in Still'); await cam2Mode(p, false);
+  if (await list()) await p.click(word); ok(!await list(), 'closed'); await p.evaluate(() => window.__shotref.changed(true, true)); await settle(p, 250); ok(!await list(), 'stays closed');
+  await p.click(word); await p.evaluate(() => window.__shotref.select('m', 'single')); await settle(p, 250); ok(!await list(), 'another person'); await p.evaluate(() => window.__shotref.select('w', 'single')); await settle(p, 250); ok(!await list(), 'back: closed'); noErrors(p);
+});
+check('UX2 fix B 10: while a preview waits, the hint says so', async ({ open }) => {
+  const p = await askOpen(open), hint = () => p.innerText('#hint'); ok(/Drag to move/.test(await hint()), 'before: ' + await hint());
+  await askPick(p, 'Wave'); ok(/^Do it or Cancel first/.test(await hint()) && !/Drag to move/.test(await hint()), 'waiting: ' + await hint());
+  await askEsc(p); ok(/Drag to move/.test(await hint()), 'after Cancel: ' + await hint()); await askPick(p, 'Wave'); await askDoIt(p); ok(/Drag to move/.test(await hint()), 'after Do it: ' + await hint()); noErrors(p);
+});
+check('UX2 fix B 11: two people walk side by side without meeting on the way: from a table, close together, one behind the other, and later in the shot', async ({ open }) => {
+  const p = await fixCafe(open), bad = [], go = async what => { await askPick(p, 'Talk to each other'); await fixRow(p, 'walk side by side'); if (await p.isDisabled('[data-role=ask-do]')) { bad.push(what + ': ' + await askSay(p)); await askEsc(p); return; } await askDoIt(p); const r = await fixPair(p); if (!(r.min > 0.85 && Math.abs(r.end - 1.1) < 0.12 && !r.says.length)) bad.push(what + ': ' + JSON.stringify(r)); await fixUndo(p); };
+  await go('caf\u00e9'); await p.evaluate(() => { const S = window.__shotref; S.state.camera.base.p = [5, 1.6, 0]; S.state.camera.base.tg = [0, 1, 0]; S.changed(true, true); }); await settle(p, 250); await go('caf\u00e9 from the other side');
+  const at = (a, b, more = () => {}) => askLoad(p, (s, O) => { const P = (id, q) => ({ ...O(id, 'person', id === 'm' ? 'Man 1' : 'Woman 1', q[0], q[1]), opts: { body: 'man', pose: 'stand' } }); s.objects = [P('m', a), P('w', b)]; more(s, O); }, 'm').then(() => p.evaluate(() => window.__shotref.select('w', 'toggle'))).then(() => settle(p, 300));
+  await at([-1, 0], [1, 0]); await go('across the picture'); await at([0, 1.2], [0, -1.2]); await go('one behind the other'); await at([1.4, 1], [-0.3, -1.3]); await go('at an angle');
+  await at([-1.5, 0], [1.5, 0], (s, O) => s.objects.push(O('t', 'table', 'Table 1', 0, 0))); await go('a table between them'); await at([0, 1.4], [0, -1.4], (s, O) => s.objects.push(O('t', 'table', 'Table 1', 0, 0))); await go('a table, in depth');
+  await at([-1, 0], [1, 0], s => { for (const o of s.objects) o.acts = [{ t: 1, pose: 'wave' }]; }); await go('after they waved'); ok(!bad.length, bad.join('\n')); noErrors(p);
+});
+check('UX2 fix B 12: somebody who enters from behind the camera walks past it, on the side they go to, and is soon seen', async ({ open }) => {
+  const p = await askOpen(open), bad = [], past = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(o => o.keys.length); let near = 9, seen = null, first = null; for (let f = 0; f < S.state.settings.duration * 24; f++) { const t = f / 24, c = S.evalCam(t), q = S.shownObj(o.id, t).p, d = [c.tg[0] - c.p[0], c.tg[2] - c.p[2]], n = Math.hypot(...d), v = [q[0] - c.p[0], q[2] - c.p[2]], z = (v[0] * d[0] + v[1] * d[1]) / n, x = (-v[0] * d[1] + v[1] * d[0]) / n; if (first == null) first = [x, z]; near = Math.min(near, Math.hypot(...v)); if (seen == null && z > 0.3 && Math.abs(x) < z * 18 / c.f) seen = t; } S.applyAll(S.T); const c = S.evalCam(5), e = S.shownObj(o.id, S.state.settings.duration - 0.05).p, d = [c.tg[0] - c.p[0], c.tg[2] - c.p[2]], n = Math.hypot(...d), v = [e[0] - c.p[0], e[2] - c.p[2]], end = Math.abs((-v[0] * d[1] + v[1] * d[0]) / n) / ((v[0] * d[0] + v[1] * d[1]) / n) * c.f / 18; S.applyAll(S.T); return { near, seen, first, end, says: S.ai.scan().map(i => i.text).filter(t => /passes through/.test(t)) }; });
+  const go = async (what, side) => { await askPick(p, 'Enter…'); await fixRow(p, 'behind the camera'); if (await p.isDisabled('[data-role=ask-do]')) { bad.push(what + ': ' + await askSay(p)); await askEsc(p); return; } await askDoIt(p); const r = await past(); if (!(r.near > 0.45 && r.seen != null && r.seen <= 1.8 && r.end > 0 && r.end < 0.85 && r.first[1] < 0 && !r.says.length && (!side || Math.sign(r.first[0]) === side))) bad.push(what + ': ' + JSON.stringify(r)); await fixUndo(p); };
+  await go('to the other one'); for (const [x, side] of [[2, 1], [-2, -1], [0, 0]]) { await askLoad(p, (s, O) => { s.camera.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }; s.objects = [{ ...O('w', 'person', 'Woman 1', x + 1, -1), opts: { body: 'woman', pose: 'stand' } }, { ...O('m', 'person', 'Man 1', x, 0), opts: { body: 'man', pose: 'stand' } }]; }, 'w'); await go('ending at ' + x, side); }
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setView('editor'); S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); }); await settle(p, 400); await go('caf\u00e9'); ok(!bad.length, bad.join('\n')); noErrors(p);
+});
+check('UX2 fix B 13: an untouched look has a name for its light; the side it comes from leaves the time alone, a change by hand is Custom', async ({ open }) => {
+  const p = await askOpen(open); await layoutTab(p, 'scene'); if (await p.getAttribute('[data-role=scene-more]', 'aria-expanded') === 'false') await p.click('[data-role=scene-more]'); await settle(p, 300);
+  const clock = () => p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(r => /^Time of day/.test(r.textContent)), i = r.querySelector('input[type=range]'), n = r.querySelector('.val,output,input:not([type=range])'); return [r.textContent.replace('Time of day', '').trim() + (n && n.value ? n.value : ''), i ? +i.value : null]; }), look = async l => { await p.locator('#props .pictiles').first().locator('button:has-text("' + l + '")').click(); await settle(p, 300); }, from = async l => { await p.locator('#props .pictiles').filter({ hasText: 'Front' }).locator('button:has-text("' + l + '")').click(); await settle(p, 300); };
+  await look('Studio'); ok(/^Studio/.test((await clock())[0]), 'Studio: ' + await clock()); await from('Left'); ok(/^Studio/.test((await clock())[0]), 'Studio from the left: ' + await clock());
+  await look('Night'); const n = await clock(); ok(/22:00/.test(n[0]) && n[1] === 20, 'Night: ' + n); for (const l of ['Left', 'Right', 'Back']) { await from(l); ok(canon(await clock()) === canon(n), 'Night from ' + l + ': ' + await clock()); } ok(/Moonlight/.test(await p.innerText('#props')), 'words');
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.sunInt = 3.3; S.changed(true, true); }); await settle(p, 250); ok(/Custom/.test((await clock())[0]), 'by hand: ' + await clock()); await look('Sunset'); ok(/17:30/.test((await clock())[0]), 'Sunset: ' + await clock()); noErrors(p);
+});
+check('UX2 fix B 14: names and the bar above an item read the page once a frame, however many people there are', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.objects = Array.from({ length: 80 }, (_, i) => ({ ...O('p' + i, 'person', 'P' + i, (i % 10) * 1.1 - 5, Math.floor(i / 10) * 1.1 - 4), opts: { body: 'man', pose: 'stand' } })); }, 'p44'); await settle(p, 700);
+  const cdp = await p.context().newCDPSession(p); await cdp.send('Performance.enable'); const read = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
+  const run = () => p.evaluate(async () => { const S = window.__shotref, d0 = S.renderStats().draws; for (let i = 0; i < 40; i++) { S.setEditCam([i * 0.03 - 1, 3.2, 4.5]); await new Promise(r => requestAnimationFrame(r)); } return S.renderStats().draws - d0; });
+  await run(); const a = await read(), n = await run(), b = await read(), per = (b.LayoutCount - a.LayoutCount) / n, ms = ((b.LayoutDuration + b.RecalcStyleDuration) - (a.LayoutDuration + a.RecalcStyleDuration)) * 1000 / n; if (process.env.SHOTREF_SHOT) console.log('   layouts a frame ' + per.toFixed(2) + ', ' + ms.toFixed(2) + ' ms of layout and style a frame');
+  ok(n > 25 && per <= 4, 'layouts a frame: ' + per + ' over ' + n + ' frames'); ok(await p.isVisible('#selBar') && await p.locator('.lbl3d:visible').count() > 10, 'still there'); noErrors(p);
+}, { serial: true });
+check('UX2 fix B 15: Frame both puts both in the picture at three sizes, and a conversation over one shoulder looks at the other face', async ({ open }) => {
+  const p = await fixCafe(open), [a, b] = await fixPeople(p), d = {};
+  for (const s of ['Wide', 'Medium', 'Close']) { await askPick(p, 'Frame both', s); await askDoIt(p); const h = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(0), f = [c.tg[0] - c.p[0], c.tg[1] - c.p[1], c.tg[2] - c.p[2]], n = Math.hypot(...f), g = Math.hypot(f[0], f[2]); return [n, ...S.state.objects.filter(o => o.type === 'person').map(o => { const q = S.shownObj(o.id, 0).p, v = [q[0] - c.p[0], q[1] + 1.2 - c.p[1], q[2] - c.p[2]], z = (v[0] * f[0] + v[1] * f[1] + v[2] * f[2]) / n, x = (-v[0] * f[2] + v[2] * f[0]) / g; return z > 0 ? x / z * c.f / 18 : 9; })]; }); d[s] = h.shift(); ok(h.every(x => Math.abs(x) < 0.95) && h[0] * h[1] < 0, s + ', both in the picture: ' + h); await fixUndo(p); }
+  ok(d.Wide > d.Medium + 0.1 && d.Medium >= d.Close, 'three sizes: ' + JSON.stringify(d));
+  for (const [who, face] of [[a, b], [b, a]]) { await askPick(p, 'Talk to each other'); await fixRow(p, 'Over ' + who.name + "'s shoulder"); await askDoIt(p); const r = await p.evaluate(([w, f]) => { const S = window.__shotref, c = S.evalCam(0), W = S.shownObj(w, 0).p, F = S.shownObj(f, 0).p, d = q => Math.hypot(q[0] - c.p[0], q[2] - c.p[2]); return { near: d(W), far: d(F), aim: Math.hypot(c.tg[0] - F[0], c.tg[2] - F[2]), n: (S.state.shots || [1]).length }; }, [who.id, face.id]); ok(r.near < r.far && r.near < 1.6 && r.aim < 0.4 && r.n === 1, who.name + ': ' + JSON.stringify(r)); await fixUndo(p); } noErrors(p);
+});
+check('UX2 fix B 15: an entrance starts out of the picture on the side that was picked and ends beside them, on the chair or at the spot', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.camera.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }; s.objects = [{ ...O('w', 'person', 'Woman 1', 1, -1), opts: { body: 'woman', pose: 'stand' } }, { ...O('m', 'person', 'Man 1', 0, 0), opts: { body: 'man', pose: 'stand' } }, O('c', 'chair', 'Chair 1', 1.6, 0)]; }, 'w');
+  const at = t => p.evaluate(t => { const S = window.__shotref, q = S.shownObj('w', t).p, c = S.evalCam(t); S.applyAll(S.T); return { x: q[0], z: q[2], out: Math.abs(q[0]) / (c.p[2] - q[2]) * c.f / 18, pose: S.poseAt(S.state.objects.find(o => o.id === 'w'), t) }; }, t), end = 5.9;
+  for (const [side, sign] of [['\u2190 left of the picture', -1], ['right of the picture \u2192', 1]]) { await askPick(p, 'Enter…'); await fixRow(p, side); await askDoIt(p); const a = await at(0), z = await at(end); ok(Math.sign(a.x) === sign && a.out > 1.05, side + ': ' + JSON.stringify(a)); ok(Math.hypot(z.x, z.z) > 0.5 && Math.hypot(z.x, z.z) < 1.3 && z.pose !== 'sit', 'beside: ' + JSON.stringify(z)); await fixUndo(p); }
+  await askPick(p, 'Enter…'); await fixRow(p, 'on Chair 1'); await askDoIt(p); const s = await at(end); ok(s.pose === 'sit' && Math.hypot(s.x - 1.6, s.z) < 0.4, 'seat: ' + JSON.stringify(s)); await fixUndo(p);
+  await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 400); await askPick(p, 'Enter…'); await fixRow(p, 'at a spot I click'); const c = await p.locator('#c').boundingBox(), mid = await p.evaluate(() => window.__shotref.topTarget()); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 400); ok(!await p.isDisabled('[data-role=ask-do]'), 'spot: ' + await askSay(p)); await askDoIt(p);
+  const e = await at(end), a = await at(0); ok(a.out > 1.05 && Math.hypot(e.x - mid[0], e.z - mid[2]) < 0.3, 'the spot: ' + JSON.stringify([a, e, mid])); noErrors(p);
+});
+/* ---- UX2 fix C, helper Q: camera, framing, box and panels ---- */
+const fixType = async (p, i, s) => { const f = p.locator('#askFoot .num input').nth(i); await f.focus(); await p.keyboard.press('Control+a'); await p.keyboard.type(s, { delay: 40 }); await settle(p, 200); };
+const fixTimes = p => p.$$eval('#askFoot .num input', l => l.map(i => +i.value));
+check('UX2 fix C Q1: a time typed digit by digit leaves the other end where it was: several digits, decimals, a new value, sitting down and getting in', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 20; s.objects.push(O('c', 'chair', 'Chair 1', 7, 0), O('k', 'car', 'Car 1', -3, 5)); }, 'w');
+  const is = async (want, what) => { const r = await fixTimes(p); ok(r.length === want.length && r.every((v, i) => near2(v, want[i], 0.051)), what + ': ' + JSON.stringify(r) + ', not ' + JSON.stringify(want)); };
+  await askPick(p, 'Walk\u2026', 'To the left'); await askTime(p, 4, 7); await is([4, 7], 'setup');
+  await fixType(p, 1, '12'); await is([4, 12], '12 in the end'); await fixType(p, 1, '10'); await is([4, 10], '10 over it'); await fixType(p, 1, '10.5'); await is([4, 10.5], 'a decimal');
+  await fixType(p, 0, '15'); await is([15, 15.5], 'a start past the end takes it along'); await fixType(p, 0, '1.5'); await is([1.5, 10.5], 'and gives it back when it is typed again');
+  await p.keyboard.press('Enter'); await fixType(p, 1, '12'); await is([1.5, 12], 'after Enter'); await askDoIt(p); let k = (await objOf(p, 'w')).keys.map(k => k.t); ok(near2(k[0], 1.5, 0.05) && near2(k[k.length - 1], 12, 0.05), 'stored: ' + k); await fixUndo(p);
+  for (const [what, picks] of [['Chair 1', ['Sit\u2026', 'Chair 1']], ['Car 1', ['Get in\u2026', 'Car 1']]]) {
+    await askPick(p, ...picks); await askTime(p, 5, 9); let f = await fixTimes(p); ok(f.length === 2 && f[0] === 5, what + ' setup: ' + f);
+    await fixType(p, 1, '12'); await is([5, 12], what + ', 12'); await fixType(p, 1, '10.5'); await is([5, 10.5], what + ', 10.5'); await fixType(p, 0, '3'); await is([3, 10.5], what + ', leaves at 3');
+    await askDoIt(p); const a = (await objOf(p, 'w')).acts.find(a => a.at); ok(near2(a.t, 10.5, 0.05), what + ' stored: ' + JSON.stringify(a)); await fixUndo(p);
+    /* untouched: when they leave goes with it, also when the first digit has them sit from the start */
+    await askPick(p, ...picks); await fixType(p, (await fixTimes(p)).length - 1, '12'); f = await fixTimes(p); await p.keyboard.press('Tab'); await settle(p, 200); f = await fixTimes(p); ok(f.length === 2 && f[0] > 6 && f[1] === 12, what + ', from the default: ' + f); await askEsc(p);
+  }
+  noErrors(p);
+});
+check('UX2 fix C Q14: Escape leaves Only the picture first, All actions stays open behind it', async ({ open }) => {
+  const p = await askOpen(open), only = () => p.evaluate(() => document.body.classList.contains('pictureOnly')); await p.click('#askAll'); await settle(p, 200); await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('v'); await settle(p, 200); ok(await only(), 'setup');
+  await p.keyboard.press('Escape'); await settle(p, 200); ok(!await only() && await p.isVisible('#askOpts'), 'the picture first'); await p.keyboard.press('Escape'); await settle(p, 200); ok(await p.isVisible('#askAll'), 'then the box'); noErrors(p);
+});
+check('UX2 fix C Q15: the playhead moves while a choice in the box has the keyboard: it keeps it, also with two of the same name, and the list stays where it was scrolled', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { for (let i = 0; i < 40; i++) s.objects.push(O('c' + i, 'chair', 'Chair', (i % 8) * 1.2 - 4, -2 - Math.floor(i / 8))); }, 'w');
+  const at = () => p.evaluate(() => { const e = document.activeElement, l = e.closest('#askRows,#askOpts'); return l ? [l.id, [...l.querySelectorAll('button')].indexOf(e), Math.round(l.scrollTop), l.scrollHeight > l.clientHeight + 40] : [e.tagName, -1, 0, false]; });
+  const scrub = async () => { for (const t of [1, 2]) { await p.evaluate(t => window.__shotref.setT(t), t); await settle(p, 200); } };
+  const to = async (sel, i, key) => { await p.locator(sel).nth(i - 1).focus(); await p.keyboard.press(key); await settle(p, 150); };
+  await askPick(p, 'Sit\u2026'); await p.click('#askOpts .more'); await settle(p, 200); await to('#askOpts .opt', 35, 'ArrowRight'); let a = await at(); ok(a[1] === 35 && a[2] > 0, 'setup, tiles: ' + a); await scrub(); ok(canon(await at()) === canon(a), 'tiles: ' + await at() + ' was ' + a); await askEsc(p);
+  await askLoad(p, (s, O) => { for (let i = 0; i < 40; i++) s.objects.push({ ...O('a' + i, 'person', 'Ann', (i % 8) * 1.2 - 4, -2 - Math.floor(i / 8)), opts: { body: 'man', pose: 'stand' } }); }, 'w');
+  await askPick(p, 'Enter\u2026'); await to('#askRows button', 30, 'Tab'); a = await at(); ok(a[1] === 30 && a[2] > 0 && a[3], 'setup: ' + a); await scrub(); ok(canon(await at()) === canon(a), 'rows: ' + await at() + ' was ' + a);
+  await p.keyboard.press('Enter'); await settle(p, 250); ok(canon(await at()) === canon(a) && await p.locator('#askRows button').nth(30).getAttribute('aria-pressed') === 'true', 'picked with the keyboard, one of many with that name: ' + await at()); noErrors(p);
+});
+check('UX2 fix C Q16: a folded box makes no tiles while the playhead moves, and has them all when it opens', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.objects = Array.from({ length: 80 }, (_, i) => ({ ...O('p' + i, 'person', 'P' + i, (i % 10) * 1.1 - 5, Math.floor(i / 10) * 1.1 - 4), opts: { body: 'man', pose: 'stand' } })); }, 'p44'); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 700); ok(await p.isVisible('#askAll'), 'setup: folded');
+  const r = await p.evaluate(async () => { const S = window.__shotref; let n = 0; const o = new MutationObserver(l => { for (const m of l) n += m.addedNodes.length; }); o.observe(document.querySelector('#askOpts'), { childList: true, subtree: true }); const t0 = performance.now(); let work = 0; for (let i = 1; i <= 30; i++) { const a = performance.now(); S.setT(i / 24); await new Promise(r => requestAnimationFrame(r)); await new Promise(r => setTimeout(r)); work += performance.now() - a; } o.disconnect(); return { n, ms: work / 30 }; });
+  if (process.env.SHOTREF_SHOT) console.log('   ' + r.ms.toFixed(1) + ' ms a step, ' + r.n + ' tiles or parts made'); ok(r.n === 0, 'made while folded: ' + r.n); await p.click('#askAll'); await settle(p, 300); ok(await p.locator('#askOpts .opt').count() > 80, 'open: ' + await p.locator('#askOpts .opt').count()); await p.click('#askOpts .opt:has(.cap:text-is("P3"))'); await settle(p, 300); ok((await askSaid(p)) === 'P3', 'and they work'); noErrors(p);
+}, { serial: true });
+/* where a person really is in the picture (-1 to 1 across and up): every point of the drawn figure from the chest up */
+const fixSeen = (p, ids) => p.evaluate(ids => { const S = window.__shotref, c = S.evalCam(S.T), sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0), unit = v => { const n = Math.hypot(...v); return v.map(x => x / n); }, f = unit(sub(c.tg, c.p)), r = unit([-f[2], 0, f[0]]), u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], ar = 16 / 9;
+  return ids.map(id => { const g = S.follow.group(id), out = { top: -9, left: 9, right: -9 }; g.updateMatrixWorld(true); const feet = S.shownObj(id, S.T).p[1]; let high = 0; const pts = []; g.traverse(n => { if (!n.isMesh || !n.visible) return; const a = n.geometry.attributes.position, m = n.matrixWorld.elements, v = n.position.clone(); for (let i = 0; i < a.count; i += 3) { v.fromBufferAttribute(a, i).applyMatrix4(n.matrixWorld); pts.push([v.x, v.y, v.z]); high = Math.max(high, v.y); } });
+    for (const q of pts) { if (q[1] < feet + (high - feet) * 0.86) continue; const d = sub(q, c.p), z = dot(d, f), x = dot(d, r) / z * c.f / 18, y = dot(d, u) / z * c.f / 18 * ar; out.top = Math.max(out.top, y); out.left = Math.min(out.left, x); out.right = Math.max(out.right, x); } return { ...out, n: pts.length, h: high - feet }; }); }, ids);
+check('UX2 fix C Q7: Frame both keeps the whole head of a tall adult and of a small child in the picture, at every size and lens, and Close is closer than Medium', async ({ open }) => {
+  const [m, w, car] = cam2Scene().state.objects, p = await cam2Open(open, {}, 'shot', { objects: [{ ...m, opts: { ...m.opts, height: 2 } }, { ...w, opts: { body: 'child', height: 1, pose: 'stand' } }, car] }), d = {};
+  for (const f of [24, 35, 85]) for (const gap of [0.7, 1.6]) for (const s of ['wide', 'medium', 'close']) {
+    await p.evaluate(([f, gap, s]) => { const S = window.__shotref, c = S.state.camera; c.keys = []; c.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f, roll: 0, fd: 6 }; S.state.objects[0].base.p[0] = -gap / 2; S.state.objects[1].base.p[0] = gap / 2; S.changed(true, true); const q = S.cam2.planShot('two', 'm', f, c.base.p, { over: 'w', pairSize: s }); c.base.p = q.p; c.base.tg = q.tg; S.changed(true, true); }, [f, gap, s]); await settle(p, 120);
+    const r = await fixSeen(p, ['m', 'w']), what = [f + ' mm', gap + ' m', s].join(', '); d[s] = await p.evaluate(() => { const c = window.__shotref.evalCam(0); return Math.hypot(...c.p.map((v, i) => v - c.tg[i])); });
+    ok(r.every(q => q.n > 100 && q.top < 1 && q.left > -1 && q.right < 1), what + ': ' + JSON.stringify(r)); if (s === 'close') ok(d.wide > d.medium + 0.1 && d.close < d.medium + 1e-6 && (gap > 1 || d.close < d.medium - 0.05), what + ', sizes: ' + JSON.stringify(d));
+  } noErrors(p);
+});
+const FIX_THIRD = { id: 'n', type: 'person', name: 'Third', color: '#558844', base: { p: [3, 0, 2], r: [0, 0, 0], s: [1, 1, 1] }, keys: [], opts: { body: 'man', pose: 'stand' }, visible: true };
+const fixThird = (p, edit) => p.evaluate(([o, edit]) => { const S = window.__shotref; S.state.objects.push(o); if (edit) new Function('S', edit)(S); S.changed(true, true); }, [FIX_THIRD, edit || '']).then(() => settle(p, 300));
+/* how the picture at t stands to a face and a shoulder: how far it looks past the face (degrees), and how far it is from the shoulder's person */
+const fixAngle = (p, face, near, t) => p.evaluate(([face, near, t]) => { const S = window.__shotref, c = S.evalCam(t), F = S.shownObj(face, t).p, N = S.shownObj(near, t).p, a = Math.atan2(c.tg[0] - c.p[0], c.tg[2] - c.p[2]), b = Math.atan2(F[0] - c.p[0], F[2] - c.p[2]); S.applyAll(S.T); let d = Math.abs(a - b) * 180 / Math.PI; if (d > 180) d = 360 - d; return { off: d, near: Math.hypot(N[0] - c.p[0], N[2] - c.p[2]), far: Math.hypot(F[0] - c.p[0], F[2] - c.p[2]), f: c.f }; }, [face, near, t]);
+check('UX2 fix C Q2: all three as shots are framed at the moment that was picked: the camera, the people and the lens of that moment', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys(24, 85) });
+  for (const [where, at, lens] of [['end', 5, 85], ['start', 0, 24]]) {
+    const r = await p.evaluate(where => { const S = window.__shotref, k = (t, x, z) => ({ t, p: [x, 0, z], r: [0, 90, 0], s: [1, 1, 1] }), m = S.state.objects.find(o => o.id === 'm'); m.keys = [k(0, -2.4, 0), k(1, -0.7, 0)]; S.changed(true, true); S.setT(2); S.ask.step({ op: 'dialogue', ids: ['m', 'w'], mode: 'stand', camera: 'all', where, t: 2 }); S.changed(true, true); return S.state.shots.map(s => s.id); }, where); await settle(p, 300);
+    ok(r.length === 3, 'three shots: ' + r.length); for (const [i, face, near] of [[1, 'w', 'm'], [2, 'm', 'w']]) { await p.evaluate(id => window.__shotref.switchShot(id), r[i]); await settle(p, 200); const a = await fixAngle(p, face, near, at); ok(Math.abs(a.f - lens) < 0.5 && a.off < 12 && a.near < a.far && a.near < 1.8, where + ', shot ' + (i + 1) + ': ' + JSON.stringify(a)); }
+    await p.evaluate(() => { const S = window.__shotref; while (S.state.shots && S.history.at > 0) S.undo(); }); await settle(p, 200);
+  } noErrors(p);
+});
+check('UX2 fix C Q3: a framing of two people wins over Keep in frame on somebody else, says so, and Undo brings it back', async ({ open }) => {
+  const p = await cam2Open(open, { lookAtId: null }); await fixThird(p, "S.state.camera.lookAtId = 'n';");
+  const now = () => cam2Now(p), mid = c => Math.abs(c.e.tg[0]) < 0.35 && Math.abs(c.e.tg[2]) < 0.35;
+  await cam2Size(p, 'Two-shot'); let c = await now(); ok(mid(c) && c.look === null && /Keep in frame is off/.test(c.toast) && /Third/.test(c.toast), 'two-shot: ' + JSON.stringify([c.e.tg, c.look, c.toast]));
+  await p.click('#toast button:text-is("Undo")'); await settle(p, 300); c = await now(); ok(c.look === 'n' && !mid(c), 'back: ' + c.look);
+  await cam2Size(p, 'Over shoulder'); c = await now(); const o = await p.evaluate(() => window.__shotref.state.camera.over); ok(c.look === null && Math.hypot(c.e.tg[0] - (o && o.face === 'w' ? 0.7 : -0.7), c.e.tg[2]) < 0.5, 'over the shoulder: ' + JSON.stringify([c.e.tg, c.look, o]));
+  await p.click('#bUndo'); await settle(p, 300);
+  /* kept on the very face it shows: nothing to switch off. A size of one person keeps it too, and says it as before */
+  await p.evaluate(() => { const S = window.__shotref; S.state.camera.lookAtId = 'm'; S.changed(true, true); S.cam2.frameShot('ots', 'm'); }); await settle(p, 300); c = await now(); ok(c.look === 'm' && !/is off/.test(c.toast), 'the face itself: ' + JSON.stringify([c.look, c.toast])); await p.click('#bUndo'); await settle(p, 300);
+  /* at one end of a move, from the box: the rest of the move sees what it saw */
+  await p.evaluate(keys => { const S = window.__shotref; S.state.camera.keys = keys; S.state.camera.lookAtId = 'n'; S.changed(true, true); S.setT(0); }, cam2Keys()); await settle(p, 300); const was = await p.evaluate(() => window.__shotref.evalCam(0));
+  await p.evaluate(() => { const S = window.__shotref; S.ask.step({ op: 'size', id: 'm', size: 'two', over: 'w', where: 'end' }); S.changed(true, true); }); await settle(p, 300);
+  const e = await p.evaluate(() => [window.__shotref.evalCam(0), window.__shotref.evalCam(5), window.__shotref.state.camera.lookAtId]); ok(e[2] === null && Math.abs(e[1].tg[0]) < 0.35 && Math.abs(e[1].tg[2]) < 0.35, 'the end: ' + JSON.stringify(e[1].tg)); const a = v => Math.atan2(v.tg[0] - v.p[0], v.tg[2] - v.p[2]) * 57.3; ok(Math.abs(a(e[0]) - a(was)) < 2 && cam2Dist(e[0].p, was.p) < 0.02, 'the start: ' + a(e[0]) + ' was ' + a(was)); noErrors(p);
+});
+check('UX2 fix C Q4: the other angle made halfway through a focus change to a distance is sharp at the distance of that moment', async ({ open }) => {
+  const p = await cam2Open(open, { dof: { on: true, fstop: 1.8, auto: true, strength: 3 } });
+  const r = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; S.cam2.frameShot('ots', 'w'); c.focusOn = 'w'; c.pulls = [{ from: 'w', to: 4.2, t: 0, d: 4 }]; S.changed(true, true); S.setT(2); const was = S.focus.at(2), one = S.focus.at(0); return { was, one }; }); await settle(p, 400); ok(r.was > r.one + 0.5 && r.was < 4.1, 'setup: ' + JSON.stringify(r));
+  await p.click('#bReverse'); await settle(p, 400); const f = await p.evaluate(() => { const S = window.__shotref; return { at: S.focus.at(S.T), n: S.state.shots.length, on: S.state.camera.focusOn, pulls: S.state.camera.pulls }; });
+  ok(f.n === 2 && !f.pulls && Math.abs(f.at - r.was) < 0.02, 'sharp at ' + JSON.stringify(f) + ', not ' + r.was); noErrors(p);
+});
+check('UX2 fix C Q5: the angle over a shoulder belongs to the shot: undo, a file, takes; gone when people or the lens change; a reframed reverse shot frees the offer', async ({ open }) => {
+  const p = await cam2Open(open), on = () => p.isVisible('#bReverse'), S = fn => p.evaluate(fn).then(() => settle(p, 350));
+  await S(() => window.__shotref.cam2.frameShot('ots', 'w')); ok(await on(), 'offered'); await p.click('#bUndo'); await settle(p, 350); ok(!await on(), 'undone'); await p.click('#bRedo'); await settle(p, 350); ok(await on(), 'redo');
+  await S(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'm').base.p = [-3, 0, 1]; S.changed(true, true); }); ok(!await on(), 'they walked off'); await p.click('#bUndo'); await settle(p, 350); ok(await on(), 'and are back');
+  await S(() => window.__shotref.cam2.setLens(100, true)); ok(!await on(), 'another lens'); await p.click('#bUndo'); await settle(p, 350); ok(await on(), 'the lens is back');
+  const text = await p.evaluate(() => window.__shotref.projectText()), bad = JSON.parse(text); await openFile(p, 'again.shotref', text); await settle(p, 400); await S(() => { const S = window.__shotref; S.goStep('frame'); S.select('camera', 'single'); }); ok(await on(), 'opened again');
+  /* damaged in the file: dropped, and the project opens */
+  for (const over of [{ face: 'w', near: 'gone', f: 35, eye: [0, 0, 0], to: [0, 0, 0], dir: [0, 0, 1] }, { ...bad.state.camera.over, eye: [0, 'x', 0] }, 'x', []]) { bad.state.camera.over = over; await openFile(p, 'bad.shotref', JSON.stringify(bad)); await settle(p, 300); ok(await p.evaluate(() => !('over' in window.__shotref.state.camera) && window.__shotref.state.objects.length === 3), 'damaged: ' + JSON.stringify(over)); }
+  await openFile(p, 'again.shotref', text); await settle(p, 400); await S(() => { const S = window.__shotref; S.goStep('frame'); S.select('camera', 'single'); });
+  /* takes: one is framed another way, the other keeps its angle */
+  await S(() => { const S = window.__shotref; S.newTake(true); S.cam2.frameShot('medium', 'w'); }); ok(!await on(), 'the new take has another framing'); await S(() => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); }); ok(await on(), 'the first take has its angle'); await S(() => { const S = window.__shotref; S.switchTake(S.state.takes[1].id); }); ok(!await on(), 'and the other has not'); await S(() => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); });
+  /* the shot that looks back: while it does there is no second offer; framed by hand to something else, there is */
+  await p.click('#bReverse'); await settle(p, 400); const ids = await p.evaluate(() => window.__shotref.state.shots.map(s => s.id)); ok(ids.length === 2, 'two shots'); await p.evaluate(id => window.__shotref.switchShot(id), ids[0]); await settle(p, 350); ok(!await on(), 'the other shot has that angle');
+  await p.evaluate(id => window.__shotref.switchShot(id), ids[1]); await settle(p, 350); await S(() => { const S = window.__shotref; S.writeCam({ p: [4, 1.6, 6], tg: [0, 1, -3] }, true); }); await p.evaluate(id => window.__shotref.switchShot(id), ids[0]); await settle(p, 350); ok(await on(), 'the other shot shows something else now'); noErrors(p);
+});
+check('UX2 fix C Q6: people who are hidden are no shoulder, no face and no choice in the camera panel; with one left it says what is missing', async ({ open }) => {
+  const p = await cam2Open(open); await fixThird(p, "const o = S.state.objects.find(o => o.id === 'n'); o.base.p = [0.2, 0, 0.6]; o.visible = false; S.select('camera', 'single');");
+  ok(await p.locator('#props select').first().evaluate(e => [...e.options].map(o => o.textContent).join()) === 'Man 1,Woman 1', 'the list has the hidden one');
+  await cam2Size(p, 'Over shoulder'); let o = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(0); return { over: S.state.camera.over, x: c.p[0], z: c.p[2] }; }); ok(o.over && [o.over.face, o.over.near].sort().join() === 'm,w', 'over: ' + JSON.stringify(o));
+  await p.evaluate(() => { const S = window.__shotref, h = S.history.at; S.state.objects.find(o => o.id === 'm').visible = false; S.changed(true, true); S.select('camera', 'single'); }); await settle(p, 300); const n = (await cam2Now(p)).n; await cam2Size(p, 'Two-shot'); const c = await cam2Now(p); ok(c.n === n && c.toast === 'Show a second person for this shot', 'one left: ' + c.toast);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'w').visible = false; S.changed(true, true); }); await settle(p, 300); ok(/Show a person to use shot sizes/.test(await p.textContent('#props')), 'nobody left'); noErrors(p);
+});
+check('UX2 fix C Q8: a low split view with Tracks open: the box stands in the build half and the picture keeps the height of its own', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1100, height: 600 }); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setPref('askBox', true); S.setView('editor'); S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); S.tour.setTracks('open'); }); await p.click('#bSplit'); await settle(p, 500);
+  const at = () => p.evaluate(() => { const c = document.querySelector('#c').getBoundingClientRect(), b = document.querySelector('#askBox').getBoundingClientRect(), f = document.querySelector('#camFrame').getBoundingClientRect(); return { h: c.height, half: c.left + c.width / 2, box: [b.left, b.right, b.top - c.top, b.height], w: f.width, ph: f.height, end: f.bottom - c.top }; });
+  const good = (r, what) => ok(r.box[3] > 30 && r.box[1] <= r.half + 1 && r.box[2] >= 0 && r.w > (r.half - 44) * 0.75 && r.end <= r.h, what + ': ' + JSON.stringify(r));
+  good(await at(), 'folded'); await openActions(p); good(await at(), 'open'); await p.click('#askOpts .more'); await settle(p, 300); good(await at(), 'with every action'); await askEsc(p); await askPick(p, 'Walk\u2026'); good(await at(), 'an action'); await askEsc(p);
+  await p.setViewportSize({ width: 1440, height: 900 }); await settle(p, 400); const r = await at(); ok(r.box[1] > r.half && r.end <= r.box[2], 'a tall window as before: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 fix C Q9: while a path is drawn or edited or a move is recorded, All actions and Show me say why they wait instead of opening a box nobody sees', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }, 'move'); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); await settle(p, 400);
+  const all = () => p.evaluate(() => { const b = document.querySelector('#props .morerow'); return b ? [b.disabled, b.dataset.tip || ''] : null; }), S = fn => p.evaluate(fn).then(() => settle(p, 350));
+  ok(!(await all())[0], 'on at first'); await S(() => { const S = window.__shotref; S.setView('editor'); S.line.open(); }); let a = await all(); ok(a[0] && /path/.test(a[1]), 'editing the path: ' + a);
+  await p.evaluate(() => window.__shotref.setPref('askBox', true)); await settle(p, 300); for (const k of ['move', 'follow']) { await p.evaluate(k => window.__shotref.tour.showMe(k), k); await settle(p, 300); const t = await p.evaluate(() => [document.querySelector('#askBox').hidden && window.__shotref.tour.active(), document.querySelector('#toast').textContent]); ok(!t[0] && (/path/.test(t[1]) || await p.isVisible('#askBox')), k + ': ' + t); }
+  await p.keyboard.press('Escape'); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.select('camera', 'single'); }); await S(() => window.__shotref.startRecord()); a = await all(); ok(!a || (a[0] && /recording/.test(a[1])), 'recording: ' + a);
+  await p.keyboard.press('Escape'); await settle(p, 400); a = await all(); ok(a && !a[0], 'on again: ' + a); await p.click('#props .morerow'); await settle(p, 300); ok(await p.isVisible('#askBox'), 'and it opens'); noErrors(p);
+});
+check('UX2 fix C Q10: Zoom to the selection zooms the view that is showing, Top too, also in a split view; in the camera view nothing moves unseen', async ({ open }) => {
+  const p = await cam2Open(open); const at = () => p.evaluate(() => { const S = window.__shotref; return { top: S.topTarget(), zoom: S.topZoom(), ed: [].concat(S.editCamPos()) }; });
+  for (const split of [false, true]) { if (split) await p.click('#bSplit'); await p.evaluate(() => { const S = window.__shotref; S.setView('top'); S.select('car', 'single'); S.setT(0); }); await settle(p, 350);
+    const a = await at(); await p.click('#bViewMenu'); await p.click('#ctxMenu [data-cmd=zoom]'); await settle(p, 350); const b = await at(); ok(cam2Dist([b.top[0], b.top[2]], [-4, -5]) < 0.4 && b.zoom > a.zoom * 1.2 && cam2Dist(a.ed, b.ed) < 1e-6, (split ? 'split: ' : 'top: ') + JSON.stringify([a, b]));
+    await p.evaluate(() => { const S = window.__shotref; S.frameEditorView(); S.setView('editor'); }); await settle(p, 300); const c = await at(); await p.keyboard.press('f'); await settle(p, 300); const d = await at(); ok(cam2Dist(c.ed, d.ed) > 0.5 && d.zoom === c.zoom, 'the editor: ' + JSON.stringify([c, d])); }
+  await p.click('#bSplit'); await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 300); const c = await at(), was = (await cam2Now(p)).e; await p.keyboard.press('f'); await settle(p, 300); ok(canon(await at()) === canon(c) && canon((await cam2Now(p)).e) === canon(was), 'the camera view: nothing out of sight moves'); noErrors(p);
+});
+check('UX2 fix C Q11: the arrow keys, Home and End go through the right panel\u2019s tabs, not through the shot; each tab names its panel; Tab leaves the View and Help menus', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.setT(1)); await p.focus('#rightTabs [aria-selected=true]'); const now = () => p.evaluate(() => { const e = document.activeElement, w = document.getElementById(e.getAttribute('aria-controls')); return { k: e.dataset.rt, on: e.getAttribute('aria-selected'), T: window.__shotref.T, panel: !!w && !w.hidden && w.getAttribute('role') === 'tabpanel' && w.getAttribute('aria-labelledby') === e.id, stops: document.querySelectorAll('#rightTabs [role=tab][tabindex="0"]').length }; });
+  for (const [key, want] of [['ArrowRight', 'settings'], ['ArrowRight', 'scene'], ['ArrowRight', 'words'], ['ArrowLeft', 'scene'], ['Home', 'words'], ['End', 'scene']]) { await p.keyboard.press(key); await settle(p, 200); const r = await now(); ok(r.k === want && r.on === 'true' && r.panel && r.stops === 1 && Math.abs(r.T - 1) < 0.001, key + ': ' + JSON.stringify(r)); }
+  for (const id of ['bViewMenu', 'bHelp']) { await p.focus('#' + id); await p.keyboard.press('Enter'); await settle(p, 150); ok(await p.isVisible('#ctxMenu button'), id + ' opens'); await p.keyboard.press('Tab'); await settle(p, 150); const r = await p.evaluate(id => { const e = document.activeElement, b = document.getElementById(id); return { shut: !document.querySelector('#ctxMenu button'), after: !!(b.compareDocumentPosition(e) & 4), id: e.id }; }, id); ok(r.shut && r.after && r.id !== id, id + ', Tab: ' + JSON.stringify(r)); } noErrors(p);
+});
+check('UX2 fix C Q12: the buttons of Doing now are read out with what they show now, and the open look list has a name', async ({ open }) => {
+  const p = await askOpen(open); await layoutTab(p, 'settings'); const names = () => p.$$eval('#props .doing .nowWord', l => l.map(b => [b.textContent, b.getAttribute('aria-label')])); const good = l => l.length === 2 && l.every(([t, a]) => t && a.startsWith(t) && a.length > t.length + 5);
+  let l = await names(); ok(good(l), 'names: ' + JSON.stringify(l)); await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(o => o.id === 'w'); o.opts.pose = 'wave'; o.opts.lookAt = 'm'; S.changed(true, true); }); await settle(p, 300); const m = await names(); ok(good(m) && m[0][0] !== l[0][0] && m[1][0] !== l[1][0], 'after a change: ' + JSON.stringify(m));
+  await p.locator('#props .doing .nowWord').nth(1).click(); await settle(p, 200); ok(await p.evaluate(() => { const s = document.querySelector('#props [data-list=look] select'); return s && ((s.labels && s.labels.length > 0) || !!s.getAttribute('aria-label')); }), 'the look list'); noErrors(p);
+});
+/* ---- UX2 fix D, helper Q2: camera, framing, box and panels ---- */
+/* where the drawn head and shoulders (every point of the head, the top of each upper arm) are for the shot camera, with its roll and the picture's own shape: 1 is the edge. near: the depth of the nearest point */
+const fixEdges = (p, ids) => p.evaluate(ids => {
+  const S = window.__shotref, c = S.evalCam(S.T), ar = { '16:9': 16 / 9, '9:16': 9 / 16, '1:1': 1 }[S.state.settings.aspect], sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0), unit = v => { const n = Math.hypot(...v); return v.map(x => x / n); };
+  const f = unit(sub(c.tg, c.p)), r0 = unit([-f[2], 0, f[0]]), u0 = [r0[1] * f[2] - r0[2] * f[1], r0[2] * f[0] - r0[0] * f[2], r0[0] * f[1] - r0[1] * f[0]], a = (c.roll || 0) * Math.PI / 180, r = r0.map((v, i) => v * Math.cos(a) + u0[i] * Math.sin(a)), u = u0.map((v, i) => v * Math.cos(a) - r0[i] * Math.sin(a)); S.applyAll(S.T);
+  return ids.map(id => { const g = S.follow.group(id); g.updateMatrixWorld(true); let head = null; g.traverse(n => { if (n.isMesh && n.geometry.type === 'ConeGeometry' && !head) head = n.parent; }); const neck = head.parent, arms = neck.parent.children.filter(n => !n.isMesh && n !== neck), out = { l: 9, r: -9, b: 9, t: -9, near: 99, n: 0 };
+    const see = (m, top) => { const q = m.geometry.attributes.position; let hi = -9; for (let i = 0; i < q.count; i++) hi = Math.max(hi, q.getY(i)); for (let i = 0; i < q.count; i++) { if (top && q.getY(i) < hi - 0.04) continue; const v = m.position.clone().fromBufferAttribute(q, i).applyMatrix4(m.matrixWorld), d = sub([v.x, v.y, v.z], c.p), z = dot(d, f), x = dot(d, r) / z * c.f / (18 * Math.min(ar, 1)), y = dot(d, u) / z * c.f / (18 / Math.max(ar, 1)); out.l = Math.min(out.l, x); out.r = Math.max(out.r, x); out.b = Math.min(out.b, y); out.t = Math.max(out.t, y); out.near = Math.min(out.near, z); out.n++; } };
+    head.traverse(m => { if (m.isMesh) see(m); }); for (const s of arms) see(s.children.find(m => m.isMesh), true); return out; });
+}, ids);
+const fixInside = (l, what) => ok(l.every(q => q.n > 300 && q.near > 0.1 && Math.max(-q.l, q.r, -q.b, q.t) <= 1), what + ': ' + JSON.stringify(l.map(q => [q.l, q.r, q.b, q.t, q.near].map(v => +v.toFixed(2)))));
+check('UX2 fix D T1: Frame both keeps the real heads and shoulders of both inside all four edges: a roll, a stretched or bent person, upright pictures, the panel, the end of a move and the assistant', async ({ open }) => {
+  const p = await cam2Open(open), set = o => p.evaluate(o => { const S = window.__shotref, [m, w] = S.state.objects, c = S.state.camera; S.state.settings.aspect = o.ar || '16:9'; c.keys = o.keys || []; c.lookAtId = null; c.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: o.f || 35, roll: o.roll || 0, fd: 6 }; delete c.over; m.base.p = [-o.gap / 2, o.up || 0, 0]; w.base.p = [o.gap / 2, 0, 0]; m.base.s = o.s || [1, 1, 1]; m.base.r = [0, 90, o.lie || 0]; m.opts.pose = o.pose || 'stand'; w.opts.height = o.h || 1.65; S.changed(true, true); }, o).then(() => settle(p, 120));
+  const both = (size, where) => p.evaluate(([s, w]) => { const S = window.__shotref; S.ask.step({ op: 'size', size: 'two', id: 'm', over: 'w', pairSize: s, where: w }); S.changed(true, true); }, [size, where]).then(() => settle(p, 120));
+  for (const o of [{ gap: 4, roll: 45 }, { gap: 4, roll: 90 }, { gap: 1.2, roll: -30, ar: '9:16' }, { gap: 1.4, s: [2.5, 1, 2.5] }, { gap: 1.4, s: [2.5, 1, 2.5], ar: '9:16', roll: 20 }, { gap: 1.6, ar: '9:16', f: 85 }, { gap: 1, pose: 'crouch', h: 1 }, { gap: 1.2, s: [1, 1.8, 1], h: 0.9, ar: '1:1' }, { gap: 1.4, lie: 80, f: 24 }]) for (const s of ['wide', 'medium', 'close']) { await set(o); await both(s, 'whole'); fixInside(await fixEdges(p, ['m', 'w']), JSON.stringify(o) + ' ' + s); ok(near2(await p.evaluate(() => window.__shotref.evalCam(0).roll), o.roll || 0), 'the roll stays'); }
+  /* an ordinary pair is as close as before: Close fills the picture */
+  await set({ gap: 0.7 }); await both('close', 'whole'); const e = await fixEdges(p, ['m', 'w']); fixInside(e, 'ordinary'); ok(Math.max(...e.map(q => q.t)) > 0.6, 'close enough: ' + JSON.stringify(e));
+  await set({ gap: 4, roll: 60 }); await cam2Size(p, 'Two-shot'); fixInside(await fixEdges(p, ['m', 'w']), 'the panel');
+  await set({ gap: 4, keys: cam2Keys().map((k, i) => ({ ...k, roll: i * 60 })) }); await both('close', 'end'); await p.evaluate(() => window.__shotref.setT(5)); await settle(p, 200); fixInside(await fixEdges(p, ['m', 'w']), 'the end of a move that rolls'); await p.evaluate(() => window.__shotref.setT(0));
+  await set({ gap: 4 }); const r = await p.evaluate(() => { const S = window.__shotref, r = S.ai.run('set_camera', { shot_size: 'two', person: 'm', roll: 50 }); S.ai.finish(true); return r; }); await settle(p, 200); ok(r.ok, r.text); fixInside(await fixEdges(p, ['m', 'w']), 'the assistant, with a roll'); noErrors(p);
+});
+const FIX_WALK = [{ t: 0, p: [-3, 0, 2], r: [0, 90, 0], s: [1, 1, 1] }, { t: 4, p: [-0.7, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }];
+const fixDo = (p, fn, arg) => p.evaluate(fn, arg).then(r => settle(p, 350).then(() => r));
+const fixOffer = p => p.isVisible('#bReverse');
+check('UX2 fix D T2: Over shoulder from the box, with a still camera and people who moved, is framed at the playhead as in the panel', async ({ open }) => {
+  const p = await cam2Open(open); await fixDo(p, k => { const S = window.__shotref; S.state.objects.find(o => o.id === 'm').keys = k; S.changed(true, true); S.setT(4); }, FIX_WALK);
+  await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); const want = (await cam2Now(p)).e; await p.click('#bUndo'); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setT(4); S.select('camera', 'single'); }); await settle(p, 200);
+  await askPick(p, 'Frame someone\u2026', 'Over the shoulder', 'Woman 1'); await askDoIt(p); const c = await cam2Now(p), a = await fixAngle(p, 'w', 'm', 4); ok(near2(c.T, 4), 'playhead ' + c.T); ok(a.off < 12 && a.near < 1.8 && a.near < a.far, 'at 4 s: ' + JSON.stringify(a)); ok(cam2Dist(c.e.p, want.p) < 0.05, 'as the panel does: ' + JSON.stringify([c.e.p, want.p])); ok(await fixOffer(p), 'and the other way is offered'); noErrors(p);
+});
+check('UX2 fix D T3: Now the other way is kept back only when another shot really shows what it would make: the same side, lens, length and easing', async ({ open }) => {
+  const p = await cam2Open(open); await fixDo(p, () => { const S = window.__shotref; S.state.settings.duration = 6; S.changed(true, true); S.setT(5); S.cam2.frameShot('ots', 'w'); }); ok(await fixOffer(p), 'setup: offered'); await p.click('#bReverse'); await settle(p, 400);
+  await fixDo(p, () => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); S.setT(5); }); ok(!await fixOffer(p), 'setup: the other shot shows it');
+  const made = await p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state.shots[1])));
+  const as = async edit => { await p.evaluate(([made, edit]) => { const S = window.__shotref, x = S.state.shots[1]; Object.assign(x, JSON.parse(JSON.stringify(made))); new Function('x', 'c', edit)(x, x.camera); S.changed(true, true); S.setT(5); }, [made, edit]); await settle(p, 300); return fixOffer(p); };
+  ok(!await as(''), 'the same shot'); ok(await as('for (const v of [c.base.p, c.base.tg, c.over.eye, c.over.to, c.over.dir]) v[2] = -v[2];'), 'from the other side of the line'); ok(await as('c.base.f = c.over.f = 85;'), 'with another lens'); ok(await as('x.duration = 3;'), 'its cut is before this moment'); ok(!await as('delete c.over;'), 'framed by hand, but the same picture');
+  /* a move with its own easing: with it, the camera is there at a quarter of the way; with this shot's it would be 29 cm off. And the other way round */
+  const move = (mine, its, at) => `const k = ${at}, b = c.base, d = [2, 0, 0]; const by = (v, s) => v.map((x, i) => x + d[i] * s); c.keys = [{ ...b, t: 0, p: by(b.p, -k), tg: by(b.tg, -k) }, { ...b, t: 5, p: by(b.p, 1 - k), tg: by(b.tg, 1 - k) }]; c.feel = '${its}'; delete c.over;`;
+  const at = async (mine, its, k) => { await as(move(mine, its, k)); await p.evaluate(m => { const S = window.__shotref; S.state.camera.feel = m; S.changed(true, true); S.setT(1.25); }, mine); await settle(p, 300); return fixOffer(p); };
+  ok(!await at('constant', 'strong', 0.1035), 'its own easing brings it there'); ok(await at('strong', 'constant', 0.1035), 'its own easing has it elsewhere'); noErrors(p);
+});
+const fixThree = { objects: [...cam2Scene().state.objects, FIX_THIRD] };
+const fixPick = (p, l) => p.$eval('#props select[aria-label="' + l + '"]', s => s.selectedOptions[0].textContent);
+check('UX2 fix D T4: a preview and a question that are cancelled leave the panel\u2019s people as they were', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }, 'shot', fixThree); await p.selectOption('#props select[aria-label=Person]', 'n'); await settle(p, 200);
+  await askPick(p, 'Frame someone\u2026', 'Over the shoulder', 'Woman 1', 'Man 1'); await settle(p, 500); await askEsc(p); ok(await fixPick(p, 'Person') === 'Third', 'the list: ' + await fixPick(p, 'Person'));
+  await cam2Size(p, 'Medium'); await p.click('#way [data-way=ok]'); await settle(p, 350); let c = await cam2Now(p); ok(/^Medium of Third/.test(c.toast), 'the size is for the one the panel names: ' + c.toast); await cam2Undo(p);
+  await fixDo(p, () => { const S = window.__shotref; S.ask.step({ op: 'size', size: 'ots', id: 'w', over: 'm', where: 'end' }); S.changed(true, true); S.setT(5); }); ok(await fixOffer(p) && await fixPick(p, 'Face') === 'Woman 1', 'setup: over a shoulder at the end');
+  const n = (await cam2Now(p)).n; for (const [l, v] of [['Face', 'm'], ['Face', 'n'], ['Over the shoulder of', 'n']]) { await p.selectOption('#props select[aria-label="' + l + '"]', v); await settle(p, 250); ok(await p.isVisible('#way'), l + ': it asks'); await p.click('#way [data-way=cancel]'); await settle(p, 300);
+    ok(await fixPick(p, 'Face') === 'Woman 1' && await fixPick(p, 'Over the shoulder of') === 'Man 1' && await fixOffer(p) && (await cam2Now(p)).n === n, l + ' ' + v + ', cancelled: ' + [await fixPick(p, 'Face'), await fixPick(p, 'Over the shoulder of'), await fixOffer(p)]); }
+  await p.selectOption('#props select[aria-label="Face"]', 'm'); await settle(p, 250); await p.click('#way [data-way=ok]'); await settle(p, 350); c = await p.evaluate(() => window.__shotref.state.camera.over); ok(c.face === 'm' && c.near === 'w' && await fixPick(p, 'Face') === 'Man 1' && await fixPick(p, 'Over the shoulder of') === 'Woman 1', 'chosen: the two change places: ' + JSON.stringify(c)); noErrors(p);
+});
+check('UX2 fix D T5: an angle put aside for a third person is back after another shot, another take or the same file opened again', async ({ open }) => {
+  const p = await cam2Open(open, {}, 'shot', fixThree); await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); ok(await fixOffer(p), 'setup');
+  const cam = () => fixDo(p, () => { const S = window.__shotref; S.goStep('frame'); S.setPref('camTab', 'shot'); S.select('camera', 'single'); }), aside = async () => { await fixDo(p, () => window.__shotref.select('n', 'single')); await p.click('#props [data-role=frame-cam]'); await settle(p, 300); ok(!await fixOffer(p) && await fixPick(p, 'Person') === 'Third', 'put aside'); };
+  await aside(); await addShotUI(p); await settle(p, 400); await fixDo(p, () => window.__shotref.cam2.frameShot('wide', 'n')); await fixDo(p, () => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await cam(); ok(await fixOffer(p) && await fixPick(p, 'Face') === 'Woman 1', 'another shot and back');
+  await aside(); await fixDo(p, () => window.__shotref.newTake(true)); await cam(); ok(await fixOffer(p), 'a new take, with the same shot'); await aside(); await fixDo(p, () => { const S = window.__shotref; S.switchTake(S.state.takes[0].id); }); await cam(); ok(await fixOffer(p), 'the other take');
+  const text = await p.evaluate(() => window.__shotref.projectText()); await openFile(p, 'a.shotref', text); await settle(p, 400); await cam(); ok(await fixOffer(p), 'opened'); await aside(); await openFile(p, 'a.shotref', text); await settle(p, 400); await cam(); ok(await fixOffer(p), 'opened again'); noErrors(p);
+});
+check('UX2 fix D T6: the mark of an angle goes along only with a framing that shows it: a new shot, a picture for the video, a move from a picture, a picture from the video', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }), over = () => p.evaluate(() => { const S = window.__shotref, o = S.state.camera.over, s = S.cam2.stillPose(); return [o ? o.face + '<' + o.near : null, s && s.over ? s.over.face + '<' + s.over.near : null]; });
+  const walk = () => fixDo(p, k => { const S = window.__shotref; S.state.objects.find(o => o.id === 'm').keys = k; S.changed(true, true); }, FIX_WALK), end = () => fixDo(p, () => { const S = window.__shotref; S.ask.step({ op: 'size', size: 'ots', id: 'w', over: 'm', where: 'end' }); S.changed(true, true); }), T = t => fixDo(p, t => window.__shotref.setT(t), t);
+  await walk(); await end(); await T(5); ok(await fixOffer(p), 'setup: it is there at the end'); await addShotUI(p); await settle(p, 300); ok((await over())[0] === 'w<m', 'a new shot from there'); await p.click('#bUndo'); await settle(p, 300);
+  await T(1); await addShotUI(p); await settle(p, 300); ok((await over())[0] === null, 'a new shot from another moment'); await p.click('#bUndo'); await settle(p, 300);
+  await T(1); await cam2Mode(p, true); await fixDo(p, () => window.__shotref.cam2.setLens(50, true)); ok((await over())[1] === null, 'a picture from another moment: ' + await over()); await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); ok((await over())[1] === 'w<m', 'an angle of its own');
+  /* for the video: at the start the man stood elsewhere */
+  const use = async w => { await fixDo(p, () => window.__shotref.cam2.useForVideo()); await p.check('#way input[value=' + w + ']'); await p.click('#way [data-way=ok]'); await settle(p, 350); return (await over())[0]; };
+  ok(await use('start') === null, 'at the start he stood elsewhere'); await p.click('#bUndo'); await settle(p, 300); await T(1); ok(await use('whole') === 'w<m', 'for the whole shot, framed at this moment'); await p.click('#bUndo'); await settle(p, 300); await T(1);
+  const run = () => fixDo(p, () => { const S = window.__shotref, r = S.ai.run('set_camera_move', { preset: 'dollyIn' }); S.ai.finish(true); return r; });
+  /* the video's own angle is another one than the picture's */
+  await fixDo(p, () => { const S = window.__shotref; delete S.state.camera.over; S.changed(true, true); }); const own = await p.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.cam2.stillPose().over))); let r = await run(); ok(r.ok, r.text);
+  /* he walks: the move begins at 0 s, when he is elsewhere, and has left the place by the time he is there (best: how near the two people and the camera come to the angle's places in one and the same frame, in metres; it shows within 0.15). No frame shows the angle, so it goes (since round 3 the finished move decides, not the picture it came from) */
+  const best = () => p.evaluate(A => { const S = window.__shotref; let best = 9; for (let i = 0; i < 120; i++) { const e = S.cam2.videoCam(i / 24), n = S.shownObj('m', i / 24).p, f = S.shownObj('w', i / 24).p; best = Math.min(best, Math.max(Math.hypot(e.p[0] - n[0] - A.eye[0], e.p[2] - n[2] - A.eye[2]), Math.hypot(f[0] - n[0] - A.to[0], f[2] - n[2] - A.to[2]))); } return best; }, own);
+  ok(await best() > 0.15 && (await over())[0] === null, 'nowhere in the move: ' + [await best(), await over()]); await p.click('#bUndo'); await settle(p, 300);
+  await fixDo(p, () => { const S = window.__shotref, m = S.state.objects.find(o => o.id === 'm'); m.base.p = S.shownObj('m', S.T).p.slice(); m.keys = []; S.changed(true, true); }); r = await run(); ok(r.ok && await best() < 0.15 && (await over())[0] === 'w<m', 'he stands there: a move from the picture has its angle: ' + [await best(), await over()]);
+  for (let i = 0; i < 3; i++) { await p.click('#bUndo'); await settle(p, 300); } await T(1); await fixDo(p, () => window.__shotref.cam2.frameShot('wide', 'm')); ok((await over()).join() === 'w<m,', 'setup: ' + await over()); r = await run(); ok(r.ok && (await over())[0] === null, 'a move from a wide picture has none: ' + await over()); noErrors(p);
+});
+check('UX2 fix D T7: the assistant frames the one person who shows without asking, and says no to a hidden face or shoulder', async ({ open }) => {
+  const p = await cam2Open(open, {}, 'shot', fixThree), run = i => fixDo(p, i => { const S = window.__shotref, was = JSON.stringify(S.state.camera), r = S.ai.run('set_camera', i); S.ai.finish(true); return { ...r, same: JSON.stringify(S.state.camera) === was }; }, i), hide = l => fixDo(p, l => { const S = window.__shotref; for (const o of S.state.objects) if (o.type === 'person') o.visible = !l.includes(o.id); S.changed(true, true); }, l);
+  await hide(['m', 'n']); let r = await run({ shot_size: 'medium' }); ok(r.ok && /Woman 1/.test(r.text), 'the only one who shows: ' + r.text); r = await run({ side: 'left', height: 'eye' }); ok(r.ok && /Woman 1|Camera at/.test(r.text), 'by goal: ' + r.text);
+  await hide(['m']); for (const i of [{ shot_size: 'medium', person: 'm' }, { shot_size: 'ots', person: 'w', over: 'm' }, { shot_size: 'ots', person: 'm', over: 'w' }, { shot_size: 'two', person: 'm' }, { person: 'm', side: 'left' }, { person: 'w', side: 'front', with: ['m'] }]) { r = await run(i); ok(!r.ok && r.same && /Man 1 is hidden/.test(r.text), JSON.stringify(i) + ': ' + r.text); }
+  r = await run({ shot_size: 'ots', person: 'w' }); ok(r.ok && await p.evaluate(() => window.__shotref.state.camera.over.near) === 'n', 'nobody named: the one who shows'); r = await run({ shot_size: 'medium' }); ok(!r.ok && /which person/.test(r.text), 'two to choose from: ' + r.text);
+  await hide(['m', 'w', 'n']); r = await run({ shot_size: 'medium' }); ok(!r.ok && /hidden|[Ss]how/.test(r.text), 'nobody shows: ' + r.text); noErrors(p);
+});
+check('UX2 fix D T8: a damaged angle in a file never stops Open, and deleting a person takes their marks out of every shot and picture; undo brings them back', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await fixDo(p, () => { const S = window.__shotref; S.ask.step({ op: 'size', size: 'ots', id: 'w', over: 'm', where: 'end' }); S.changed(true, true); S.setT(5); }); const text = await p.evaluate(() => window.__shotref.projectText()), A = JSON.parse(text).state.camera.over; ok(A && A.face === 'w', 'setup');
+  const odd = { toString: null }; for (const [what, edit] of [['face', c => { c.over = { ...A, face: odd }; }], ['near', c => { c.over = { ...A, near: odd }; }], ['a list', c => { c.over = { ...A, near: ['m'] }; }], ['a car', c => { c.over = { ...A, near: 'car' }; }], ['two things', c => { c.over = { ...A, face: 'car', near: 'car' }; }], ['look at', c => { c.lookAtId = odd; }], ['mount', c => { c.mount = odd; }], ['focus', c => { c.focusOn = odd; }]]) {
+    const f = JSON.parse(text); edit(f.state.camera); f.state.stillCams = { [f.state.shotId || '_']: { p: [0, 1, 4], tg: [0, 1, 0], f: 35, roll: 0, over: f.state.camera.over } }; f.state.objects[0].name = 'Opened ' + what; await openFile(p, 'bad.shotref', JSON.stringify(f)); await settle(p, 300);
+    const r = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return { n: S.state.objects[0].name, over: !!c.over, pic: Object.values(S.state.stillCams || {}).some(x => x.over), odd: [c.lookAtId, c.mount, c.focusOn].filter(Boolean) }; }); ok(r.n === 'Opened ' + what, what + ': did not open: ' + JSON.stringify(r)); ok(['look at', 'mount', 'focus'].includes(what) ? r.over && !r.odd.length : !r.over && !r.pic, what + ': ' + JSON.stringify(r)); }
+  await openFile(p, 'good.shotref', text); await settle(p, 300); await fixDo(p, () => { const S = window.__shotref; S.goStep('frame'); S.select('camera', 'single'); S.setT(5); }); await p.click('#bReverse'); await settle(p, 400); await fixDo(p, () => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); S.setT(2); }); await cam2Mode(p, true); await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'm'));
+  const marks = () => p.evaluate(() => { const t = window.__shotref.projectText(); return (t.match(/"over":/g) || []).length; }); ok(await marks() >= 3, 'setup: ' + await marks()); const n = await marks();
+  for (const how of ['Delete', 'the assistant']) { await fixDo(p, how => { const S = window.__shotref; document.activeElement.blur(); if (how !== 'Delete') { S.ai.run('remove_items', { ids: ['w'] }); S.ai.finish(true); } else S.select('w', 'single'); }, how); if (how === 'Delete') { await p.keyboard.press('Delete'); await settle(p, 300); } ok(await objOf(p, 'w') === null && await marks() === 0, how + ': left: ' + await marks()); await p.click('#bUndo'); await settle(p, 350); ok(await marks() === n, how + ', undo: ' + await marks()); }
+  noErrors(p);
+});
+check('UX2 fix D T9: Zoom to the selection fits a long thing in a narrow half, across and up, in Top and in the Editor', async ({ open }) => {
+  const p = await cam2Open(open); await p.setViewportSize({ width: 900, height: 1250 }); await p.evaluate(() => { const S = window.__shotref, c = S.state.objects.find(o => o.id === 'car'); c.keys = []; c.base.s = [1, 1, 2]; S.changed(true, true); }); await p.click('#bSplit'); await settle(p, 400);
+  const wide = await p.evaluate(() => { const c = document.querySelector('#c').getBoundingClientRect(); return (c.width / 2) / c.height; }); ok(wide < 0.6, 'setup: a narrow half: ' + wide);
+  const across = v => p.evaluate(([v, w]) => { const S = window.__shotref, g = S.follow.group('car'), P = g.position, half = 4.2; if (v === 'top') return half / (5.5 * w / S.topZoom()); const e = S.editCamPos(), t = S.editCamTarget(); return Math.hypot(...[0, 1, 2].map(i => t[i] - [P.x, P.y, P.z][i])) > 2 ? 9 : half / (Math.hypot(...e.map((x, i) => x - t[i])) * Math.tan(25 * Math.PI / 180) * w); }, [v, wide]);
+  for (const v of ['top', 'editor']) { await p.evaluate(v => { const S = window.__shotref; S.setView(v); S.select('car', 'single'); }, v); await settle(p, 300); await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('f'); await settle(p, 300); const a = await across(v); ok(a < 1 && a > 0.3, v + ': half its length is ' + a.toFixed(2) + ' of half the view'); }
+  noErrors(p);
+});
+check('UX2 fix D T10: the playhead moves while a control of the box has the keyboard: every one keeps it, and a time that is half typed stays', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 10; for (let i = 0; i < 12; i++) s.objects.push(O('c' + i, 'chair', 'Chair ' + i, i - 6, -3)); }, 'w'); let t = 1;
+  const now = () => p.evaluate(() => { const e = document.activeElement, r = e.closest('#askSlim,#askOpts,#askQuick,#askFoot,#askSaid,#askStrip,#askRows'); return [r ? r.id : e.tagName, e.className.replace(/ ?(sel|at)\b/g, ''), (e.getAttribute('aria-label') || e.textContent).replace(/, [\d.]+ s$/, ''), e.matches(':focus-visible')].join('|'); });
+  const scrub = async () => { for (let i = 0; i < 2; i++) { t = t > 5 ? 1 : t + 0.5; await p.evaluate(t => window.__shotref.setT(t), t); await settle(p, 250); } };
+  const keeps = async (sel, what) => { await p.keyboard.press('Shift+Tab'); await p.locator(sel).first().focus(); const a = await now(); ok(a.startsWith('ask') && a.endsWith('true'), 'setup, ' + what + ': ' + a); await scrub(); ok(await now() === a, what + ': ' + await now() + ', was ' + a); };
+  await keeps('#askSlim button:not(.who):visible >> nth=1', 'a folded shortcut'); await keeps('#askSlim .who', 'the name'); await p.keyboard.press('Enter'); await settle(p, 300);
+  await keeps('#askOpts .more', 'More'); await askEsc(p); await fixDo(p, () => window.__shotref.select(null)); await keeps('#askSlim .tool:visible', 'a folded tool'); await p.setViewportSize({ width: 1000, height: 800 }); await settle(p, 400); await openActions(p); if (!await p.isVisible('#askQuick button')) { await p.click('#bSplit'); await settle(p, 400); await openActions(p); } await keeps('#askQuick button >> nth=1', 'a small tool'); await askEsc(p);
+  await p.setViewportSize({ width: 1440, height: 900 }); await fixDo(p, () => window.__shotref.select('w', 'single')); await askPick(p, 'Walk\u2026', 'To the left'); await keeps('#askSaid .tok >> nth=1', 'a word of the sentence'); await keeps('#askFoot .pre:not(.longer) >> nth=1', 'a start'); await keeps('#askStrip .grip', 'a handle');
+  await keeps('#askFoot .num input >> nth=1', 'a time');
+  /* half typed: an empty field, and a number before its decimal */
+  const f = p.locator('#askFoot .num input').nth(1), type = async (a, b, want) => { await f.focus(); await p.keyboard.press('Control+a'); await p.keyboard.type(a, { delay: 40 }); if (!a) await p.keyboard.press('Delete'); await scrub(); await p.keyboard.type(b, { delay: 40 }); await settle(p, 250); ok(await f.inputValue() === want && (await now()).startsWith('askFoot'), JSON.stringify([a, b]) + ': ' + await f.inputValue() + ' ' + await now()); };
+  await type('', '8', '8'); await type('7.', '5', '7.5'); await type('9', '.5', '9.5'); await p.keyboard.press('Enter'); await settle(p, 200); await askDoIt(p); const k = (await objOf(p, 'w')).keys.map(k => k.t); ok(near2(k[k.length - 1], 9.5, 0.05), 'stored: ' + k); await fixUndo(p);
+  /* not typed in: it shows what will happen now (two people stand up at the playhead) */
+  await p.evaluate(() => { const S = window.__shotref; S.select('m', 'single'); S.select('w', 'toggle'); S.setT(1); }); await settle(p, 300); await askPick(p, 'Stand up'); const field = p.locator('#askFoot .num input').first(); await field.focus(); const v0 = await field.inputValue(); await p.evaluate(() => window.__shotref.setT(3)); await settle(p, 300); const v = [v0, await field.inputValue(), await p.locator('#askStrip [data-g=a]').getAttribute('aria-valuenow')]; ok(v.join() === '1,3,3', 'before, after and on the strip: ' + v); await askEsc(p);
+  /* the length of the shot, half typed */
+  await fixDo(p, () => window.__shotref.select(null)); await openActions(p); await p.locator('#askIn').fill('shot 12 seconds'); await settle(p, 400); await p.keyboard.press('Enter'); await settle(p, 300); const g = p.locator('#askFoot .num input'); ok(await g.count() === 1 && await g.inputValue() === '12', 'setup: the length'); await g.focus(); await p.keyboard.press('Control+a'); await p.keyboard.type('1'); await scrub(); await p.keyboard.type('5'); ok(await g.inputValue() === '15', 'the length: ' + await g.inputValue()); await p.keyboard.press('Enter'); await settle(p, 300); await askDoIt(p); ok(await p.evaluate(() => window.__shotref.state.settings.duration) === 15, 'and it is that long'); noErrors(p);
+});
+check('UX2 fix D T11: with the Framing panel open on a shoulder angle, the lit size is right on every frame with 80 people', async ({ open }) => {
+  const p = await cam2Open(open, {}, 'shot', { objects: [...cam2Scene().state.objects, ...Array.from({ length: 78 }, (_, i) => ({ ...FIX_THIRD, id: 'x' + i, name: 'X' + i, base: { p: [(i % 13) * 1.1 - 7, 0, -4 - Math.floor(i / 13)], r: [0, 0, 0], s: [1, 1, 1] } }))] });
+  await fixDo(p, k => { const S = window.__shotref; S.cam2.frameShot('ots', 'w'); S.state.objects.find(o => o.id === 'm').keys = [{ ...k[1], t: 0 }, { ...k[1], t: 2 }, { ...k[0], t: 4 }]; S.changed(true, true); }, FIX_WALK);
+  const r = await p.evaluate(async () => { const S = window.__shotref, wait = () => new Promise(r => requestAnimationFrame(() => setTimeout(r))), out = []; for (let i = 0; i <= 40; i++) { S.setT(i / 10); await wait(); await wait(); out.push([...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === 'Over shoulder').classList.contains('on')); } return out; });
+  ok(r.slice(0, 20).every(Boolean) && r.slice(26).every(v => !v), 'lit while it shows: ' + r.map(Number).join('')); noErrors(p);
+}, { serial: true });
+check('UX2 speed: in a full one-minute shot, sitting down out of the angle over a shoulder is quick; one moment that still shows it keeps it', async ({ open }) => {
+  const p = await cam2Open(open, {}, 'shot', { settings: { ...cam2Scene().state.settings, duration: 60 }, objects: [...cam2Scene().state.objects, ...Array.from({ length: 78 }, (_, i) => ({ ...FIX_THIRD, id: 'x' + i, name: 'X' + i, base: { p: [(i % 13) * 1.1 - 7, 0, -4 - Math.floor(i / 13)], r: [0, 0, 0], s: [1, 1, 1] } }))] });
+  await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); ok(await fixMarks(p) === 'w<m -', 'setup: ' + await fixMarks(p));
+  const edit = acts => p.evaluate(acts => { const S = window.__shotref, w = S.state.objects.find(o => o.id === 'w'); w.opts.pose = 'sit'; w.acts = acts; const t = performance.now(); S.changed(true, true); return Math.round(performance.now() - t); }, acts);
+  /* she sits, and stands for a second and a half near the end, far from the playhead: still this angle */
+  let ms = await edit([{ t: 50, pose: 'stand' }, { t: 51.5, pose: 'sit' }]); ok(await fixMarks(p) === 'w<m -', 'kept for the moment she stands: ' + await fixMarks(p)); ok(ms < 400, 'finding that moment took ' + ms + ' ms');
+  ms = await edit([]); ok(await fixMarks(p) === '- -', 'gone once she only sits: ' + await fixMarks(p)); ok(ms < 400, 'the search took ' + ms + ' ms'); noErrors(p);
+}, { serial: true });
+check('UX2 fix D T12: the arrow keys, Home and End go through the camera panel\u2019s tabs, not through the shot, and the keyboard stays on the tab', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 200); await p.keyboard.press('Shift+Tab'); await p.focus('#props .tabs [aria-selected=true]');
+  const now = () => p.evaluate(() => { const e = document.activeElement; return { k: e.textContent.trim(), on: e.getAttribute('aria-selected'), T: window.__shotref.T, stops: document.querySelectorAll('#props .tabs [role=tab][tabindex="0"]').length, pref: window.__shotref.getPref('camTab') }; });
+  for (const [key, want] of [['ArrowRight', 'Move'], ['ArrowRight', 'Lens'], ['ArrowRight', 'Shot'], ['ArrowLeft', 'Lens'], ['Home', 'Shot'], ['End', 'Lens'], ['Enter', 'Lens']]) { await p.keyboard.press(key); await settle(p, 250); const r = await now(); ok(r.k === want && r.on === 'true' && r.pref === want.toLowerCase() && r.stops === 1 && near2(r.T, 1), key + ': ' + JSON.stringify(r)); }
+  await cam2Mode(p, true); await p.keyboard.press('Shift+Tab'); await p.focus('#props .tabs [aria-selected=true]'); await p.keyboard.press('ArrowRight'); await settle(p, 250); ok((await now()).k === 'Shot', 'two tabs in Still: ' + JSON.stringify(await now())); noErrors(p);
+});
+/* ---- UX2 fix E, helper Q2: what the camera remembers, rolls, two people on one spot, zoom ---- */
+const FIX_FAR = [{ t: 0, position: [9, 3, 9], aim: [0, 1, 0] }, { t: 4, position: [-9, 3, 9], aim: [0, 1, 0] }];
+const fixMarks = p => p.evaluate(() => { const S = window.__shotref, n = o => (o ? o.face + '<' + o.near : '-'), s = S.cam2.stillPose(); return [n(S.state.camera.over), n(s && s.over)].join(' '); });
+const fixTool = (p, name, input) => fixDo(p, ([n, i]) => { const S = window.__shotref, r = S.ai.run(n, i); S.ai.finish(true); return r; }, [name, input]);
+check('UX2 fix E E11: a camera keeps the angle over a shoulder only while its finished picture shows it at some moment, whatever changed it', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }, 'shot', fixThree), T = t => fixDo(p, t => window.__shotref.setT(t), t), load = async (cam = {}) => { await openFile(p, 'a.shotref', JSON.stringify(cam2Scene({ keys: cam2Keys(), ...cam }, fixThree))); await settle(p, 300); await fixDo(p, () => { const S = window.__shotref; S.goStep('frame'); S.select('camera', 'single'); }); };
+  const pic = async (t = 1) => { await T(t); await cam2Mode(p, true); await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); ok(await fixMarks(p) === '- w<m', 'setup, the picture: ' + await fixMarks(p)); }, end = () => fixDo(p, () => { const S = window.__shotref; S.ask.step({ op: 'size', size: 'ots', id: 'w', over: 'm', where: 'end' }); S.changed(true, true); });
+  const same = () => p.evaluate(() => { const e = window.__shotref.evalCam(window.__shotref.T); return { position: e.p, aim: e.tg, lens: e.f, roll: e.roll || 0 }; });
+  /* the assistant's own keys, from a picture and in the video; with one of them on the angle it stays */
+  await pic(); let r = await fixTool(p, 'set_camera_move', { keys: FIX_FAR }); ok(r.ok && await fixMarks(p) === '- -', 'a wide move from the picture: ' + r.text + await fixMarks(p)); await p.click('#bUndo'); await settle(p, 300);
+  let e = await same(); r = await fixTool(p, 'set_camera_move', { keys: [{ t: 2, ...e }, FIX_FAR[1]] }); ok(r.ok && await fixMarks(p) === 'w<m -', 'a move that starts there: ' + r.text + await fixMarks(p));
+  await load(); await cam2Mode(p, false); await end(); ok(await fixMarks(p) === 'w<m -', 'setup, the video'); r = await fixTool(p, 'set_camera_move', { keys: FIX_FAR }); ok(r.ok && await fixMarks(p) === '- -', 'a wide move in the video'); await p.click('#bUndo'); await settle(p, 300); ok(await fixMarks(p) === 'w<m -', 'undo brings it back');
+  /* what has nothing to do with the camera leaves it, wherever the playhead is */
+  for (const t of [0, 1.3, 5]) { await T(t); await fixDo(p, () => { const S = window.__shotref; S.state.objects.find(o => o.id === 'n').color = '#' + Math.round(1e5 + S.T * 1e5); S.changed(true, true); }); ok(await fixMarks(p) === 'w<m -', 'another edit at ' + t); }
+  /* the first change of a picture taken at the angle: a small one keeps it, a large one doesn't */
+  await T(5); await cam2Mode(p, true); const f = (await same()).lens; for (const [k, want] of [[1.05, 'w<m'], [2.5, '-']]) { await fixDo(p, f => window.__shotref.cam2.setLens(f, true), f * k); ok(await fixMarks(p) === 'w<m ' + want, 'lens x' + k + ': ' + await fixMarks(p)); await p.click('#bUndo'); await settle(p, 300); }
+  /* the video keeps somebody else in frame: a move made from the picture looks at them */
+  await load({ lookAtId: 'n' }); await pic(); await fixDo(p, () => window.__shotref.cam2.pickMove('dollyIn')); if (await p.isVisible('#way [data-way=ok]')) { await p.click('#way [data-way=ok]'); await settle(p, 350); } const s = await p.evaluate(() => { const S = window.__shotref, c = S.state.camera; return { move: c.move, look: c.lookAtId, over: !!c.over, own: !!S.cam2.stillPose() }; }); ok(s.move && !s.own && s.over === (s.look !== 'n'), 'Keep in frame on another: ' + JSON.stringify(s)); noErrors(p);
+});
+check('UX2 fix E E12: how far a camera is rolled counts for the angle: another shot, this one, half a turn and a full one', async ({ open }) => {
+  const p = await cam2Open(open); await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); await p.click('#bReverse'); await settle(p, 400); await fixDo(p, () => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); S.setT(0); }); ok(!await fixOffer(p), 'setup: the other shot shows it');
+  for (const [roll, offer] of [[90, true], [-45, true], [180, true], [12, true], [3, false], [-3, false], [358, false], [0, false]]) { await fixDo(p, r => { const S = window.__shotref; S.state.shots[1].camera.base.roll = r; S.changed(true, true); }, roll); ok(await fixOffer(p) === offer, 'the other shot rolled ' + roll); }
+  await fixDo(p, () => { const S = window.__shotref; S.state.shots[1].camera.base.roll = 90; S.changed(true, true); }); await fixDo(p, () => { const S = window.__shotref; S.state.camera.base.roll = 90; S.changed(true, true); }); ok(!await fixOffer(p), 'this one rolled away from its angle');
+  /* framed with a roll, the angle has it, and so has the way back */
+  await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); ok(!await fixOffer(p), 'the other shot, rolled the same, shows the way back'); await fixDo(p, () => { const S = window.__shotref; S.state.shots[1].camera.base.roll = 0; S.changed(true, true); }); ok(await fixOffer(p), 'a level one does not'); noErrors(p);
+});
+check('UX2 fix E E13: a camera the assistant frames is planned with the roll it is saved with: at every moment of a move that rolls, and level for a goal or a match', async ({ open }) => {
+  const p = await cam2Open(open), set = (t, a, b) => fixDo(p, ([t, a, b, keys]) => { const S = window.__shotref, c = S.state.camera, [m, w] = S.state.objects; c.keys = keys.map((k, i) => ({ ...k, roll: i ? b : a })); c.base = { ...keys[0], roll: a }; m.base.p = [-2, 0, 0]; w.base.p = [2, 0, 0]; S.changed(true, true); S.setT(t); }, [t, a, b, cam2Keys()]);
+  for (const [t, a, b, roll] of [[5, 0, 90], [0, 90, 0], [2.5, 0, 90], [5, 90, 0], [5, 0, 90, 30], [5, 0, 90, 0]]) { await set(t, a, b); const now = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).roll), r = await fixTool(p, 'set_camera', { shot_size: 'two', person: 'm', ...(roll != null ? { roll } : {}) }); ok(r.ok, r.text); const got = await p.evaluate(() => window.__shotref.state.camera.base.roll); ok(near2(got, roll != null ? roll : now), 'the roll: ' + [got, roll, now]); fixInside(await fixEdges(p, ['m', 'w']), JSON.stringify([t, a, b, roll])); }
+  await set(5, 0, 90); let r = await fixTool(p, 'set_camera', { shot_size: 'medium', person: 'm', side: 'front', with: ['w'] }); ok(r.ok && await p.evaluate(() => window.__shotref.state.camera.base.roll) === 0, 'a framing goal is level: ' + r.text);
+  await set(5, 0, 90); r = await fixTool(p, 'set_camera', { match: { people: [{ person: 'm', head: [40, 20], feet: [40, 80] }] } }); ok(r.ok && await p.evaluate(() => window.__shotref.state.camera.base.roll) === 0, 'a match is level: ' + r.text); noErrors(p);
+});
+check('UX2 fix E E14: two people on one spot of the floor, one above the other: Frame both from the side the camera is on; what has no picture is refused in words', async ({ open }) => {
+  const p = await cam2Open(open); const at = (up, cam, s = 1) => fixDo(p, ([up, cam, s]) => { const S = window.__shotref, [m, w] = S.state.objects, c = S.state.camera; c.keys = []; c.base = { p: cam, tg: [1, 1.2, 1.001], f: 35, roll: 0, fd: 6 }; m.base.p = [1, up, 1]; w.base.p = [1, 0, 1]; m.base.s = [s, 1, s]; S.changed(true, true); }, [up, cam, s]), base = () => p.evaluate(() => JSON.stringify(window.__shotref.state.camera));
+  for (const up of [2.2, 0.5, 4]) for (const cam of [[1, 1.6, 7], [-5, 1.6, 1], [5, 2, -4], [1, 9, 1]]) for (const how of ['panel', 'box', 'assistant']) { await at(up, cam);
+    if (how === 'panel') await cam2Size(p, 'Two-shot'); else if (how === 'box') await fixDo(p, () => { const S = window.__shotref; S.ask.step({ op: 'size', size: 'two', id: 'm', over: 'w', pairSize: 'close', where: 'whole' }); S.changed(true, true); }); else { const r = await fixTool(p, 'set_camera', { shot_size: 'two', person: 'm' }); ok(r.ok, r.text); }
+    const l = JSON.stringify([up, cam, how]), c = (await cam2Now(p)).e; fixInside(await fixEdges(p, ['m', 'w']), l); const a = [cam[0] - 1, cam[2] - 1], b = [c.p[0] - 1, c.p[2] - 1], n = Math.hypot(...a) * Math.hypot(...b); ok(Math.hypot(...b) > 0.5 && (n < 0.01 || (a[0] * b[0] + a[1] * b[1]) / n > 0.95), l + ', the camera stays on its side: ' + b); }
+  await at(2.2, [1, 1.6, 7]); let was = await base(); await cam2Size(p, 'Over shoulder'); let t = (await cam2Now(p)).toast; ok(await base() === was && /same spot/.test(t), 'over the shoulder of who stands right below: ' + t); let r = await fixTool(p, 'set_camera', { shot_size: 'ots', person: 'm', over: 'w' }); ok(!r.ok && /same spot/.test(r.text) && await base() === was, 'the assistant: ' + r.text);
+  /* somebody as wide as a street: no distance the search reaches has both */
+  await at(0.5, [1, 1.6, 7], 400); was = await base(); await cam2Size(p, 'Two-shot'); t = (await cam2Now(p)).toast; ok(await base() === was && /don.t fit/.test(t), 'no fit: ' + t); r = await fixTool(p, 'set_camera', { shot_size: 'two', person: 'm' }); ok(!r.ok && /don.t fit/.test(r.text) && await base() === was, 'the assistant, no fit: ' + r.text); noErrors(p);
+});
+check('UX2 fix E E15: a remembered angle that no camera can have is dropped when a file opens; a good one stays', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }); await fixDo(p, () => window.__shotref.setT(1)); await cam2Mode(p, true); await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); await cam2Mode(p, false); await fixDo(p, () => { const S = window.__shotref; S.ask.step({ op: 'size', size: 'ots', id: 'w', over: 'm', where: 'end' }); S.changed(true, true); }); const good = await p.evaluate(() => window.__shotref.projectText()), A = JSON.parse(good).state.camera.over; ok(A && await p.evaluate(() => !!Object.values(window.__shotref.state.stillCams)[0].over), 'setup');
+  for (const [bad, keep] of [[{}, true], [{ roll: undefined }, true], [{ dir: [0, 0, 0] }], [{ dir: [0, 0, 40] }], [{ dir: [0.1, 0, 0] }], [{ f: 0.001 }], [{ f: 1e9 }], [{ f: -35 }], [{ f: '35' }], [{ roll: 'x' }], [{ roll: 1e9 }], [{ eye: [1e12, 0, 0] }], [{ to: [0, 1e300, 0] }]]) { const j = JSON.parse(good), still = Object.values(j.state.stillCams)[0]; j.state.camera.over = { ...A, ...bad }; still.over = { ...still.over, ...bad }; await openFile(p, 'x.shotref', JSON.stringify(j)); await settle(p, 250); ok(await fixMarks(p) === (keep ? 'w<m -' : '- -') && await p.evaluate(() => !!Object.values(window.__shotref.state.stillCams)[0].over) === !!keep, JSON.stringify(bad) + ': ' + await fixMarks(p)); } noErrors(p);
+});
+check('UX2 fix E E16: matching a photo with somebody hidden is refused in words, first or second in the list; shown again it works', async ({ open }) => {
+  const p = await cam2Open(open), mark = (id, x) => ({ person: id, head: [x, 20], feet: [x, 85] }), base = () => p.evaluate(() => JSON.stringify(window.__shotref.state.camera)), was = await base();
+  for (const id of ['m', 'w']) { await fixDo(p, id => { const S = window.__shotref; for (const o of S.state.objects) o.visible = o.id !== id; S.changed(true, true); }, id); const name = id === 'm' ? 'Man 1' : 'Woman 1'; for (const people of [[mark(id, 40)], [mark('m', 38), mark('w', 62)]]) { const r = await fixTool(p, 'set_camera', { match: { people } }); ok(!r.ok && r.text.includes(name + ' is hidden') && await base() === was, name + ': ' + r.text); } }
+  await fixDo(p, () => { const S = window.__shotref; for (const o of S.state.objects) o.visible = true; S.changed(true, true); }); const r = await fixTool(p, 'set_camera', { match: { people: [mark('m', 40)] } }); ok(r.ok, r.text); noErrors(p);
+});
+check('UX2 fix E E17: Zoom to the selection fits everything that is selected, near or far apart, across or up, in Top and in the Editor, in a wide view and a narrow half', async ({ open }) => {
+  const p = await cam2Open(open);
+  const out = v => p.evaluate(v => { const S = window.__shotref, r = document.querySelector('#c').getBoundingClientRect(), split = document.querySelector('#bSplit').getAttribute('aria-pressed') === 'true' || document.querySelector('#bSplit').classList.contains('on'), w = (split ? r.width / 2 : r.width) / r.height; let far = 0;
+    const tt = S.topTarget(), z = S.topZoom(), e = S.editCamPos(), t = S.editCamTarget(), sub = (a, b) => a.map((x, i) => x - b[i]), dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0), unit = a => { const n = Math.hypot(...a); return a.map(x => x / n); }, f = unit(sub(t, e)), rt = unit([-f[2], 0, f[0]]), up = [rt[1] * f[2] - rt[2] * f[1], rt[2] * f[0] - rt[0] * f[2], rt[0] * f[1] - rt[1] * f[0]], tan = Math.tan(25 * Math.PI / 180);
+    for (const id of S.selection) { const g = S.follow.group(id); g.updateMatrixWorld(true); g.traverse(m => { if (!m.isMesh) return; const q = m.geometry.attributes.position; for (let i = 0; i < q.count; i += 3) { const P = m.position.clone().fromBufferAttribute(q, i).applyMatrix4(m.matrixWorld), a = [P.x, P.y, P.z]; if (v === 'top') far = Math.max(far, Math.abs(a[0] - tt[0]) * z / (5.5 * w), Math.abs(a[2] - tt[2]) * z / 5.5); else { const d = sub(a, e), n = dot(d, f); far = n < 0.1 ? 9 : Math.max(far, Math.abs(dot(d, rt)) / n / tan / w, Math.abs(dot(d, up)) / n / tan); } } }); } return { far, n: S.selection.length, w }; }, v);
+  for (const narrow of [false, true]) { if (narrow) { await p.setViewportSize({ width: 900, height: 1250 }); await p.click('#bSplit'); await settle(p, 400); }
+    for (const [a, b, grp] of [[[-6, 0, 0], [6, 0, 0]], [[0, 0, -7], [0, 0, 7]], [[0, 0, 0], [0, 6, 0]], [[-5, 0, 3], [4, 0, -4], true], [[0, 0, 0], [0.5, 0, 0]]]) for (const v of ['top', 'editor']) for (const turn of [false, true]) { await fixDo(p, ([a, b, grp, v, turn]) => { const S = window.__shotref, l = S.state.objects; S.state.groups = grp ? { g1: { name: 'Pair' } } : {}; for (const [id, q] of [['m', a], ['w', b]]) { const o = l.find(o => o.id === id); o.base.p = q; if (grp) o.grp = 'g1'; else delete o.grp; } S.changed(true, true); S.setView(v); S.select(turn ? 'w' : 'm', 'single'); if (grp) S.select('m'); else S.select(turn ? 'm' : 'w', 'toggle'); document.activeElement.blur(); }, [a, b, !!grp, v, turn]); await p.keyboard.press('f'); await settle(p, 250); const r = await out(v); ok(r.n === 2 && r.far <= 1 && r.far > 0.1, JSON.stringify([narrow, a, b, v, turn, r])); } } noErrors(p);
+});
+check('UX2 fix E E18: Doing now says what is drawn on every frame, and right after an edit at the same moment', async ({ open }) => {
+  const p = await cam2Open(open), word = () => p.$eval('#props .doing .nowWord', b => b.textContent), keys = [{ t: 1, p: [-3, 0, 2], r: [0, 90, 0], s: [1, 1, 1] }, { t: 3, p: [-0.7, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }];
+  await fixDo(p, k => { const S = window.__shotref, m = S.state.objects[0]; m.keys = k; m.opts.pose = 'walk'; m.acts = [{ t: 3, pose: 'wave' }]; S.changed(true, true); S.select('m', 'single'); S.setT(2); }, keys); ok(await word() === 'Walks', 'on the way: ' + await word());
+  const l = await p.evaluate(async () => { const S = window.__shotref, out = [], wait = () => new Promise(r => requestAnimationFrame(() => setTimeout(r))); for (let i = 0; i <= 20; i++) { S.setT(i / 4); await wait(); await wait(); out.push(document.querySelector('#props .doing .nowWord').textContent); } return out; }); ok(l.slice(5, 12).every(w => w === 'Walks') && l.slice(13).every(w => w === 'Waves'), 'each frame: ' + l);
+  await fixDo(p, () => window.__shotref.setT(2)); await fixDo(p, () => { const S = window.__shotref; S.state.objects[0].keys = []; S.changed(true, false); }); ok(await word() === 'Walks on the spot', 'without its path: ' + await word()); await fixDo(p, k => { const S = window.__shotref; S.state.objects[0].keys = k; S.changed(true, false); }, keys); ok(await word() === 'Walks', 'and with it: ' + await word()); noErrors(p);
+});
+check('UX2 fix B look: the closed box line shows each action with its word, as many as fit, and the rest behind All actions', async ({ open }) => {
+  const p = await fixCafe(open, [0]), seen = {};
+  const read = () => p.evaluate(() => { const bar = document.querySelector('#askSlim'), B = bar.getBoundingClientRect(), l = [...bar.children].filter(b => b.offsetWidth); return { all: !!document.querySelector('#askAll').offsetWidth, w: innerWidth, b: l.map(b => { const s = b.classList.contains('who') ? b : b.querySelector('span:last-child'), i = b.querySelector('.ic'), r = b.getBoundingClientRect(); return { t: b.textContent.trim(), word: !!s && s.offsetWidth > 8, cut: !!s && s.scrollWidth > s.clientWidth + 1, icon: !!i && i.offsetWidth > 0, tool: b.classList.contains('tool'), who: b.classList.contains('who'), out: r.right > B.right + 1, l: r.left, r: r.right, bg: getComputedStyle(b).backgroundColor }; }) }; });
+  for (const [w, h] of [[1424, 835], [1280, 720], [1100, 700], [1024, 700]]) { await p.setViewportSize({ width: w, height: h }); await settle(p, 300);
+    for (const [what, sel] of [['person', [0]], ['two', [0, 1]], ['camera', 'camera'], ['nothing', null]]) {
+      await p.evaluate(sel => { const S = window.__shotref, ps = S.state.objects.filter(o => o.type === 'person'); if (!Array.isArray(sel)) S.select(sel); else sel.forEach((i, n) => S.select(ps[i].id, n ? 'toggle' : 'single')); }, sel); await settle(p, 350);
+      const r = await read(), acts = r.b.filter(b => !b.who), icons = acts.filter(b => !b.tool).map(b => b.icon); seen[what + w] = acts.length;
+      ok(r.all && acts.length >= 2 && r.b.every(b => b.word && !b.cut && !b.out) && new Set(icons).size < 2, what + ' at ' + w + ': ' + JSON.stringify(r));
+      ok(acts.every(b => b.bg !== 'rgba(0, 0, 0, 0)') && r.b.every((b, i) => !i || b.l - r.b[i - 1].r >= 5), 'each action is a button of its own (Ali, 2026-12-30), ' + what + ' at ' + w + ': ' + JSON.stringify(r)); } }
+  ok(seen.person1424 === 5 && seen.person1024 < 5, 'how many: ' + JSON.stringify(seen)); noErrors(p);
+});
+check('UX2 fix B look: Frame both is the camera\u2019s: "Camera frames Man 1 and Woman 1"', async ({ open }) => {
+  const p = await fixCafe(open), said = () => p.$$eval('#askSaid .tok', l => l.map(x => x.textContent).join(' ')); await askPick(p, 'Frame both'); ok(await said() === 'Camera frames Man 1 and Woman 1' && /How close\?/.test(await p.innerText('#askSaid')), 'said: ' + await p.innerText('#askSaid'));
+  await askPick(p, 'Close'); ok(/^Camera frames Man 1 and Woman 1/.test(await said()), 'with a size: ' + await said()); await askEsc(p); await askPick(p, 'Same pose…'); ok(/^2 people/.test(await said()), 'their own: ' + await said()); noErrors(p);
+});
+check('UX2 fix B look: the camera panel shows the framing of the shot that is open: the other angle, back again, after undo and after three shots', async ({ open }) => {
+  const p = await fixCafe(open), ids = (await fixPeople(p)).map(o => o.id), names = (await fixPeople(p)).map(o => o.name);
+  const read = () => p.evaluate(() => ({ on: [...document.querySelectorAll('#props .posegrid button')].filter(b => /^Over/.test(b.textContent)).map(b => b.classList.contains('on')), rows: [...document.querySelectorAll('#props .row')].filter(r => /^(Face|Over the shoulder of)/.test(r.textContent)).map(r => r.querySelector('select').selectedOptions[0].textContent) }));
+  const is = async (what, face, near) => { await settle(p, 350); const r = await read(); ok(face ? r.on[0] && r.rows.join() === [face, near].join() : !r.on[0], what + ': ' + JSON.stringify(r)); }, go = i => p.evaluate(i => { const S = window.__shotref; S.switchShot(S.state.shots[i].id); S.select('camera', 'single'); }, i);
+  await p.evaluate(a => { const S = window.__shotref; S.setView('camera'); S.select('camera', 'single'); S.setPref('camTab', 'shot'); S.cam2.frameShot('ots', a); }, ids[0]); await is('first', names[0], names[1]);
+  await p.click('#bReverse'); await is('the other way', names[1], names[0]); await go(0); await is('back to shot 1', names[0], names[1]); await go(1); await is('shot 2 again', names[1], names[0]); ok(!await p.isVisible('#bReverse'), 'no offer: both angles are there (a third shot would copy the first)');
+  await go(0); for (let i = 0; i < 4; i++) await fixUndo(p); ok(await p.evaluate(() => (window.__shotref.state.shots || []).length < 2), 'one shot again'); await p.evaluate(() => window.__shotref.select('camera', 'single')); await is('undone', names[0], names[1]);
+  await p.evaluate(ids => { const S = window.__shotref; S.setView('editor'); S.select(ids[0], 'single'); S.select(ids[1], 'toggle'); }, ids); await settle(p, 300); await askPick(p, 'Talk to each other'); await fixRow(p, 'All three, as shots'); await askDoIt(p);
+  await go(0); await is('all three: the two', null); await go(1); await is('all three: the second', names[1], names[0]); await go(2); await is('all three: the third', names[0], names[1]); noErrors(p);
+});
+check('UX2 fix B look: the section with a person\u2019s name is called Name', async ({ open }) => {
+  const p = await fixCafe(open, [0]), heads = () => p.$$eval('#props .sec > h3', l => l.map(h => h.firstChild.textContent.trim())); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings')); await p.evaluate(() => window.__shotref.changed(true, true)); await settle(p, 300);
+  let h = await heads(); ok(h.includes('Name') && !h.includes('Man'), 'heads: ' + h); await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'table').id, 'single'); }); await settle(p, 300); h = await heads(); ok(h.includes('Table') && !h.includes('Name'), 'a table: ' + h); noErrors(p);
+});
+check('UX2 fix B look: the hint at the bottom stops before the camera picture', async ({ open }) => {
+  const p = await fixCafe(open, [0], false); await p.evaluate(() => window.__shotref.changed(true, true)); for (const [w, h] of [[1024, 700], [1100, 700], [1280, 720]]) { await p.setViewportSize({ width: w, height: h }); for (const sel of [0, 'camera', null]) { await p.evaluate(sel => { const S = window.__shotref; S.select(sel === 0 ? S.state.objects.find(o => o.type === 'person').id : sel, 'single'); }, sel); await settle(p, 300); const a = await p.locator('#hint').boundingBox(), b = await p.locator('#pipFrame').boundingBox(); ok(a && b && (a.x + a.width < b.x || a.y + a.height < b.y), sel + ' at ' + w + ': ' + JSON.stringify([a, b])); } } noErrors(p);
+});
+check('UX2 fix B look: very long names are cut in the message after something two people do together', async ({ open }) => {
+  const p = await fixCafe(open), long = ['Detective Inspector Alexandra Montgomery-Fitzgerald of Scotland Yard', 'The mysterious stranger from the railway station in the rain']; await p.evaluate(long => { const S = window.__shotref; S.state.objects.filter(o => o.type === 'person').forEach((o, i) => { o.name = long[i]; }); S.changed(true, true); }, long); await settle(p, 300);
+  const toast = () => p.evaluate(() => { const t = document.querySelector('#toast'); return { t: t.textContent, w: t.offsetWidth, h: t.offsetHeight }; });
+  for (const l of [['Look at each other'], ['Frame both', 'Medium'], ['Talk to each other']]) { await askPick(p, ...l); await askDoIt(p); const r = await toast(); ok(/Detective Inspector Ale\S*\u2026/.test(r.t) && /The mysterious stranger\s?\S*\u2026/.test(r.t) && !r.t.includes('Fitzgerald') && !r.t.includes('railway') && r.h < 50, l + ': ' + JSON.stringify(r)); }
+  await fixUndo(p); await p.evaluate(() => { const S = window.__shotref; S.state.objects.filter(o => o.type === 'person').forEach((o, i) => { o.name = ['Ann', 'Bo'][i]; }); S.changed(true, true); }); await settle(p, 250); await askPick(p, 'Look at each other'); await askDoIt(p); ok(/Ann and Bo already look at each other/.test((await toast()).t), 'short: ' + (await toast()).t); noErrors(p);
+});
+const fixMenu = p => p.$$eval('#ctxMenu > *', l => l.map(e => e.className === 'sep' ? '-' : e.className === 'head' ? '#' + e.textContent : e.querySelector('span').textContent.trim()));
+const fixLeft = p => p.$$eval('#ctxMenu button', l => l.map(b => { const s = b.querySelector('span'), r = document.createRange(), n = document.createTreeWalker(s, NodeFilter.SHOW_TEXT).nextNode(); r.selectNodeContents(n); return Math.round(r.getBoundingClientRect().left); }));
+check('UX2 fix B look: the ? menu: How do I, the tour, the demo, a line, About, all flush left', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => window.__shotref.setPref('tourBasicDone', true)); await p.click('#bHelp'); ok((await fixMenu(p)).join('|') === 'How do I…|Take the quick tour|Car chase demo|-|About ShotRef', 'items: ' + await fixMenu(p)); ok(new Set(await fixLeft(p)).size === 1, 'left: ' + await fixLeft(p));
+  ok(await p.getAttribute('#ctxMenu [data-cmd=tour-basic]', 'aria-checked') === 'true', 'the tour that was taken keeps its tick'); await p.click('#ctxMenu [data-cmd=help]'); await settle(p, 250); ok(await p.isVisible('#helpHow'), 'How do I opens'); noErrors(p);
+});
+check('UX2 fix B look: the View menu\u2019s words start in one line, with the tick of Snap to the grid on the right', async ({ open }) => {
+  const p = await fixCafe(open, []); const open2 = () => p.click('#bViewMenu').then(() => settle(p, 200)); for (const on of [true, false]) { await open2(); if (await p.getAttribute('#ctxMenu [data-cmd=snap]', 'aria-checked') !== String(on)) { await p.click('#ctxMenu [data-cmd=snap]'); await settle(p, 350); await open2(); } ok(new Set(await fixLeft(p)).size === 1, 'left: ' + await fixLeft(p));
+    const t = await p.evaluate(() => { const b = document.querySelector('#ctxMenu [data-cmd=snap]'), c = b.querySelector('.ck'); return { on: b.getAttribute('aria-checked'), t: c.textContent, right: b.getBoundingClientRect().right - c.getBoundingClientRect().right }; }); ok(t.on === String(on) && t.t === (on ? '\u2713' : '') && t.right < 14, 'tick: ' + JSON.stringify(t)); await p.keyboard.press('Escape'); await settle(p, 300); } noErrors(p);
+});
+/* end of UX2 fix B */
+check('UX2 fix B look: the other angle is offered once, not again in the shot it made nor in the first while that one is there', async ({ open }) => {
+  const p = await cam2Open(open); await p.selectOption('#props .row:has-text("Person") select', 'w'); await cam2Size(p, 'Over shoulder');
+  ok(await p.isVisible('#bReverse'), 'setup: offered'); await p.click('#bReverse'); await settle(p, 450);
+  ok(!await p.isVisible('#bReverse'), 'offered again: it would only copy the first shot');
+  await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await settle(p, 350); ok(!await p.isVisible('#bReverse'), 'offered in the first shot while its other angle exists');
+  for (let i = 0; i < 3 && await p.evaluate(() => (window.__shotref.state.shots || []).length > 1); i++) { await p.click('#bUndo'); await settle(p, 350); }
+  ok(await p.evaluate(() => (window.__shotref.state.shots || []).length < 2), 'setup: undone'); ok(await p.isVisible('#bReverse'), 'back after Undo'); noErrors(p);
+});
+check('UX2 fix B look: both selected names are lit, Stand up for somebody who sits, three framing pictures, as 3 shots, and no zoom to nothing', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('cafe')); await settle(p, 500);
+  const ids = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').map(o => o.id));
+  await p.evaluate(i => window.__shotref.select(i, 'single'), ids[0]); await settle(p, 300);
+  const line = () => p.$$eval('#askSlim button', bs => bs.filter(b => !b.hidden).map(b => b.textContent.trim()));
+  let l = await line(); ok(l.includes('Stand up') && !l.includes('Sit'), 'sitting: ' + l);
+  await p.evaluate(i => window.__shotref.select(i, 'toggle'), ids[1]); await settle(p, 300);
+  ok(await p.evaluate(() => [...document.querySelectorAll('.lbl3d.sel')].filter(e => e.style.display !== 'none').length) === 2, 'both names lit');
+  await askPick(p, 'Frame both'); await settle(p, 250); const icons = await p.$$eval('#askOpts button svg', l => l.map(s => s.innerHTML)); ok(new Set(icons).size === 3 && icons.length === 3, 'the same picture on Wide, Medium and Close');
+  await askEsc(p); await askPick(p, 'Talk to each other'); await p.click('#askRows button:text-is("All three, as shots")'); await settle(p, 400); ok(/talk to each other, sitting, as 3 shots/.test(await askSaid(p)), await askSaid(p));
+  await askEsc(p); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250);
+  await p.click('#bViewMenu'); ok(await p.isDisabled('#ctxMenu [data-cmd=zoom]'), 'Zoom to the selection with nothing selected'); await p.keyboard.press('Escape');
+  await p.evaluate(i => window.__shotref.select(i, 'single'), ids[0]); await settle(p, 250); await p.click('#bViewMenu'); ok(!await p.isDisabled('#ctxMenu [data-cmd=zoom]'), 'with one selected'); noErrors(p);
+});
+
+/* ---- UX2 fix C, people: what the first code review found about two people, seats, entrances and Doing now ---- */
+/* a scene of its own: edit(state, O, P) puts in the items (P: a person, m Man 1, w Woman 1), sel is selected, the playhead stands at t */
+const fcLoad = async (p, edit, sel = ['m', 'w'], t = 0) => {
+  await askLoad(p, (s, O) => { const P = (id, x, z, { opts, ...more } = {}) => ({ ...O(id, 'person', id === 'm' ? 'Man 1' : 'Woman 1', x, z), opts: { body: id === 'm' ? 'man' : 'woman', pose: 'stand', ...opts }, ...more }); s.objects = []; edit(s, O, P); }, sel[0]);
+  await p.evaluate(([sel, t]) => { const S = window.__shotref; sel.slice(1).forEach(id => S.select(id, 'toggle')); S.setT(t); }, [sel, t]); await settle(p, 300);
+};
+const fcPose = (p, id, ...ts) => p.evaluate(([id, ts]) => { const S = window.__shotref, o = S.state.objects.find(o => o.id === id); return ts.map(t => S.poseAt(o, t)).join(); }, [id, ts]);
+const fcAt = (p, id, t) => p.evaluate(([id, t]) => { const S = window.__shotref, q = S.shownObj(id, t).p.slice(); S.applyAll(S.T); return q; }, [id, t]);
+const fcOff = p => p.isDisabled('[data-role=ask-do]');
+const fcObjs = p => p.evaluate(() => JSON.stringify(window.__shotref.state.objects));
+const fcFar = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+const fcSel = async (p, ...ids) => { await p.evaluate(ids => ids.forEach((id, i) => window.__shotref.select(id, i ? 'toggle' : 'single')), ids); await settle(p, 300); };
+/* where somebody is in the camera picture at t: x and y of the chest, -1 to 1 is inside; null behind the lens */
+const fcIn = (p, id, t) => p.evaluate(([id, t]) => { const S = window.__shotref, q = S.shownObj(id, t).p, c = S.evalCam(t), f = [0, 1, 2].map(i => c.tg[i] - c.p[i]), n = Math.hypot(...f), F = f.map(v => v / n), h = Math.hypot(F[0], F[2]), R = [-F[2] / h, 0, F[0] / h], U = [R[1] * F[2] - R[2] * F[1], R[2] * F[0] - R[0] * F[2], R[0] * F[1] - R[1] * F[0]], d = [q[0] - c.p[0], q[1] + 1.25 - c.p[1], q[2] - c.p[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], z = dot(d, F); S.applyAll(S.T); return z < 0.2 ? null : [dot(d, R) / z * c.f / 18, dot(d, U) / z * c.f / 18 * 16 / 9]; }, [id, t]);
+
+check('UX2 fix C P1: two people who sit down to talk keep what they do later in the shot; where that can\u2019t be, it says why and nothing changes', async ({ open }) => {
+  const p = await askOpen(open), chairs = (s, O) => s.objects.push(O('c1', 'chair', 'Chair 1', -1.5, -1), O('c2', 'chair', 'Chair 2', 1.5, -1));
+  await fcLoad(p, (s, O, P) => { s.objects.push(P('m', -1, 0, { acts: [{ t: 3, pose: 'wave' }, { t: 10, pose: 'cheer' }] }), P('w', 1, 0, { acts: [{ t: 3, pose: 'cheer', look: 'camera' }] })); chairs(s, O); });
+  await askPick(p, 'Talk to each other'); await fixRow(p, 'sit'); ok(!await fcOff(p), 'refused: ' + await askSay(p)); await askDoIt(p);
+  ok(await fcPose(p, 'm', 1, 3.6, 10.5) === 'sit+talk,sit+wave,cheer', 'Man 1: ' + await fcPose(p, 'm', 1, 3.6, 10.5)); ok(await fcPose(p, 'w', 1, 3.6) === 'sit+talk,cheer', 'Woman 1: ' + await fcPose(p, 'w', 1, 3.6));
+  ok((await objOf(p, 'w')).acts[0].look === 'camera', 'her look'); ok(fcFar(await fcAt(p, 'm', 1), await fcAt(p, 'm', 3.6)) < 0.05, 'he waves in the chair');
+  for (const t of [0, 1]) { /* a walk that comes later has nowhere to start from */
+    await fcLoad(p, (s, O, P) => { s.objects.push(P('m', -1, 3, { opts: { pose: 'walk' }, keys: [askKey(4, -1, 3), askKey(5.5, -1, 6)] }), P('w', 1, 0)); chairs(s, O); }, ['m', 'w'], t);
+    const was = await fcObjs(p); await askPick(p, 'Talk to each other'); await fixRow(p, 'sit'); ok(await fcOff(p) && /^Man 1 moves later/.test(await askSay(p)), t + ' s: ' + await askSay(p)); await askEsc(p); ok(await fcObjs(p) === was, t + ' s: something changed'); }
+  noErrors(p);
+});
+check('UX2 fix C P2: Stand up changes only who is sitting or down then: a walk goes on, and with nobody down it says so', async ({ open }) => {
+  const p = await askOpen(open), keys = [askKey(0, -2, 2, 90), askKey(5, 3, 2, 90)];
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { opts: { pose: 'crouch' } }), P('w', -2, 2, { opts: { pose: 'walk' }, keys })), ['m', 'w'], 2);
+  await askPick(p, 'Stand up'); ok(!await fcOff(p), 'offered: ' + await askSay(p)); await askDoIt(p); ok(/^Man 1 stands up at 2 s/.test(await p.innerText('#toast')), 'said: ' + await p.innerText('#toast'));
+  const w = await objOf(p, 'w'); ok(canon(w.keys) === canon(keys) && !w.acts, 'her walk: ' + JSON.stringify([w.keys, w.acts])); ok(await fcPose(p, 'm', 1, 3) === 'crouch,stand', 'he: ' + await fcPose(p, 'm', 1, 3)); await fixUndo(p);
+  await p.evaluate(() => window.__shotref.setT(2)); await fcSel(p, 'm', 'w'); await askPick(p, 'Stand up'); await askTime(p, 0); await askDoIt(p); ok(canon((await objOf(p, 'w')).keys) === canon(keys) && await fcPose(p, 'w', 0, 2) === 'walk,walk', 'from the start'); await fixUndo(p);
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0), P('w', 1, 0)), ['m', 'w'], 2); await askPick(p, 'Stand up'); ok(await fcOff(p) && /^Nobody/.test(await askSay(p)), 'both stand: ' + await askSay(p)); noErrors(p);
+});
+check('UX2 fix C P3: a pose before a delayed walk leaves the walk its steps', async ({ open }) => {
+  const p = await askOpen(open), go = s => [askKey(3, s, 0), askKey(5, s, 3)], put = (s, O, P) => s.objects.push(P('m', -1, 0, { opts: { pose: 'walk' }, keys: go(-1) }), P('w', 1, 0, { opts: { pose: 'run' }, keys: go(1) }));
+  await fcLoad(p, put); await askPick(p, 'Talk to each other'); await askDoIt(p);
+  ok(await fcPose(p, 'm', 1, 4) === 'talk,walk' && await fcPose(p, 'w', 1, 4) === 'talk,run', 'talk: ' + [await fcPose(p, 'm', 1, 4), await fcPose(p, 'w', 1, 4)]);
+  await fcLoad(p, put, ['m'], 1); await askPick(p, 'Wave', 'At the playhead, 1 s'); await askDoIt(p); ok(await fcPose(p, 'm', 0.5, 2, 4) === 'walk,wave,walk', 'one person: ' + await fcPose(p, 'm', 0.5, 2, 4)); noErrors(p);
+});
+check('UX2 fix C P4: whoever gets up in a vehicle that drives off gets out of it and stays behind, for Stand up and for a standing talk', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const moves of [true, false]) for (const what of ['Stand up', 'Talk to each other']) {
+    await fcLoad(p, (s, O, P) => s.objects.push(O('k', 'car', 'Car 1', 0, 0, moves ? { base: { p: [0, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, keys: [askKey(0, 0, 0, 90), askKey(6, 12, 0, 90)] } : {}), P('m', 0, 3), P('w', 2, 4, { opts: { pose: 'crouch' } })), ['m']);
+    await askMake(p, 'Get in…', 'Car 1', 'Passenger seat', 'For the whole shot'); ok((await objOf(p, 'm')).parent === 'k', 'setup'); await p.evaluate(() => window.__shotref.setT(0));
+    await fcSel(p, 'm', 'w'); await askPick(p, what); if (what !== 'Stand up') await fixRow(p, 'stand'); ok(!await fcOff(p), what + ': ' + await askSay(p)); await askDoIt(p);
+    const o = await objOf(p, 'm'), a = await fcAt(p, 'm', 3.5), b = await fcAt(p, 'm', 5.9), car = await fcAt(p, 'k', 5.9), y = await fcPose(p, 'm', 4);
+    ok(!o.parent && fcFar(a, b) < 0.05 && y === (what === 'Stand up' ? 'stand' : 'talk'), what + (moves ? ' moving' : ' parked') + ': ' + JSON.stringify([o.parent, a, b, y])); ok(moves ? fcFar(b, car) > 3 : fcFar(b, car) > 0.9 && b[1] < 0.05, what + ', beside it: ' + JSON.stringify([b, car]));
+    if (moves) ok(fcFar(await fcAt(p, 'm', 0), await fcAt(p, 'k', 0)) < 1.2, 'in it first'); }
+  noErrors(p);
+});
+check('UX2 fix C P5: walking together starts after everything they were given keys for: a turn, a size, a small step', async ({ open }) => {
+  const p = await askOpen(open), K = (t, x, z, ry, s = 1) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [s, s, s] });
+  for (const l of [['Walk together…', 'To the right'], ['Walk together…', 'Away from the camera'], ['Talk to each other']]) {
+    await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { keys: [K(0, -1, 0, 0), K(3, -1, 0, 90)] }), P('w', 1, 0, { keys: [K(0, 1, 0, 0), K(2, 1.2, 0, 0, 1.3)] })));
+    const at = () => p.evaluate(() => { const S = window.__shotref, r = ['m', 'w'].map(id => [0, 1, 1.5, 2, 2.9, 3].map(t => { const e = S.shownObj(id, t); return [e.p, e.r[1], e.s[0]].flat().map(v => Math.round(v * 100) / 100); })); S.applyAll(S.T); return JSON.stringify(r); }), was = await at();
+    await askPick(p, ...l); if (l.length < 2) await fixRow(p, 'walk side by side'); ok(!await fcOff(p), l + ': ' + await askSay(p)); await askDoIt(p);
+    ok(await at() === was, l.join() + ' ' + was + ' ' + await at()); ok(fcFar(await fcAt(p, 'm', 3), await fcAt(p, 'm', 5.9)) > 1.5 && fcFar(await fcAt(p, 'w', 3), await fcAt(p, 'w', 5.9)) > 1.5, l + ': they walk after it'); }
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { keys: [K(2, -1.2, 0.5, 40)] }), P('w', 1, 0))); await askPick(p, 'Walk together…', 'To the right'); await askDoIt(p); const q = await fcAt(p, 'm', 1); ok(near2(q[0], -1.2) && near2(q[2], 0.5), 'one key holds until they walk: ' + q);
+  noErrors(p);
+});
+check('UX2 fix C P6: who they look at belongs to the new action, and Look at works where an action has a look of its own', async ({ open }) => {
+  const p = await askOpen(open), put = look => (s, O, P) => s.objects.push(P('m', -1, 0, { opts: { lookAt: 'camera' }, acts: [{ t: 1, pose: 'wave', ...(look ? { look } : {}) }] }), P('w', 1, 0, { opts: { lookAt: 't' }, acts: [{ t: 1, pose: 'wave', ...(look ? { look } : {}) }] }), O('t', 'table', 'Table 1', 0, -3));
+  await fcLoad(p, put()); await askPick(p, 'Talk to each other'); await fixRow(p, 'walk side by side'); await askDoIt(p); let m = await objOf(p, 'm'), w = await objOf(p, 'w');
+  ok(m.opts.lookAt === 'camera' && w.opts.lookAt === 't' && m.acts.at(-1).look === 'w' && w.acts.at(-1).look === 'm' && /talk/.test(m.acts.at(-1).pose), 'walking: ' + JSON.stringify([m.opts, m.acts, w.opts, w.acts]));
+  await fcLoad(p, put('camera'), ['m', 'w'], 2); await askPick(p, 'Look at each other'); await askDoIt(p); m = await objOf(p, 'm'); w = await objOf(p, 'w'); ok(m.acts[0].look === 'w' && w.acts[0].look === 'm' && m.opts.lookAt === 'camera' && w.opts.lookAt === 't', 'each other: ' + JSON.stringify([m.acts, w.acts, m.opts]));
+  await fcSel(p, 'm'); await askPick(p, 'Look at…', 'Table 1'); await askDoIt(p); m = await objOf(p, 'm'); ok(m.acts[0].look === 't' && m.opts.lookAt === 'camera', 'one person: ' + JSON.stringify([m.acts, m.opts]));
+  await p.evaluate(() => window.__shotref.setT(0.2)); await settle(p, 200); await askPick(p, 'Look at…', 'Table 1'); await askDoIt(p); m = await objOf(p, 'm'); ok(m.opts.lookAt === 't', 'before that action: the whole shot\u2019s: ' + JSON.stringify(m.opts)); noErrors(p);
+});
+check('UX2 fix C P7: Doing now changes the look that shows, both ways, and Ahead is still Ahead after saving and opening', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings'));
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { opts: { lookAt: 'camera' }, acts: [{ t: 1, pose: 'talk', look: 'w' }] }), P('w', 1, 0), O('t', 'table', 'Table 1', 0, -3)), ['m'], 2);
+  await p.evaluate(() => { window.__shotref.setPref('rightTab', 'settings'); window.__shotref.changed(true, true); }); await settle(p, 300);
+  await p.click('#props [data-change=look]'); await settle(p, 300); await askPick(p, 'Table 1'); await askDoIt(p); let m = await objOf(p, 'm'); ok(m.acts[0].look === 't' && m.opts.lookAt === 'camera', 'Change: ' + JSON.stringify([m.acts, m.opts]));
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.setT(2); S.changed(true, true); }); await settle(p, 300);
+  const eyes = () => p.locator('#props .doing .nowWord').nth(1).innerText(); await p.locator('#props .doing .nowWord').nth(1).click(); await settle(p, 200); await p.locator('#props .row:has-text("Look at") select').first().selectOption(''); await settle(p, 300);
+  ok(await eyes() === 'Looks ahead', 'picked: ' + await eyes()); const f = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await openFile(p, 'again.shotref', f); await settle(p, 400); m = await objOf(p, 'm'); ok(m.acts[0].look === '', 'opened: ' + JSON.stringify(m.acts)); await fcSel(p, 'm'); await p.evaluate(() => { window.__shotref.setPref('rightTab', 'settings'); window.__shotref.setT(2); window.__shotref.changed(true, true); }); await settle(p, 300); ok(await eyes() === 'Looks ahead', 'shown: ' + await eyes()); noErrors(p);
+});
+check('UX2 fix C P8: two people who sat down in the shot are asked to talk sitting; who got up, standing', async ({ open }) => {
+  const p = await askOpen(open), row = () => p.$$eval('#askRows [aria-pressed=true]', l => l[0].textContent);
+  await fcLoad(p, (s, O, P) => s.objects.push(O('c1', 'chair', 'Chair 1', -1, 0), O('c2', 'chair', 'Chair 2', 1, 0), P('m', -1, 0.5), P('w', 1, 0.5)));
+  await p.evaluate(() => { const S = window.__shotref; for (const id of ['m', 'w']) S.setPoseAt(S.state.objects.find(o => o.id === id), 'sit', 1); S.setT(3); }); await settle(p, 300); ok(await fcPose(p, 'm', 0, 3) === 'stand,sit', 'setup');
+  await askPick(p, 'Talk to each other'); ok(await row() === 'sit', 'they sit at 3 s: ' + await row()); await askDoIt(p); ok(await fcPose(p, 'm', 3.5) === 'sit+talk' && await fcPose(p, 'w', 3.5) === 'sit+talk', 'still sitting'); await fixUndo(p);
+  await p.evaluate(() => window.__shotref.setT(0)); await fcSel(p, 'm', 'w'); await askPick(p, 'Talk to each other'); ok(await row() === 'stand', 'at the start they stand: ' + await row()); noErrors(p);
+});
+check('UX2 fix C P9: Walk together brings two people who stand one behind the other side by side, the way that was picked', async ({ open }) => {
+  const p = await askOpen(open), cam = s => { s.camera.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }; };
+  for (const [l, m, w, d] of [['Away from the camera', [0, 1.2], [0, -1.2], [0, -1]], ['Towards the camera', [0.2, 0], [0, -2], [0, 1]], ['To the right', [-1.5, 0], [0, 0.2], [1, 0]], ['To the left', [0, 0], [1.4, 0], [-1, 0]]]) {
+    await fcLoad(p, (s, O, P) => { cam(s); s.objects.push(P('m', ...m), P('w', ...w)); }); await askPick(p, 'Walk together…', l); ok(!await fcOff(p), l + ': ' + await askSay(p)); await askDoIt(p);
+    const a = await fcAt(p, 'm', 5.9), b = await fcAt(p, 'w', 5.9), v = [b[0] - a[0], b[2] - a[2]], along = Math.abs(v[0] * d[0] + v[1] * d[1]), across = Math.abs(v[0] * d[1] - v[1] * d[0]), g = await fixPair(p);
+    ok(along < 0.25 && across > 0.9 && across < 1.6, l + ': ' + JSON.stringify([a, b])); for (const [q, s] of [[a, m], [b, w]]) ok((q[0] - s[0]) * d[0] + (q[2] - s[1]) * d[1] > 0.8, l + ', the way: ' + JSON.stringify([q, s])); ok(g.min > 0.6 && !g.says.length, l + ', on the way: ' + JSON.stringify(g)); }
+  await fcLoad(p, (s, O, P) => { cam(s); s.objects.push(P('m', -1, 0), P('w', 1, 0)); }); await askPick(p, 'Walk together…', 'Away from the camera'); await askDoIt(p); ok(near2(fcFar(await fcAt(p, 'm', 5.9), await fcAt(p, 'w', 5.9)), 2, 0.1), 'side by side already: as they were'); noErrors(p);
+});
+check('UX2 fix C P10: Drive asks who is at the wheel when nobody is there for that drive: after the driver got out, for a hidden one, for one who gets in after the cut', async ({ open }) => {
+  const p = await askOpen(open), scene = async (dur = 20) => { await fcLoad(p, (s, O, P) => { s.settings.duration = dur; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 2.5), P('w', 2, 3)); }, ['m']); }, asks = async () => { await fcSel(p, 'k'); await askPick(p, 'Drive…'); const l = await askLabels(p); return l.includes('Nobody') ? l : null; };
+  await scene(); await askMake(p, 'Get in…', 'Car 1', 'Driver\u2019s seat', 'For the whole shot'); ok(!await asks(), 'he is at the wheel'); await askMake(p, 'Straight ahead');
+  await fcSel(p, 'm'); await askPick(p, 'Get out'); await askTime(p, 3); await askDoIt(p); ok(await fcPose(p, 'm', 1, 6) === 'drive,stand', 'setup: ' + await fcPose(p, 'm', 1, 6)); await p.evaluate(() => window.__shotref.setT(10));
+  const l = await asks(); ok(!l, 'he is still in it when the next drive would start (the default): ' + l); await askEsc(p);
+  await scene(); await fcSel(p, 'k'); await askMake(p, 'Drive…', 'Nobody', 'Straight ahead'); await fcSel(p, 'm'); await askMake(p, 'Get in…', 'Car 1', 'Driver\u2019s seat', 'For the whole shot'); await askPick(p, 'Get out'); await askTime(p, 1.5); await askDoIt(p);
+  const q = await asks(); ok(q && q.includes('Woman 1'), 'he got out: ' + q); await askPick(p, 'Woman 1', 'Straight ahead'); await askTime(p, 10, 12); ok(!await fcOff(p), 'she drives: ' + await askSay(p)); await askDoIt(p);
+  ok(await fcPose(p, 'w', 10.2, 12) === 'drive,drive' && await fcPose(p, 'm', 1, 11) === 'drive,stand' && fcFar(await fcAt(p, 'w', 11), await fcAt(p, 'k', 11)) < 1.2, 'at the wheel: ' + JSON.stringify([await fcPose(p, 'w', 1, 10.2, 12), (await objOf(p, 'w')).acts])); await fixUndo(p);
+  await scene(); await askMake(p, 'Get in…', 'Car 1', 'Driver\u2019s seat', 'For the whole shot'); await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'm').visible = false; S.changed(true, true); }); ok(await asks(), 'a hidden driver'); await askPick(p, 'Woman 1', 'Straight ahead'); ok(!await fcOff(p), 'in his place: ' + await askSay(p)); await askEsc(p);
+  await scene(); await askPick(p, 'Get in…', 'Car 1', 'Driver\u2019s seat'); await askTime(p, 12); await askDoIt(p); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 6; S.changed(true, true); S.setT(0); }); await settle(p, 300); ok(await asks(), 'gets in after the cut'); await askPick(p, 'Woman 1', 'Straight ahead'); ok(!await fcOff(p), 'and the shot is not full: ' + await askSay(p)); noErrors(p);
+});
+check('UX2 fix C P11: an entrance ends in the picture, or says why it can\u2019t', async ({ open }) => {
+  const p = await askOpen(open), put = (f, tg = [0, 1.4, -2]) => (s, O, P) => { s.camera.base = { p: [0, 1.6, 0], tg, f, roll: 0, fd: 2 }; s.objects.push(P('w', 3, -4), P('m', 0, -2)); };
+  for (const side of ['\u2190 left of the picture', 'right of the picture \u2192', 'behind the camera']) for (const f of [35, 85]) { await fcLoad(p, put(f), ['w']); await askPick(p, 'Enter…'); await fixRow(p, side); ok(!await fcOff(p), side + ' ' + f + ': ' + await askSay(p)); await askDoIt(p); const a = await fcIn(p, 'w', 0), z = await fcIn(p, 'w', 5.9), gap = fcFar(await fcAt(p, 'w', 5.9), [0, 0, -2]); ok(z && Math.abs(z[0]) < 0.95 && Math.abs(z[1]) < 1 && (!a || Math.abs(a[0]) > 1), side + ' ' + f + ' mm: ' + JSON.stringify([a, z])); ok(gap > 0.45 && gap < 2.2, 'beside: ' + gap); }
+  await fcLoad(p, put(400), ['w']); const was = await fcObjs(p); await askPick(p, 'Enter…'); ok(await fcOff(p) && /beside Man 1/.test(await askSay(p)) && /picture/.test(await askSay(p)), 'too narrow: ' + await askSay(p)); await askEsc(p); ok(await fcObjs(p) === was, 'nothing changed');
+  await fcLoad(p, (s, O, P) => { put(35)(s, O, P); s.objects.push(O('c', 'chair', 'Chair 1', 0, 3)); }, ['w']); await askPick(p, 'Enter…'); await fixRow(p, 'on Chair 1'); ok(await fcOff(p) && /^Chair 1 is outside the picture/.test(await askSay(p)), 'a chair behind the camera: ' + await askSay(p)); await askEsc(p);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('top'); const m = S.topTarget(); S.state.camera.base.p = [m[0], 1.6, m[2] - 3]; S.state.camera.base.tg = [m[0], 1.4, m[2] - 6]; S.changed(true, true); }); await settle(p, 400);
+  await askPick(p, 'Enter…'); await fixRow(p, 'at a spot I click'); const c = await p.locator('#c').boundingBox(); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 400); ok(await fcOff(p) && /spot.*outside the picture/.test(await askSay(p)), 'a spot behind the camera: ' + await askSay(p)); noErrors(p);
+});
+check('UX2 fix C P12: an entrance can end on the mark they stand on, and Esc while clicking keeps the spot from before', async ({ open }) => {
+  const p = await askOpen(open); await fcLoad(p, (s, O, P) => { s.camera.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }; s.objects.push(P('w', 0, 0), P('m', 2, -1)); }, ['w']);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('top'); const m = S.topTarget(); S.state.objects.find(o => o.id === 'w').base.p = [m[0], 0, m[2]]; S.changed(true, true); }); await settle(p, 400);
+  const c = await p.locator('#c').boundingBox(), mid = await p.evaluate(() => window.__shotref.topTarget()); await askPick(p, 'Enter…'); await fixRow(p, 'at a spot I click'); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 400);
+  ok(await p.isVisible('#askRows') && !await fcOff(p), 'her own mark: ' + await askSay(p) + ' / ' + await p.innerText('#toast')); const on = () => p.$$eval('#askRows [aria-pressed=true]', l => l.map(b => b.textContent).join('|')); ok(/at a spot I click$/.test(await on()), 'the spot is on: ' + await on());
+  await fixRow(p, 'at a spot I click'); await p.keyboard.press('Escape'); await settle(p, 400); ok(await p.isVisible('#askRows') && /at a spot I click$/.test(await on()), 'after Esc: ' + await on()); await askDoIt(p); const e = await fcAt(p, 'w', 5.9); ok(Math.hypot(e[0] - mid[0], e[2] - mid[2]) < 0.3, 'ends there: ' + JSON.stringify([e, mid])); await fixUndo(p);
+  await fcSel(p, 'w'); await askPick(p, 'Walk…', 'A spot I click'); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 300); ok(/already there/.test(await p.innerText('#toast')), 'a plain walk: still not'); await p.keyboard.press('Escape'); noErrors(p);
+});
+check('UX2 fix C P13: Doing now says what they do at that moment: before, during and after a walk, on the way into a car, at the wheel', async ({ open }) => {
+  const p = await askOpen(open), says = async t => { await p.evaluate(t => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.setT(t); S.changed(true, true); }, t); await settle(p, 250); return p.locator('#props .doing .nowWord').first().innerText(); }, is = async (t, want) => { const s = await says(t); ok(s === want, t + ' s: "' + s + '", not "' + want + '"'); };
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', 0, 0, { opts: { pose: 'walk' }, keys: [askKey(2, 0, 0), askKey(4, 0, 3)] })), ['m']); await is(1, 'Stands'); await is(3, 'Walks'); await is(2, 'Walks'); await is(5, 'Stands');
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', 0, 0, { opts: { pose: 'walk+wave' }, keys: [askKey(2, 0, 0), askKey(4, 0, 3)] })), ['m']); await is(1, 'Waves'); await is(3, 'Walks, waves'); await is(5, 'Waves');
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', 0, 0, { opts: { pose: 'walk' } })), ['m']); await is(1, 'Walks on the spot');
+  await fcLoad(p, (s, O, P) => { s.settings.duration = 12; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 2.5)); }, ['m']); await askPick(p, 'Get in…', 'Car 1', 'Driver\u2019s seat'); await askTime(p, 3); await askDoIt(p); await is(3.6, 'Gets in Car 1'); await is(6, 'Sits at the wheel of Car 1');
+  await fcSel(p, 'k'); await askPick(p, 'Drive…', 'Straight ahead'); await askTime(p, 6, 8); await askDoIt(p); await fcSel(p, 'm'); await is(7, 'Drives Car 1'); await is(9, 'Sits at the wheel of Car 1'); await askPick(p, 'Get out'); await askTime(p, 10); await askDoIt(p); await is(10.5, 'Gets out of Car 1'); noErrors(p);
+});
+check('UX2 fix C P14: the time strip of something two people do shows what each of them does', async ({ open }) => {
+  const p = await askOpen(open), strip = () => p.evaluate(() => [...document.querySelectorAll('#askStrip .blk')].map(b => b.title).join('|')); await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { acts: [{ t: 2, pose: 'wave' }] }), P('w', 1, 0, { acts: [{ t: 4, pose: 'cheer' }] })), ['m', 'w'], 1);
+  await askPick(p, 'Same pose…', 'Crouch'); const s = await strip(); ok(/Man 1.*wave/.test(s) && /Woman 1.*cheers/.test(s), 'both: ' + s); await fcSel(p, 'm'); await askEsc(p); await askPick(p, 'Crouch'); ok(!/Man 1|Woman 1/.test(await strip()), 'one person, no name: ' + await strip()); noErrors(p);
+});
+
+check('UX2 fix D look: the line above the camera picture stays one line that nothing overlaps: the hint goes first, then the focus', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1100, height: 600 }); await p.evaluate(async () => { await window.__shotref.loadStarter('t-talk'); }); await settle(p, 700);
+  await p.evaluate(() => { const S = window.__shotref; S.setT(6); S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); }); await p.click('#bSplit'); await settle(p, 500);
+  const read = () => p.evaluate(() => { const h = document.querySelector('#hud'), H = h.getBoundingClientRect(), l = [...h.querySelectorAll('b, .shotdesc, :scope > span:not(:has(b))')].map(e => ({ t: e.textContent, r: e.getBoundingClientRect(), cut: e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).textOverflow !== 'ellipsis' && getComputedStyle(e).display !== 'inline' })).filter(x => x.r.top < H.bottom - 2); return { h: H.height, l: l.map(x => [x.t, x.r.left, x.r.right, x.cut]), right: H.right }; });
+  const good = (x, at) => { ok(x.h <= 26, at + ': more than one line: ' + x.h); x.l.sort((a, b) => a[1] - b[1]).forEach((e, i) => { ok(e[2] <= x.right + 1 && !e[3], at + ': cut: ' + JSON.stringify(e)); if (i) ok(e[1] >= x.l[i - 1][2] - 1, at + ': "' + e[0] + '" lies over "' + x.l[i - 1][0] + '"'); }); ok(x.l.some(e => /shot/i.test(e[0])), at + ': the size of the shot is gone'); };
+  const a = await read(); good(a, 'split, 1100 wide'); ok(!a.l.some(e => /Shift-drag/.test(e[0])), 'no room, but the hint is there');
+  await p.setViewportSize({ width: 2100, height: 900 }); await settle(p, 500); const b = await read(); good(b, 'split, 2100 wide'); ok(b.l.some(e => /Shift-drag/.test(e[0])) && b.l.some(e => /focus/.test(e[0])), 'room for all: ' + JSON.stringify(b.l));
+  noErrors(p);
+});
+
+/* ---- UX2 fix D, people: what the second code review found. The rules: what somebody does later stays or the box says why not; what is drawn is asked, not worked out ---- */
+/* what m and w do at these times: the pose or gesture, where they are, who they look at */
+const fdDoes = (p, ts) => p.evaluate(ts => { const S = window.__shotref, r = ['m', 'w'].map(id => { const o = S.state.objects.find(o => o.id === id); return ts.map(t => { const q = S.shownObj(id, t).p, a = (o.acts || []).filter(a => a.t <= t + 1e-6).pop(); return [S.poseAt(o, t).replace(/^(?:sit|drive|ride)\+/, ''), Math.round(q[0] * 20) / 20, Math.round(q[2] * 20) / 20, (a && a.look != null ? a.look : o.opts.lookAt) || '']; }); }); S.applyAll(S.T); return JSON.stringify(r); }, ts);
+/* how much of somebody is in the camera picture at t, 0 to 1: every part of the figure as it is drawn then, through the camera with its roll */
+const fdSeen = (p, id, t) => p.evaluate(([id, t]) => {
+  const S = window.__shotref; S.applyAll(t); const c = S.evalCam(t), sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0), unit = v => { const n = Math.hypot(...v); return v.map(x => x / n); }, f = unit(sub(c.tg, c.p)), r = unit([-f[2], 0, f[0]]), u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], a = (c.roll || 0) * Math.PI / 180;
+  const g = S.follow.group(id); g.updateMatrixWorld(true); let n = 0, on = 0; g.traverse(m => { if (!m.isMesh || !m.visible) return; const at = m.geometry.attributes.position, v = m.position.clone(); for (let i = 0; i < at.count; i += 7) { v.fromBufferAttribute(at, i).applyMatrix4(m.matrixWorld); n++; const d = sub([v.x, v.y, v.z], c.p), z = dot(d, f); if (z < 0.1) continue; const x = dot(d, r) / z * c.f / 18, y = dot(d, u) / z * c.f / 18, X = x * Math.cos(a) + y * Math.sin(a), Y = y * Math.cos(a) - x * Math.sin(a); if (Math.abs(X) < 1 && Math.abs(Y) < 9 / 16) on++; } });
+  S.applyAll(S.T); return on / n;
+}, [id, t]);
+const fdYaw = (p, id, t) => p.evaluate(([id, t]) => { const S = window.__shotref, y = S.shownObj(id, t).r[1]; S.applyAll(S.T); return y; }, [id, t]);
+check('UX2 fix D R1: what two people do later stays as it was, or the box says what is in the way and changes nothing', async ({ open }) => {
+  const p = await askOpen(open), chairs = (s, O) => { s.settings.duration = 8; s.objects.push(O('c1', 'chair', 'Chair 1', 0, 0), O('c2', 'chair', 'Chair 2', 0, 3)); }, W = { x: 0.6, z: 3 };
+  const cases = [
+    ['a chair they have to walk round, and a walk later', -0.8, { opts: { pose: 'walk' }, keys: [askKey(4, -0.8, 0), askKey(6, -0.8, -3)] }, 'sit', 1, true],
+    ['a wave just as they would sit down', 0.6, { acts: [{ t: 1.5, pose: 'wave', look: 'camera' }] }, 'sit', 1, true],
+    ['a wave just as they would start to talk', 0.6, { acts: [{ t: 2, pose: 'wave' }] }, 'sit', 1, true],
+    ['a walk later, right at the chair', 0.6, { opts: { pose: 'walk' }, keys: [askKey(3, 0.6, 0), askKey(5, 3, 0)] }, 'sit', 1, true],
+    ['a wave well after it', 0.6, { acts: [{ t: 4, pose: 'wave', look: 'camera' }] }, 'sit', 1, false],
+    ['from the start, looking at the camera later', 0.6, { opts: { lookAt: 'camera' }, acts: [{ t: 4, pose: 'wave' }] }, 'stand', 0, false],
+    ['standing, a walk later', 0.6, { opts: { pose: 'walk' }, keys: [askKey(3, 0.6, 0), askKey(5, 3, 0)] }, 'stand', 1, false],
+  ];
+  for (const [name, x, more, how, t, no] of cases) {
+    await fcLoad(p, (s, O, P) => { chairs(s, O); s.objects.push(P('m', x, 0, more), P('w', W.x, W.z)); }, ['m', 'w'], t); const later = [2, 2.5, 3.1, 4.5, 5.2, 7].filter(u => u >= Math.min(...(more.keys || []).map(k => k.t), ...(more.acts || []).map(a => a.t + 0.46))), was = await fcObjs(p), did = JSON.parse(await fdDoes(p, later))[0], a = await fePlay(p);
+    await askPick(p, 'Talk to each other'); await fixRow(p, how); const off = await fcOff(p), say = await askSay(p);
+    if (off) { ok(no, name + ': refused: ' + say); ok(/^Man 1 .*later/.test(say) && /playhead/.test(say), name + ': the reason: ' + say); await askEsc(p); ok(await fcObjs(p) === was, name + ': something changed'); continue; }
+    await askDoIt(p); const now = JSON.parse(await fdDoes(p, later))[0]; ok(JSON.stringify(now) === JSON.stringify(did), name + ': was ' + JSON.stringify(did) + ', now ' + JSON.stringify(now)); ok(!no, name + ': allowed'); const d = feDiff(a.m, (await fePlay(p)).m, 24, Math.min(...later), 8, !!more.keys); /* (the place only for who has keys: without, where they face is the new part's) */ ok(!d, name + ', every frame: ' + d);
+  }
+  noErrors(p);
+});
+check('UX2 fix D R2: at 50 and 60 frames a second the last key before a walk stays, and so does what comes a frame before it', async ({ open }) => {
+  const p = await askOpen(open), K = (t, x, z, ry) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [1, 1, 1] });
+  for (const fps of [50, 60]) for (const l of ['walk', 'talk']) for (const face of [false, true]) { /* (face: they face the way they go: they turn first as well, round 3) */
+    await fcLoad(p, (s, O, P) => { s.settings.fps = fps; const opts = { faceTravel: face }; s.objects.push(P('m', -1, 0, { opts, keys: [K(0, -1, 0, 0), K(3, -1, 0, 90)] }), P('w', 1, 0, { opts, keys: [K(0, 1, 0, 0), K(3, 1.5, 0, 0)] })); });
+    const a = await fePlay(p); if (l === 'walk') await askPick(p, 'Walk together…', 'To the right'); else { await askPick(p, 'Talk to each other'); await fixRow(p, 'walk side by side'); } ok(!await fcOff(p), fps + ': ' + await askSay(p)); await askDoIt(p); const b = await fePlay(p); for (const id of ['m', 'w']) { const d = feDiff(a[id], b[id], fps, 0, face && id === 'w' ? 2.5 : 3, true); /* (she walks facing the way she goes: in the last moments she turns to the next stretch, as at any bend) */ ok(!d, [fps, l, face, id] + ': ' + d); }
+    for (const id of ['m', 'w']) { const k = (await objOf(p, id)).keys.map(k => k.t); ok(k.some(t => Math.abs(t - 3) < 1e-6) && k.some(t => t > 3.001 && t < 3.52), fps + ' ' + l + ' ' + id + ': ' + k); } }
+  noErrors(p);
+});
+check('UX2 fix D R3: somebody who moves inside a car is not taken out of it over their keys: it says so, for two and for one', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const [ids, ...l] of [[['m', 'w'], 'Stand up'], [['m', 'w'], 'Talk to each other'], [['m'], 'Get out']]) for (const t of [0, 2]) {
+    await fcLoad(p, (s, O, P) => s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 3), P('w', 2, 4, { opts: { pose: 'crouch' } })), ['m']); await askMake(p, 'Get in…', 'Car 1', 'Passenger seat', 'For the whole shot');
+    await p.evaluate(t => { const S = window.__shotref, o = S.state.objects.find(o => o.id === 'm'), b = o.base; o.keys = [{ t: 1, p: b.p.slice(), r: b.r.slice(), s: b.s.slice() }, { t: 4, p: b.p.slice(), r: [0, b.r[1] + 40, 0], s: b.s.map(v => v * 1.2) }]; S.changed(true, true); S.setT(t); }, t); await settle(p, 300);
+    await fcSel(p, ...ids); const was = await fcObjs(p); await askPick(p, ...l); if (l[0] === 'Talk to each other') await fixRow(p, 'stand'); ok(await fcOff(p) && /^Man 1 has keys in Car 1/.test(await askSay(p)), l + ' ' + t + ' s: ' + await askSay(p)); await askEsc(p); ok(await fcObjs(p) === was, l + ': something changed'); }
+  /* a single key moves nothing: it is where they sit, and they get out as ever */
+  await fcLoad(p, (s, O, P) => s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 3), P('w', 2, 4, { opts: { pose: 'crouch' } })), ['m']); await askMake(p, 'Get in…', 'Car 1', 'Passenger seat', 'For the whole shot');
+  await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(o => o.id === 'm'); o.keys = [{ t: 1, ...JSON.parse(JSON.stringify(o.base)) }]; S.changed(true, true); S.setT(0); }); await fcSel(p, 'm', 'w'); await askPick(p, 'Stand up'); ok(!await fcOff(p), 'one key: ' + await askSay(p)); await askDoIt(p); ok(await fcPose(p, 'm', 3) === 'stand' && !(await objOf(p, 'm')).parent, 'one key: out'); noErrors(p);
+});
+check('UX2 fix D R4: somebody who gets out later in the shot and is told to stand up at the start gets out then', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const moves of [false, true]) for (const what of ['Stand up', 'Talk to each other', 'sit']) {
+    await fcLoad(p, (s, O, P) => { s.settings.duration = 8; s.objects.push(O('k', 'car', 'Car 1', 0, 0, 'x' && moves ? { keys: [askKey(0, 0, 0, 90), askKey(8, 12, 0, 90)] } : {}), P('m', 0, 3), P('w', 2, 4, { opts: { pose: what === 'sit' ? 'sit' : 'crouch' } })); }, ['m']);
+    await askMake(p, 'Get in…', 'Car 1', 'Passenger seat', 'For the whole shot'); await fcSel(p, 'm'); await askPick(p, 'Get out'); await askTime(p, 4); await askDoIt(p); ok(await fcPose(p, 'm', 1, 3, 5) === 'sit,sit,stand', 'setup: ' + await fcPose(p, 'm', 1, 3, 5));
+    await p.evaluate(() => window.__shotref.setT(0)); await fcSel(p, 'm', 'w'); await askPick(p, what === 'sit' ? 'Talk to each other' : what); if (what !== 'Stand up') await fixRow(p, what === 'sit' ? 'sit' : 'stand'); ok(!await fcOff(p), what + ': ' + await askSay(p)); await askDoIt(p);
+    if (what === 'sit') { ok(await fcPose(p, 'm', 0.5, 3, 5) === 'sit+talk,sit+talk,stand', 'talks in the seat, then gets out as before: ' + await fcPose(p, 'm', 0.5, 3, 5)); continue; }
+    const a = await fcAt(p, 'm', 3), b = await fcAt(p, 'm', 7), k = await fcAt(p, 'k', 3), y = await fcPose(p, 'm', 3, 7), want = what === 'Stand up' ? 'stand' : 'talk'; ok(y.split(',')[0] === want && fcFar(a, b) < 0.05 && a[1] < 0.05 && fcFar(a, k) > (moves ? 3 : 0.9), what + (moves ? ', moving' : ', parked') + ': ' + JSON.stringify([y, a, b, k])); }
+  noErrors(p);
+});
+check('UX2 fix D R5: who drives is asked for the very seconds of the drive, also when these change; a new driver takes a free gap and a later one keeps the seat', async ({ open }) => {
+  const p = await askOpen(open), scene = async (t = 0) => { await fcLoad(p, (s, O, P) => { s.settings.duration = 20; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 2.5), P('w', 2, 3), { ...P('x', -2, 3), name: 'Boy 1' }); }, ['m'], t); };
+  const wheel = async (...t) => { await fcSel(p, 'm'); await askMake(p, 'Get in…', 'Car 1', 'Driver\u2019s seat', 'For the whole shot'); if (t.length) { await askPick(p, 'Get out'); await askTime(p, t[0]); await askDoIt(p); } await p.evaluate(() => window.__shotref.setT(0)); await fcSel(p, 'k'); };
+  const crew = () => p.$$eval('#askFoot .seats button', l => l.map(b => b.textContent + (b.disabled ? ' (off)' : '')).join('|')), at = (id, t) => p.evaluate(([id, t]) => { const S = window.__shotref; return S.poseAt(S.state.objects.find(o => o.id === id), t); }, [id, t]);
+  /* the direction first, then other times: nobody is there any more, so it asks, and keeps the direction and the times */
+  await scene(); await wheel(3); await askPick(p, 'Drive…', 'Straight ahead'); ok(!await fcOff(p) && await crew() === '', 'he drives: ' + await askSay(p) + await crew()); await askTime(p, 10, 12);
+  ok(await fcOff(p) && /^Nobody is at the wheel/.test(await askSay(p)) && /Woman 1/.test(await crew()) && /Nobody/.test(await crew()), 'other times: ' + [await askSay(p), await crew()]);
+  await p.click('#askFoot .seats button:text-is("Woman 1")'); await settle(p, 300); ok(!await fcOff(p) && /with Woman 1 driving/.test(await askSaid(p)), 'she drives: ' + [await askSay(p), await askSaid(p)]);
+  await askTime(p, 1, 2.5); ok(!await fcOff(p) && !/Woman 1/.test(await askSaid(p)), 'back to his time: ' + [await askSay(p), await askSaid(p)]); await askTime(p, 10, 12); ok(!await fcOff(p) && /with Woman 1 driving/.test(await askSaid(p)), 'and hers again: ' + await askSaid(p)); await askDoIt(p);
+  ok(await at('w', 11) === 'drive' && await at('m', 2) === 'drive' && fcFar(await fcAt(p, 'w', 11), await fcAt(p, 'k', 11)) < 1.2, 'at the wheel: ' + JSON.stringify((await objOf(p, 'w')).acts)); await fixUndo(p); await fcSel(p, 'k');
+  /* gone part way through a long drive; there for all of a very short one */
+  await askPick(p, 'Drive…', 'Straight ahead'); await askTime(p, 1.4, 11.4); ok(await fcOff(p) && /^Man 1 is at the wheel only until 3 s/.test(await askSay(p)), 'he leaves during it: ' + await askSay(p)); await p.click('#askFoot .seats button:text-is("Nobody")'); await settle(p, 300); ok(!await fcOff(p), 'nobody: ' + await askSay(p)); await askEsc(p);
+  await scene(); await wheel(1); const short = await p.evaluate(() => { const S = window.__shotref, d = S.ask.at(['#k', 'walk', 'ahead', 't:0-0.8']).done; return [d.who || '', !!d.crew, S.ask.why(d)]; }); ok(JSON.stringify(short) === '["",false,null]', 'there for the whole short drive: ' + JSON.stringify(short));
+  /* a gap before somebody who gets in later */
+  await scene(); await fcSel(p, 'x'); await askPick(p, 'Get in…', 'Car 1', 'Driver\u2019s seat'); await askTime(p, 14); await askDoIt(p); const booked = JSON.stringify((await objOf(p, 'x')).acts); await p.evaluate(() => window.__shotref.setT(0)); await fcSel(p, 'k');
+  await askPick(p, 'Drive…', 'Straight ahead'); await askTime(p, 6, 8); await p.click('#askFoot .seats button:text-is("Woman 1")'); await settle(p, 300); ok(!await fcOff(p), 'the gap: ' + await askSay(p)); await askDoIt(p);
+  ok(await at('w', 6.1) === 'drive' && await at('w', 7.9) === 'drive' && !/drive/.test(await at('w', 13.5)) && await at('x', 17) === 'drive', 'she drives, then he: ' + JSON.stringify([(await objOf(p, 'w')).acts, (await objOf(p, 'x')).acts])); ok(JSON.stringify((await objOf(p, 'x')).acts.map(a => [a.t, a.pose])) === JSON.stringify(JSON.parse(booked).map(a => [a.t, a.pose])), 'his booking'); ok(fcFar(await fcAt(p, 'x', 18), await fcAt(p, 'k', 18)) < 1.2 && fcFar(await fcAt(p, 'w', 18), await fcAt(p, 'k', 18)) > 0.8, 'where they are at the end');
+  noErrors(p);
+});
+/* the scene of an entrance: a camera at the origin, somebody to enter (w) and somebody in the picture (m) */
+const fdEnter = async open => {
+  const p = await askOpen(open), scene = (cam, more, put = () => {}) => fcLoad(p, (s, O, P) => { s.camera.base = { p: [0, 1.6, 0], tg: [0, 1.2, -4], f: 35, roll: 0, fd: 4, ...cam }; s.objects.push(P('w', 3, -6), P('m', 0, -4)); put(s, O, P); }, ['w']);
+  const LEFT = '\u2190 left of the picture', RIGHT = 'right of the picture \u2192', BACK = 'behind the camera', arrives = async () => { const o = await objOf(p, 'w'); return Math.min(5.9, Math.max(...o.keys.map(k => k.t), ...(o.acts || []).filter(a => a.at).map(a => a.t + 0.5))); };
+  const drawn = async what => { await askDoIt(p); const t = await arrives(), a = await fdSeen(p, 'w', 0), z = await fdSeen(p, 'w', t); ok(a < 0.02 && z > 0.35, what + ': at the start ' + a + ', at ' + t + ' s ' + z); };
+  return { p, scene, drawn, LEFT, RIGHT, BACK };
+};
+check('UX2 fix D R6: an entrance is judged as it will be drawn, also with a tilted camera: out of the picture at first, in it on arrival', async ({ open }) => {
+  const { p, scene, drawn, LEFT, RIGHT, BACK } = await fdEnter(open);
+  for (const roll of [45, 90, -30, 20, -20]) for (const side of [LEFT, RIGHT, BACK]) { await scene({ roll, f: 50 }); await askPick(p, 'Enter…'); await fixRow(p, side); if (Math.abs(roll) > 25 && side !== BACK) { ok(await fcOff(p) && /^The camera is tilted/.test(await askSay(p)), roll + ' ' + side + ': ' + await askSay(p)); await askEsc(p); continue; } /* (a picture that far on its side has no left or right to walk in from: round 3) */ ok(!await fcOff(p), roll + ' ' + side + ': ' + await askSay(p)); await drawn(roll + '\u00b0 ' + side); if (side !== BACK) { const e = await feEdge(p, 'w'); ok(e && e.edge === (side === LEFT ? 'left' : 'right'), roll + ' ' + side + ': through ' + JSON.stringify(e)); } }
+  noErrors(p);
+});
+check('UX2 fix D R6 R9: an entrance to a seat, with a camera that turns with them, and beside somebody with things in the way: free floor in the picture, else the reason', async ({ open }) => {
+  const { p, scene, drawn, LEFT, RIGHT, BACK } = await fdEnter(open);
+  /* a sofa whose middle is in the picture: the seat that is free may not be */
+  const sofa = (s, O) => { s.objects.find(o => o.id === 'm').base.p = [0, 0, -9]; s.objects.push(O('s', 'sofa', 'Sofa 1', 0, -4, { base: { p: [0, 0, -4], r: [0, 0, 0], s: [1.6, 1, 1] } })); };
+  for (const f of [35, 300]) { await scene({ f, tg: [0, 0.8, -4] }, 0, sofa); await askPick(p, 'Enter…'); await fixRow(p, 'on Sofa 1'); if (await fcOff(p)) ok(f > 100 && /Sofa 1 is outside the picture/.test(await askSay(p)), f + ' mm: ' + await askSay(p)); else await drawn('the sofa, ' + f + ' mm'); }
+  /* the camera turns with them: they are never out of the picture */
+  await scene({}); await p.evaluate(() => { const S = window.__shotref; S.state.camera.lookAtId = 'w'; S.changed(true, true); }); await settle(p, 300); const was = await fcObjs(p); await askPick(p, 'Enter…'); ok(await fcOff(p) && /Keep in frame/.test(await askSay(p)), 'kept in frame: ' + await askSay(p)); await askEsc(p); ok(await fcObjs(p) === was, 'nothing changed');
+  /* something stands where they would end first; then everywhere */
+  const box = (id, x, z, s) => (st, O) => st.objects.push(O(id, 'box', id, x, z, { base: { p: [x, 0, z], r: [0, 0, 0], s } }));
+  for (const side of [LEFT, RIGHT, BACK]) { const x = side === RIGHT ? 0.95 : -0.95; await scene({}, 0, (s, O, P) => { box('b1', x, -4, [0.6, 1.2, 0.6])(s, O); if (side === BACK) box('b2', -x, -4, [0.6, 1.2, 0.6])(s, O); }); await askPick(p, 'Enter…'); await fixRow(p, side); ok(!await fcOff(p), side + ', a box: ' + await askSay(p)); await drawn(side + ', a box'); const e = await fcAt(p, 'w', 5.9); for (const bx of side === BACK ? [x, -x] : [x]) ok(Math.abs(e[0] - bx) > 0.4 || Math.abs(e[2] + 4) > 0.4, side + ': ends in the box: ' + e); }
+  await scene({}, 0, (s, O) => { for (const k of [-1, 1]) box('b' + k, k * 1.2, -4.4, [1.9, 1.2, 4])(s, O); }); await askPick(p, 'Enter…'); ok(await fcOff(p) && /beside Man 1/.test(await askSay(p)), 'no free floor: ' + await askSay(p)); noErrors(p);
+});
+check('UX2 fix D R7: two who walk off together, one of them from a car: they start once both stand there, side by side, and the talk and the look start then', async ({ open }) => {
+  const p = await askOpen(open), cam = s => { s.settings.duration = 10; s.camera.base = { p: [0, 1.6, 9], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 9 }; };
+  for (const [l, d] of [['walk side by side', null], ['Away from the camera', [0, -1]], ['To the right', [1, 0]]]) for (const late of [0, 1]) {
+    await fcLoad(p, (s, O, P) => { cam(s); s.objects.push(O('k', 'car', 'Car 1', 0, 2), P('m', 0, 4), P('w', late ? 4 : 0.5, -2)); }, ['m']); await askMake(p, 'Get in…', 'Car 1', 'Passenger seat', 'For the whole shot'); await p.evaluate(() => window.__shotref.setT(0));
+    await fcSel(p, 'm', 'w'); if (d) await askPick(p, 'Walk together…', l); else { await askPick(p, 'Talk to each other'); await fixRow(p, l); } ok(!await fcOff(p), l + ': ' + await askSay(p)); await askDoIt(p);
+    { const l = await fePlay(p), out = l.m.findLastIndex(x => x[6]) + 1, go = id => l[id].findIndex((x, i) => i >= out && /^(walk|run)/.test(x[0])), early = l.w.slice(0, out).some((x, i) => i && Math.hypot(x[1] - l.w[i - 1][1], x[3] - l.w[i - 1][3]) > 0.01); ok(out > 0 && !early && go('m') >= out && Math.abs(go('m') - go('w')) <= 1, l + ' ' + late + ': both set off once he is out: ' + JSON.stringify([out, go('m'), go('w'), early])); }
+    const o = await objOf(p, 'm'), w = await objOf(p, 'w'), end = Math.min(o.keys.at(-1).t, w.keys.at(-1).t), a = await fcAt(p, 'm', 9.9), b = await fcAt(p, 'w', 9.9), a0 = await fcAt(p, 'm', end - 0.25), v = [b[0] - a[0], b[2] - a[2]], n = Math.hypot(a[0] - a0[0], a[2] - a0[2]) || 1, way = d || [(a[0] - a0[0]) / n, (a[2] - a0[2]) / n], along = Math.abs(v[0] * way[0] + v[1] * way[1]), across = Math.abs(v[0] * way[1] - v[1] * way[0]);
+    ok(!o.parent && along < 0.35 && across > 0.9, l + ' ' + late + ': side by side at the end: ' + JSON.stringify([a, b, along, across]));
+    if (!d) { const t = end - 0.8, y = await fcPose(p, 'm', t), z = await fcPose(p, 'w', t), look = q => q.acts.filter(a => a.t <= t).pop().look; ok(y === 'walk+talk' && z === 'walk+talk' && look(o) === 'w' && look(w) === 'm', 'walking and talking: ' + JSON.stringify([y, z, o.acts, w.acts])); ok(!o.acts.some(a => /talk/.test(a.pose) && a.t < 1), 'no talk before they are out: ' + JSON.stringify(o.acts)); } }
+  noErrors(p);
+});
+check('UX2 fix D R8: one key with a turn: they keep facing that way until they walk off together', async ({ open }) => {
+  const p = await askOpen(open); await fcLoad(p, (s, O, P) => { s.settings.duration = 8; s.objects.push(P('m', -1, 0, { keys: [askKey(2, -1.2, 0.5, 40)] }), P('w', 1, 0)); });
+  await askPick(p, 'Walk together…', 'To the right'); ok(!await fcOff(p), await askSay(p)); await askDoIt(p); for (const t of [0, 1, 1.9]) ok(near2(await fdYaw(p, 'm', t), 40, 0.5), t + ' s: ' + await fdYaw(p, 'm', t));
+  const q = await objOf(p, 'm'), t = q.keys.at(-1).t - 0.4, a = await fcAt(p, 'm', t - 0.3), b = await fcAt(p, 'm', t), y = Math.atan2(b[0] - a[0], b[2] - a[2]) * 180 / Math.PI; ok(Math.abs(((await fdYaw(p, 'm', t) - y + 540) % 360) - 180) < 12, 'then the way they go: ' + [await fdYaw(p, 'm', t), y]); noErrors(p);
+});
+check('UX2 fix D R10: somebody whose keys only turn them walks on the spot, and Doing now says so', async ({ open }) => {
+  const p = await askOpen(open), K = (t, ry) => ({ t, p: [0, 0, 0], r: [0, ry, 0], s: [1, 1, 1] }), says = async t => { await p.evaluate(t => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.setT(t); S.changed(true, true); }, t); await settle(p, 250); return p.locator('#props .doing .nowWord').first().innerText(); };
+  for (const [pose, want] of [['walk', 'Walks on the spot'], ['run', 'Runs on the spot'], ['walk+wave', 'Walks on the spot, waves']]) { await fcLoad(p, (s, O, P) => s.objects.push(P('m', 0, 0, { opts: { pose }, keys: [K(0, 0), K(4, 180)] })), ['m']); for (const t of [0, 2, 5]) ok(await says(t) === want, pose + ' ' + t + ' s: ' + await says(t)); }
+  noErrors(p);
+});
+check('UX2 fix D R11 R12: the strip of two people: a row each that nothing covers, what is new marked for the right one, also with the same name', async ({ open }) => {
+  const p = await askOpen(open), bars = () => p.evaluate(() => [...document.querySelectorAll('#askStrip .blk')].map(b => { const r = b.getBoundingClientRect(), s = b.firstElementChild, q = s.getBoundingClientRect(); return { row: b.classList.contains('row1') ? 1 : 0, on: b.classList.contains('new'), text: s.textContent, l: r.left, r: r.right, t: r.top, b: r.bottom, high: q.height, wide: q.width, top: q.top, low: q.bottom, size: parseFloat(getComputedStyle(b).fontSize) }; }));
+  await fcLoad(p, (s, O, P) => s.objects.push({ ...P('m', -1, 0), name: 'Alex' }, { ...P('w', 1, 0, { opts: { pose: 'crouch' } }), name: 'Alex' })); await askPick(p, 'Same pose…', 'Crouch'); let l = await bars(); ok(l.some(b => b.row === 0 && b.on), 'the one who is told to crouch: ' + JSON.stringify(l)); ok(!l.some(b => b.row === 1 && b.on), 'the one who does already: ' + JSON.stringify(l));
+  await askEsc(p); await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { acts: [{ t: 2, pose: 'wave' }] }), P('w', 1, 0, { acts: [{ t: 4, pose: 'cheer' }] })), ['m', 'w'], 1); await askPick(p, 'Same pose…', 'Crouch'); l = await bars(); const A = l.filter(b => b.row === 0), B = l.filter(b => b.row === 1);
+  ok(A.length > 1 && B.length > 1 && Math.max(...A.map(b => b.b)) <= Math.min(...B.map(b => b.t)) + 0.5, 'rows apart: ' + JSON.stringify(l)); for (const r of [A, B]) r.sort((x, y) => x.l - y.l).forEach((b, i) => { if (i) ok(b.l >= r[i - 1].r - 0.5, 'side by side: ' + JSON.stringify(r)); });
+  ok(/^Man 1/.test(A[0].text) && /^Woman 1/.test(B[0].text), 'names: ' + [A[0].text, B[0].text]); for (const b of l) ok(b.size >= 10 && b.top >= b.t - 1.5 && b.low <= b.b + 1.5 && (!b.text || b.wide > 8), 'readable: ' + JSON.stringify(b)); noErrors(p);
+});
+check('UX2 fix D R12: Get off in the box: the rider is off, stands beside the bike, and undo puts them back', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const moves of [false, true]) { await fcLoad(p, (s, O, P) => s.objects.push(O('b', 'bicycle', 'Bike 1', 0, 0, moves ? { keys: [askKey(0, 0, 0, 90), askKey(2, 6, 0, 90)] } : {}), P('m', 0, 2)), ['m']); await askMake(p, 'Get on…', 'Bike 1', 'For the whole shot'); ok((await objOf(p, 'm')).parent === 'b', 'setup'); const was = await fcObjs(p);
+    await fcSel(p, 'm'); await askPick(p, 'Get off'); await askTime(p, 3); ok(!await fcOff(p), 'offered: ' + await askSay(p)); ok(await fcObjs(p) === was, 'a preview changes nothing'); await askDoIt(p);
+    const o = await objOf(p, 'm'), a = await fcAt(p, 'm', 5.8), k = await fcAt(p, 'b', 5.8); ok(!o.parent && !o.opts.seated && await fcPose(p, 'm', 1, 5) === 'ride,stand', 'off: ' + JSON.stringify([o.parent, o.opts, o.acts])); ok(fcFar(a, k) > 0.35 && fcFar(a, k) < 1.3 && Math.abs(a[1]) < 0.03, 'beside it: ' + JSON.stringify([a, k])); ok(fcFar(await fcAt(p, 'm', 1), await fcAt(p, 'b', 1)) < 0.5, 'on it before'); await fixUndo(p); ok(await fcObjs(p) === was, 'undo'); }
+  noErrors(p);
+});
+
+/* ---- UX2 fix E, people: the third code review. Each rule over a small table of cases, compared frame by frame as it plays ---- */
+/* what both do in every frame: [the walk and gesture, x, y, z, heading, height, sitting] */
+const fePlay = p => p.evaluate(() => { const S = window.__shotref, n = Math.round(S.state.settings.duration * S.state.settings.fps), out = {}; for (const id of ['m', 'w']) { const o = S.state.objects.find(o => o.id === id); out[id] = []; for (let i = 0; i < n; i++) { const t = i / S.state.settings.fps, k = S.poseAt(o, t), q = S.shownObj(id, t), g = k.split('+'), sit = ['sit', 'drive', 'ride'].includes(g[0]); out[id].push([(sit ? g.slice(1) : g).join('+') || 'stand', ...q.p, q.r[1], q.s[1], sit]); } } S.applyAll(S.T); return out; });
+/* the frames from t0 to t1 where two plays differ: what they do, and with place also where, which way and how tall ('only': just that) */
+const feDiff = (a, b, fps, t0, t1, place) => { for (let i = Math.ceil(t0 * fps - 1e-6); i < a.length && i <= t1 * fps + 1e-6; i++) { const x = a[i], y = b[i], d = x[4] - y[4]; if ((place !== 'only' && x[0] !== y[0]) || (place && (Math.hypot(x[1] - y[1], x[2] - y[2], x[3] - y[3]) > 0.06 || Math.abs(d - 360 * Math.round(d / 360)) > 4 || Math.abs(x[5] - y[5]) > 0.02))) return (i / fps).toFixed(2) + ' s: ' + JSON.stringify([x, y]); } return ''; };
+/* the steps of a sentence, as Do it does them: '' or why not */
+const feDo = async (p, steps) => { const why = await p.evaluate(steps => { const S = window.__shotref, w = S.ask.why({ steps }); if (!w) S.ask.do(steps); return w || ''; }, steps); await settle(p, 120); return why; };
+const feTurn = (t, x, z, ry, s = 1) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [s, s, s] });
+for (const fps of [24, 60]) check('UX2 fix E1: whatever either of two does later plays on frame by frame, turns and sizes too, or it is refused with nothing changed, at ' + fps + ' fps', async ({ open }) => {
+  const p = await askOpen(open), chairs = (s, O) => { s.settings.duration = 7; s.objects.push(O('c1', 'chair', 'Chair 1', 0, 0), O('c2', 'chair', 'Chair 2', 0, 3)); }, at = { m: [0.6, 0], w: [0.6, 3] };
+  /* [what, what they have, how they talk, from, does it work, from when it has to play on, the place too] */
+  const turn = [feTurn(2, 0, 0, 90), feTurn(4, 0, 0, 180)], size = [feTurn(3, 0, 0, 90), feTurn(5, 0, 0, 90, 1.3)], cases = [
+    ['turns', { keys: turn }, 'sit', 0, false], ['turns', { keys: turn }, 'sit', 1, false], ['turns', { keys: turn }, 'stand', 0, true, 2, 'only'], ['grows', { keys: size }, 'sit', 0, false], ['grows', { keys: size }, 'stand', 1, true, 3, 'only'],
+    ['a wave cut short', { acts: [{ t: 1.8, pose: 'wave' }] }, 'sit', 1, false], ['a wave later', { acts: [{ t: 4, pose: 'wave' }] }, 'sit', 1, true, 4], ['a wave, then a cheer', { acts: [{ t: 3, pose: 'wave' }, { t: 5, pose: 'cheer' }] }, 'sit', 0, true, 3]];
+  for (const [name, more, mode, t, works, from, place] of cases) for (const who of ['m', 'w']) {
+    if (fps === 60 && who === 'w') continue; const say = [name, mode, t, who, fps].join(' '), mine = JSON.parse(JSON.stringify(more)); for (const k of mine.keys || []) { k.p = [at[who][0], 0, at[who][1]]; }
+    await fcLoad(p, (s, O, P) => { chairs(s, O); s.settings.fps = fps; for (const id of ['m', 'w']) s.objects.push(P(id, ...at[id], id === who ? mine : {})); }, ['m', 'w'], t); const was = await fcObjs(p), a = await fePlay(p), why = await feDo(p, [{ op: 'dialogue', ids: ['m', 'w'], mode, camera: 'two', where: 'whole', t }]);
+    ok(!why === works, say + ': ' + (why || 'done')); if (why) { ok(new RegExp('^' + (who === 'm' ? 'Man' : 'Woman') + ' 1 .*later').test(why), say + ', the reason: ' + why); ok(await fcObjs(p) === was, say + ': something changed'); continue; }
+    const d = feDiff(a[who], (await fePlay(p))[who], fps, from, 7, place); ok(!d, say + ': ' + d); }
+  noErrors(p);
+});
+check('UX2 fix E2: Stand up for one of two, a frame before their walk, leaves the walk as it was, at any frame rate', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const fps of [24, 30, 60]) for (const n of [1, 2]) for (const [who, not] of [['m', 'w'], ['w', 'm']]) {
+    await fcLoad(p, (s, O, P) => { s.settings.fps = fps; s.objects.push(P(who, -1, 0, { opts: { pose: 'crouch' }, keys: [askKey(2, -1, 0, 0), askKey(4, -1, 3, 0)], acts: [{ t: 2, pose: 'walk' }] }), P(not, 1, 0)); }, ['m', 'w'], 0); const a = await fePlay(p), t = 2 - n / fps, made = await p.evaluate(t => window.__shotref.ask.at(['pair', 'stand', 't:' + t]).done, t); ok(made && made.steps.length === 1 && made.steps[0].id === who, 'one step: ' + JSON.stringify(made));
+    const why = await feDo(p, made.steps), b = await fePlay(p), d = feDiff(a[who], b[who], fps, 2, 5.9, true); ok(!why && !d, [fps, n, who] + ': ' + (why || d)); ok(b[who][Math.round(t * fps)][0] === 'stand', 'stands: ' + b[who][Math.round(t * fps)]); }
+  noErrors(p);
+});
+check('UX2 fix E3: a new driver between somebody who was at the wheel before and somebody who gets in later takes the wheel, and both of them keep it', async ({ open }) => {
+  const p = await askOpen(open), at = (id, t) => p.evaluate(([id, t]) => { const S = window.__shotref; return S.poseAt(S.state.objects.find(o => o.id === id), t); }, [id, t]), rel = (id, t) => p.evaluate(([id, t]) => { const S = window.__shotref, a = S.shownObj(id, t), k = S.shownObj('k', t), y = -k.r[1] * Math.PI / 180, x = a.p[0] - k.p[0], z = a.p[2] - k.p[2]; const r = [x * Math.cos(y) + z * Math.sin(y), 0, z * Math.cos(y) - x * Math.sin(y)]; S.applyAll(S.T); return r; }, [id, t]);
+  for (const kind of ['', 'truck']) for (const [t0, t1] of [kind ? [8, 10] : [7, 9], [9, 11], kind ? [8.5, 9] : [6.5, 7]]) { /* (up into a lorry takes longer) */
+    await fcLoad(p, (s, O, P) => { s.settings.duration = 20; s.objects.push(O('k', kind ? 'van' : 'car', 'Car 1', 0, 0, { opts: kind ? { kind } : {} }), P('m', 0, 2.5), P('w', 2, 3), { ...P('x', -2, 3), name: 'Boy 1' }); }, ['m']);
+    for (const st of [[{ op: 'sit', id: 'm', on: 'k', seat: 'driver', t: null }], [{ op: 'pose', id: 'm', pose: 'stand', t: 3 }], [{ op: 'sit', id: 'x', on: 'k', seat: 'driver', t: 14 }]]) { const w = await feDo(p, st); ok(!w, 'setup: ' + w); }
+    const say = [kind || 'sedan', t0, t1].join(' '), seat = await rel('m', 1), why = await feDo(p, [{ op: 'walk', id: 'k', dir: 'ahead', m: 6, t0, t1, driver: 'w' }]); ok(!why, say + ': ' + why);
+    for (const t of [t0 + 0.1, (t0 + t1) / 2, t1 - 0.1]) ok(await at('w', t) === 'drive' && fcFar(await rel('w', t), seat) < 0.15, say + ', at the wheel at ' + t + ': ' + JSON.stringify([await at('w', t), await rel('w', t), seat]));
+    ok(await at('m', 2) === 'drive' && await at('x', 18) === 'drive' && fcFar(await rel('x', 18), seat) < 0.15 && await at('w', 18) === 'stand' && fcFar(await rel('w', 18), seat) > 0.8, say + ', before and after: ' + JSON.stringify([await at('m', 2), await at('x', 18), await rel('x', 18), await at('w', 18)])); }
+  noErrors(p);
+});
+check('UX2 fix E4: two who walk off together, one of them on a chair or a sofa from the start: they sit there until the walk', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const on of ['chair', 'sofa']) for (const [who, not] of [['m', 'w'], ['w', 'm']]) for (const step of [{ op: 'together', dir: 'right' }, { op: 'together', dir: 'camera' }, { op: 'dialogue', mode: 'walk', camera: 'two', where: 'whole', t: 0 }]) {
+    await fcLoad(p, (s, O, P) => { s.settings.duration = 9; s.objects.push(O('c', on, 'Seat 1', -1, 0, { base: { p: [-1, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } }), P(who, -1, 1), P(not, 1, 0, { acts: [{ t: 2, pose: 'wave' }] })); }, [who]); ok(!await feDo(p, [{ op: 'sit', id: who, on: 'c', t: null }]), 'setup');
+    const a = await fePlay(p), why = await feDo(p, [{ ids: ['m', 'w'], ...step }]), b = await fePlay(p), say = [on, who, step.op, step.dir || ''].join(' '), t0 = (await objOf(p, not)).keys.at(-2) && Math.min(...(await objOf(p, not)).keys.filter(k => k.t > 2).map(k => k.t)); ok(!why, say + ': ' + why);
+    const until = b[who].findIndex(x => !x[6]) / 24; ok(until >= 2.9 && until <= t0 + 0.6, say + ': sits until ' + until + ', the walk at ' + t0); ok(!feDiff(a[who], b[who], 24, 0, until - 1 / 24, true), say + ': ' + feDiff(a[who], b[who], 24, 0, until - 1 / 24, true)); const e = b[who].at(-1); ok(fcFar(e.slice(1, 4), a[who].at(-1).slice(1, 4)) > 1.2 && e[2] < 0.05, say + ': walked: ' + e); }
+  noErrors(p);
+});
+check('UX2 fix E5: somebody who is still getting in is not at the wheel yet: the drive waits for them, or it says so', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const t of [3, 4]) { await fcLoad(p, (s, O, P) => { s.settings.duration = 12; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 1.6), P('w', 3, 3)); }, ['m']); ok(!await feDo(p, [{ op: 'sit', id: 'm', on: 'k', seat: 'driver', t }]), 'setup');
+    const ask = (a, b) => p.evaluate(([a, b]) => { const d = window.__shotref.ask.at(['#k', 'walk', 'ahead', 't:' + a + '-' + b]).done; return [d.who || '', d.steps[0].t0]; }, [a, b]), def = await p.evaluate(() => window.__shotref.ask.at(['#k', 'walk', 'ahead']).done);
+    for (const [a, b] of [[t, t + 2], [t + 0.2, t + 0.7], [t + 0.5, t + 3]]) { const r = await ask(a, b); ok(/^Man 1 is still getting in/.test(r[0]), t + ', drive at ' + a + ': ' + r); } ok(!def.who && def.steps[0].t0 > t + 0.8, 'left alone it waits: ' + JSON.stringify(def)); const r = await ask(def.steps[0].t0, def.steps[0].t0 + 2); ok(!r[0], 'once in: ' + r); }
+  noErrors(p);
+});
+for (const who of ['m', 'w']) check('UX2 fix E6: who faces the way they go keeps the heading they were given until just before they walk off together, ' + (who === 'm' ? 'the first of the two' : 'the second'), async ({ open }) => {
+  const p = await askOpen(open), K = (t, x, ry) => feTurn(t, x, 0, ry), cases = [['one key', x => ({ keys: [K(2, x, 40)] }), 2], ['a turn', x => ({ keys: [K(0, x, 0), K(2, x, 40)] }), 2], ['a turn and a turn back', x => ({ keys: [K(0, x, 0), K(1, x, -60), K(2.5, x, 0)] }), 2.5], ['a wave', () => ({ acts: [{ t: 1.5, pose: 'wave' }] }), 2.5]];
+  for (const [name, more, last] of cases) for (const step of [{ op: 'together', dir: 'right' }, { op: 'together', dir: 'left' }, { op: 'dialogue', mode: 'walk', camera: 'two', where: 'whole', t: 0 }]) for (const face of [true, false]) {
+    if (!face && step.dir !== 'right') continue; const say = [name, who, step.op, step.dir || '', face].join(' ');
+    await fcLoad(p, (s, O, P) => { s.settings.duration = 8; for (const [id, x] of [['m', -1], ['w', 1]]) { const q = id === who ? more(x) : {}; s.objects.push(P(id, x, 0, { ...q, opts: { faceTravel: face } })); } }, ['m', 'w']); const a = await fePlay(p), why = await feDo(p, [{ ids: ['m', 'w'], ...step }]), b = await fePlay(p); ok(!why, say + ': ' + why);
+    for (const id of ['m', 'w']) ok(!feDiff(a[id], b[id], 24, 0, last, true), say + ', ' + id + ': ' + feDiff(a[id], b[id], 24, 0, last, true));
+    for (const id of ['m', 'w']) { const l = b[id], i = l.findLastIndex((x, i) => i > 8 && Math.hypot(x[1] - l[i - 1][1], x[3] - l[i - 1][3]) > 0.03) - 6, y = Math.atan2(l[i][1] - l[i - 4][1], l[i][3] - l[i - 4][3]) * 180 / Math.PI, d = l[i][4] - y; ok(Math.abs(d - 360 * Math.round(d / 360)) < 15, say + ', ' + id + ' faces the way they go: ' + [l[i][4], y]); } }
+  noErrors(p);
+});
+/* the edge of the picture somebody comes in through: where the middle of them is when the picture first shows anything of them, as drawn */
+const feEdge = (p, id) => p.evaluate(id => {
+  const S = window.__shotref, unit = v => { const n = Math.hypot(...v); return v.map(x => x / n); }, sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0), fps = S.state.settings.fps; let out = null;
+  for (let i = 0; i < S.state.settings.duration * fps && !out; i++) { const t = i / fps; S.applyAll(t); const c = S.evalCam(t), f = unit(sub(c.tg, c.p)), r = unit([-f[2], 0, f[0]]), u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], a = (c.roll || 0) * Math.PI / 180, l = []; let seen = false;
+    const g = S.follow.group(id); g.updateMatrixWorld(true); g.traverse(m => { if (!m.isMesh || !m.visible) return; const at = m.geometry.attributes.position, v = m.position.clone(); for (let k = 0; k < at.count; k += 5) { v.fromBufferAttribute(at, k).applyMatrix4(m.matrixWorld); const d = sub([v.x, v.y, v.z], c.p), z = dot(d, f); if (z < 0.1) continue; const x = dot(d, r) / z * c.f / 18, y = dot(d, u) / z * c.f / 18, X = x * Math.cos(a) + y * Math.sin(a), Y = (y * Math.cos(a) - x * Math.sin(a)) * 16 / 9; if (Math.abs(X) < 1 && Math.abs(Y) < 1) seen = true; l.push([X, Y]); } });
+    if (seen) { const x = l.reduce((s, v) => s + v[0], 0) / l.length, y = l.reduce((s, v) => s + v[1], 0) / l.length; out = { t, edge: Math.abs(x) > Math.abs(y) ? (x < 0 ? 'left' : 'right') : y < 0 ? 'bottom' : 'top', at: [x, y] }; } }
+  S.applyAll(S.T); return out;
+}, id);
+const feCam = (s, more) => { s.camera.base = { p: [0, 1.6, 0], tg: [0, 1.2, -4], f: 35, roll: 0, fd: 4, ...more }; };
+check('UX2 fix E7: an entrance comes through the edge that was picked, also with a rolled camera, or it says the camera is tilted too far', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const roll of [0, 15, -25, 45, 90, -90, 180]) for (const side of ['left', 'right', 'behind']) { await fcLoad(p, (s, O, P) => { feCam(s, { roll, f: 50 }); s.objects.push(P('w', 3, -6), P('m', 0, -4)); }, ['w']); const was = await fcObjs(p), why = await feDo(p, [{ op: 'enter', id: 'w', side, end: '#m' }]), say = roll + '\u00b0 ' + side;
+    const no = side !== 'behind' && Math.abs(roll) > 25; ok(!!why === no, say + ': ' + why); if (why) { ok(/^The camera is tilted/.test(why), say + ': ' + why); ok(await fcObjs(p) === was, say + ': something changed'); continue; } ok(await fdSeen(p, 'w', 0) === 0, say + ': seen at the start'); const e = await feEdge(p, 'w'); ok(e && (side === 'behind' || e.edge === side), say + ': comes in ' + JSON.stringify(e)); }
+  noErrors(p);
+});
+check('UX2 fix E7: an entrance is judged when they arrive: a moving camera, a tight lens, somebody who walks on later, a raised floor', async ({ open }) => {
+  const p = await askOpen(open), last = async () => (await objOf(p, 'w')).keys.at(-1).t, enter = (side, end = '#m') => feDo(p, [{ op: 'enter', id: 'w', side, end }]);
+  /* the camera gets there only later: the first arrival is too early for it */
+  for (const side of ['left', 'right', 'behind']) { await fcLoad(p, (s, O, P) => { feCam(s, { f: 50 }); s.settings.duration = 10; const k = (t, x) => ({ t, p: [0, 1.6, 0], tg: [x, 1.2, -4], f: 50, roll: 0, fd: 4 }); s.camera.keys = [k(0, -7), k(3.2, -7), k(4.4, 0)]; if (side === 'left') s.camera.keys.forEach(k => { k.tg[0] *= -1; }); s.objects.push(P('w', 3, -9), P('m', 0, -4)); }, ['w']); const why = await enter(side); if (side === 'behind' && why) { ok(/picture/.test(why), why); continue; } ok(!why, 'a moving camera, ' + side + ': ' + why); const t = await last(); ok(await fdSeen(p, 'w', 0) === 0 && await fdSeen(p, 'w', t) > 0.3, 'a moving camera, ' + side + ': ' + [t, await fdSeen(p, 'w', 0), await fdSeen(p, 'w', t)]); }
+  /* only the chest fits */
+  await fcLoad(p, (s, O, P) => { feCam(s, { f: 400, p: [0, 1.2, 0], tg: [0, 1.17, -4] }); s.objects.push(P('w', 3, -6)); }, ['w']); { const why = await enter('left', 'at:0,-4'); ok(!why, 'a tight lens: ' + why); ok(await fdSeen(p, 'w', await last()) > 0.02 && await fdSeen(p, 'w', 0) === 0, 'a tight lens, seen: ' + await fdSeen(p, 'w', await last())); }
+  /* he walks off at 14 s; a box stands where she would end, but only from 12 s on */
+  for (const side of ['left', 'right']) for (const box of [false, true]) { const k = side === 'left' ? -1 : 1; await fcLoad(p, (s, O, P) => { feCam(s, {}); s.settings.duration = 20; s.objects.push(P('w', 3, -9), P('m', 0, -4, { opts: { pose: 'walk' }, keys: [askKey(14, 0, -4), askKey(18, 0, -9)] })); if (box) s.objects.push(O('b', 'box', 'Box 1', 9, -4, { base: { p: [9, 0, -4], r: [0, 0, 0], s: [0.6, 1, 0.6] }, keys: [askKey(0, k * 0.95, -4), askKey(8, k * 0.95, -4), askKey(12, 9, 4)] })); }, ['w']); const why = await enter(side); ok(!why, 'he walks later, ' + side + ': ' + why); const t = await last(), a = await fcAt(p, 'w', t), m = await fcAt(p, 'm', t); ok(fcFar(a, m) < 1.8, 'beside him: ' + JSON.stringify([t, a, m])); if (box) { const b = await fcAt(p, 'b', t); ok(Math.abs(a[0] - b[0]) > 0.35 || Math.abs(a[2] - b[2]) > 0.35, 'in the box: ' + JSON.stringify([a, b])); } }
+  /* the spot is on a stage 1.6 m high: seen up there, not down on the floor; and the other way round */
+  for (const [y, sees] of [[2.6, true], [0.9, false]]) { await fcLoad(p, (s, O, P) => { feCam(s, { f: 85, p: [0, y, 0], tg: [0, y, -5] }); s.objects.push(P('w', 3, -9), O('g', 'plane', 'Stage', 0, -5, { base: { p: [0, 1.6, -5], r: [0, 0, 0], s: [0.6, 1, 0.6] }, opts: { free: true } })); }, ['w']); const why = await enter('left', 'at:0,-5'); ok(!why === sees, 'a stage, camera at ' + y + ' m: ' + (why || 'done')); if (!why) ok(await fdSeen(p, 'w', await last()) > 0.2, 'seen on the stage: ' + await fdSeen(p, 'w', await last())); }
+  noErrors(p);
+});
+check('UX2 fix E8: every free person can be picked as the driver, and the row stays while somebody is still needed or in the way', async ({ open }) => {
+  const p = await askOpen(open), row = () => p.$$eval('#askFoot .seats button', l => l.map(b => b.textContent + (b.disabled ? ' (off)' : '')));
+  await fcLoad(p, (s, O, P) => { s.settings.duration = 20; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 2.5)); for (let i = 0; i < 9; i++) s.objects.push({ ...P('p' + i, -6 + i * 1.5, 6), name: 'Guest ' + (i + 1) }); }, ['m']); ok(!await feDo(p, [{ op: 'sit', id: 'm', on: 'k', seat: 'driver', t: null }]) && !await feDo(p, [{ op: 'pose', id: 'm', pose: 'stand', t: 3 }]), 'setup'); await p.evaluate(() => window.__shotref.setT(0)); await fcSel(p, 'k');
+  await askPick(p, 'Drive…', 'Straight ahead'); await askTime(p, 10, 12); let l = await row(); ok(l.includes('Nobody') && l.some(x => /more$/.test(x)) && !l.includes('Guest 9'), 'the first ones: ' + l); await p.click('#askFoot .seats button:has-text("more")'); await settle(p, 200); l = await row(); for (let i = 1; i < 10; i++) ok(l.includes('Guest ' + i), 'Guest ' + i + ': ' + l);
+  const box = await p.evaluate(() => { const a = document.querySelector('#ask, .askbox') || document.querySelector('#askFoot').parentElement, r = a.getBoundingClientRect(), d = document.querySelector('[data-role=ask-do]').getBoundingClientRect(); return [r.top, d.bottom, innerHeight]; }); ok(box[0] > 40 && box[1] < box[2], 'the box fits: ' + box);
+  await p.click('#askFoot .seats button:text-is("Guest 9")'); await settle(p, 300); ok(!await fcOff(p) && /with Guest 9 driving/.test(await askSaid(p)) && /10 to 12 s/.test(await askSaid(p)) && (await row()).includes('Guest 9'), 'picked: ' + [await askSaid(p), await askSay(p), await row()]);
+  /* asked for up front, and then other times where he is still in: the row is there, with Nobody */
+  await askTime(p, 2, 12); ok(await fcOff(p) && /^Man 1 is at the wheel only until 3 s/.test(await askSay(p)) && (await row()).includes('Nobody'), 'in the way: ' + [await askSay(p), await row()]); await askEsc(p);
+  const up = await p.evaluate(() => { const S = window.__shotref; S.ask.do([{ op: 'sit', id: 'p0', on: 'k', seat: 'driver', t: 14 }]); S.ask.do([{ op: 'pose', id: 'p0', pose: 'stand', t: 17 }]); return [['#k', 'walk', '#p3', 'ahead', 't:6-8'], ['#k', 'walk', '#p3', 'ahead', 't:2-8'], ['#k', 'walk', '#p3', 'ahead', 't:12-16'], ['#k', 'walk', 'nobody', 'ahead', 't:12-14']].map(k => { const q = S.ask.at(k); return [q.done.who || '', (q.crew || []).map(x => x.label).join(), (q.crew || []).every(x => x.picks.join().endsWith(k.slice(3).join()))]; }); }); for (const [who, crew, keeps] of up) ok(/Nobody/.test(crew) && /Guest 9/.test(crew) && keeps, 'picked first: ' + JSON.stringify(up)); noErrors(p);
+});
+check('UX2 fix E9: the strip says the seat and what they do in it, also from the same moment on, and stays when it is refused', async ({ open }) => {
+  const p = await askOpen(open), bars = () => p.$$eval('#askStrip .blk', l => l.map(b => { const r = b.getBoundingClientRect(), s = b.firstElementChild; return { row: b.classList.contains('row1') ? 1 : 0, text: s.textContent, l: r.left, r: r.right, cut: s.scrollWidth > s.clientWidth + 1, on: b.classList.contains('new') }; })), apart = l => l.every((a, i) => l.every((b, j) => i >= j || a.row !== b.row || a.r <= b.l + 0.6 || b.r <= a.l + 0.6));
+  const seats = (s, O, P) => { s.settings.duration = 8; s.objects.push(O('c1', 'chair', 'Chair 1', -1, 0), O('c2', 'chair', 'Chair 2', 1, 0), P('m', -1, 1), P('w', 1, 1)); };
+  for (const t of [0, 3]) { await fcLoad(p, seats, ['m']); for (const [id, on] of [['m', 'c1'], ['w', 'c2']]) ok(!await feDo(p, [{ op: 'sit', id, on, t: null }]), 'setup'); await p.evaluate(t => window.__shotref.setT(t), t); await fcSel(p, 'm', 'w'); await askPick(p, 'Same pose…', 'Wave'); const l = await bars(); ok(!await fcOff(p) && apart(l), t + ': over each other: ' + JSON.stringify(l));
+    for (const [row, name, seat] of [[0, 'Man 1', 'Chair 1'], [1, 'Woman 1', 'Chair 2']]) { const x = l.filter(b => b.row === row).map(b => b.text).join(' | '); ok(x.startsWith(name) && /sits/.test(x) && x.includes(seat) && /waves/i.test(x), t + ': ' + x); } ok(l.filter(b => b.on).length === 2, t + ': what is new: ' + JSON.stringify(l)); await askEsc(p); }
+  /* refused: what is there stays on the strip */
+  await fcLoad(p, (s, O, P) => { s.settings.duration = 8; s.objects.push(P('m', -1, 0, { keys: [askKey(0, -1, 0), askKey(6, -1, 5)], opts: { pose: 'walk' } }), P('w', 1, 0, { acts: [{ t: 4, pose: 'wave' }] })); }, ['m', 'w'], 2); await askPick(p, 'Same pose…', 'Crouch'); if (!await fcOff(p)) await askTime(p, 2); const l = await bars(); ok(await fcOff(p), 'refused: ' + await askSay(p)); ok(l.some(b => b.row === 0 && /walks/.test(b.text)) && l.some(b => b.row === 1 && /waves/i.test(b.text)) && !l.some(b => b.on), 'still there: ' + JSON.stringify(l)); noErrors(p);
+});
