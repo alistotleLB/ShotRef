@@ -701,7 +701,7 @@ const inShot = l => (l || []).filter(x => x.t <= lastT() + 1e-6);
    rig(): what the camera on screen rides on and looks at. videoCam(fn): the video's own camera inside fn */
 let noStillCam = 0, rigNow = null;
 const RIG = ['lookAtId', 'follow', 'mount', 'mountSpot'], camShot = () => state.shotId || '_';
-const forPicture = () => state.still === true && !noStillCam && (state.camera.keys.length > 0 || focusMoves(state.camera) || (FO.timedFocus(state.camera) && Object.hasOwn(state.stillCams || {}, camShot())));
+const forPicture = () => state.still === true && !noStillCam && (state.camera.keys.length > 0 || FO.timedFocus(state.camera)); /* (also with the blur off: a focus or the blur chosen in Still would change what the video has) */
 const picPose = () => (forPicture() && state.stillCams && Object.hasOwn(state.stillCams, camShot()) && state.stillCams[camShot()]) || null;
 const rig = () => rigNow || picPose() || state.camera;
 const focusAuto = () => ensureDof().auto; /* does the focus follow the aim point? */
@@ -4740,8 +4740,8 @@ function putCamKey(t, cur, only) {
   /* the picked stop first: in an older move the camera is there at another time than its key's, and a key beside it would be a second stop */
   const q = lineTool && lineSel >= 0 && lineInfo().stops[lineSel]; if (q && Math.abs(t - stopTime(lineSel)) < half) { into(q.i0, q.i1); return; }
   const roads = keys.some(k => k.way), part = roads && camSections(keys).find(x => t >= x.t0 - 1e-6 && t <= x.t1 + 1e-6);
-  /* on a way of its own there is no room for a stop right beside another one (two keys side by side are a cut): it is that stop */
-  const beside = (s, at, least) => { const near = CP.stopsOf(keys.slice(s.i0, s.i1 + 1)).map(q => ({ q, d: Math.min(Math.abs(q.t0 - at), Math.abs(q.t1 - at)) })).filter(x => x.d < least / fps - 1e-6 && !(at > x.q.t0 && at < x.q.t1)).sort((a, b) => a.d - b.d)[0]; if (near) into(s.i0 + near.q.i0, s.i0 + near.q.i1); return !!near; };
+  /* on a way of its own there is no room for a stop right beside another one (two keys side by side are a cut): it is that stop, unless a cut end hides that one */
+  const beside = (s, at, least) => { const end = lastT() + 1e-6, near = CP.stopsOf(keys.slice(s.i0, s.i1 + 1)).map(q => ({ q, d: Math.min(Math.abs(q.t0 - at), Math.abs(q.t1 - at)) })).filter(x => !(state.camera.cutEnd && x.q.t0 > end && at <= end) && x.d < least / fps - 1e-6 && !(at > x.q.t0 && at < x.q.t1)).sort((a, b) => a.d - b.d)[0]; if (near) into(s.i0 + near.q.i0, s.i0 + near.q.i1); return !!near; };
   if (CP.isPaced(part ? keys.slice(part.i0, part.i1 + 1) : keys)) { /* (one side of a cut may be an older move) */
     const st = CP.stopsOf(keys), j = CP.stopAt(st, t, fps); if (j >= 0) { into(st[j].i0, st[j].i1); return; }
     /* only the lens, roll or focus, on the way between two stops: a mark, so the line, the aim and the speeds stay as they are. A mark that is moved, or keyed (K), becomes a stop */
@@ -9076,21 +9076,26 @@ function removeFds() { const c = state.camera; if (!c.fds) return; setFocusStart
 const focusSaid = () => { const l = ensureDof().on ? FO.changeTimes(state.camera).filter(t => t <= lastT()) : []; return !l.length ? '' : l.length === 1 ? 'Your focus change at ' + secs(l[0]) + ' s is kept.' : 'Your ' + l.length + ' focus changes are kept.'; };
 /* the distances of these camera keys and when the picture gets to each */
 const fdKeys = ks => { const parts = camSections(ks).map(s => ks.slice(s.i0, s.i1 + 1)); return ks.map(k => { const p = parts.find(l => l.includes(k)); return { t: snapT(CP.isPaced(p) ? k.t : keyWhen(p, k.t)), fd: k.fd }; }); };
+/* the fixed distance over a move that changes it, by its keys or on a kept way between two of them (way.d's last number), as camera.fds; null: it stays the same */
+function moveFds(ks) {
+  if (ks.length < 2 || !ks.every(k => typeof k.fd === 'number')) return null; const way = ks.some((k, i) => k.way && CP.wayEnd(ks, i) > 0 && k.way.d.some(r => Math.abs(r[9] || 0) > 0.01)); if (!way && !ks.some(k => Math.abs(k.fd - ks[0].fd) > 0.01)) return null;
+  const own = fdKeys(ks).filter((k, i, l) => [l[i - 1], l[i + 1]].some(q => q && Math.abs(q.fd - k.fd) > 0.01)).map(k => k.t), at = rawOf(ks), fps = state.settings.fps, rows = [];
+  for (let i = 0, n = Math.max(frames() - 1, Math.round(ks[ks.length - 1].t * fps)); i <= n; i++) rows.push({ t: i / fps, fd: at(i / fps).fd }); /* (the keys' own, also while Still shows a framing of its own; to the last key, also when the shot's end was cut off before it) */
+  return FO.thinFds(rows, way ? [...own, ...FO.fdMoments(rows)] : own);
+}
 /* before a camera move is replaced or cleared: a fixed distance that changes with its keys goes on by itself (camera.fds), the same at every moment (also until the first pull, where it counts till then).
    Follow Focus and the pulls are no part of the move and simply stay. Returns the words for the message ('': nothing to say) */
 function keepFocus() {
   const c = state.camera, ks = c.keys;
-  if (!c.fds && !c.focusOn && !(c.pulls && c.pulls.length && c.pulls[0].from != null) && !ensureDof().auto && ks.length > 1 && ks.every(k => typeof k.fd === 'number') && ks.some(k => Math.abs(k.fd - ks[0].fd) > 0.01)) {
-    const own = fdKeys(ks).filter((k, i, l) => [l[i - 1], l[i + 1]].some(q => q && Math.abs(q.fd - k.fd) > 0.01)).map(k => k.t), at = rawOf(ks), fps = state.settings.fps, rows = [];
-    for (let i = 0, n = Math.max(frames() - 1, Math.round(ks[ks.length - 1].t * fps)); i <= n; i++) rows.push({ t: i / fps, fd: at(i / fps).fd }); /* (the keys' own, also while Still shows a framing of its own; to the last key, also when the shot's end was cut off before it) */
-    c.fds = FO.thinFds(rows, own);
-  }
+  if (!c.fds && !c.focusOn && !(c.pulls && c.pulls.length && c.pulls[0].from != null) && !ensureDof().auto) { const l = moveFds(ks); if (l) c.fds = l; }
   return focusSaid();
 }
 /* a new shot from the framing at t: who is sharp then stays sharp (halfway through a focus change: the distance), without the focus changes of the shot it came from */
 function focusStays(cam, t = T) {
   const own = picPose(); if (own) { for (const k of RIG) cam[k] = own[k] || (k === 'follow' ? false : null); cam.dof = clone(own.dof); delete cam.pulls; delete cam.fds; if (own.focusOn) cam.focusOn = own.focusOn; else delete cam.focusOn; return; } /* (Still: it starts from the picture, with what that rides on and looks at) */
   const now = FO.pulling(cam, t) ? r4(focusAt(t)) : FO.sharpAt(cam, t); delete cam.pulls; delete cam.fds; if (typeof now === 'string') cam.focusOn = now; else delete cam.focusOn; if (typeof now === 'number') { cam.base.fd = now; if (cam.dof) cam.dof.auto = false; } }
+/* everything that o's place comes from: o, what it is attached to, what they sit or ride on, and so on up */
+function carriersOf(o, seen = new Set()) { if (!o || seen.has(o)) return seen; seen.add(o); carriersOf(parentOf(o), seen); for (const a of o.acts || []) if (a.at && a.at.on) carriersOf(getObj(a.at.on), seen); return seen; }
 /* somebody the focus followed is deleted: the distance they had stays (read while they are still there) */
 function freeFocus(gone) {
   const c = state.camera, is = x => typeof x === 'string' && gone.has(x), ps = c.pulls || []; if (!is(c.focusOn) && !ps.some(p => is(p.from) || is(p.to))) return;
@@ -9100,9 +9105,9 @@ function freeFocus(gone) {
     ps.forEach((p, i) => { p.to = to[i]; }); c.pulls = ps; FO.linkPulls(c);
   } else {
     let n = frames() - 1; const fps = state.settings.fps, rows = [];
-    if (c.cutEnd || runsOn(c)) for (const x of [c, ...[c.focusOn, c.lookAtId, c.mount].map(id => id && getObj(id))]) for (const l of x ? [x.keys, x.acts] : []) if (l && l.length) n = Math.max(n, Math.round(l[l.length - 1].t * fps)); /* (the shot's end was cut off: what comes after it too) */
+    const all = new Set([c]); for (const id of [c.focusOn, c.lookAtId, c.mount]) carriersOf(id && getObj(id), all); for (const x of all) for (const l of [x.keys, x.acts]) if (l && l.length) n = Math.max(n, Math.round(l[l.length - 1].t * fps)); /* (what a shorter shot hides too, however it got shorter) */
     for (let i = 0; i <= n; i++) rows.push({ t: i / fps, fd: focusAt(i / fps) });
-    const still = rows.every(r => Math.abs(r.fd - rows[0].fd) < 0.01); setFocusStart(r4(rows[0].fd)); if (!still) c.fds = FO.thinFds(rows, []);
+    const still = rows.every(r => Math.abs(r.fd - rows[0].fd) < 0.01); setFocusStart(r4(rows[0].fd)); if (!still) c.fds = FO.thinFds(rows, FO.fdMoments(rows));
   }
   editRev++;
 }
@@ -10412,8 +10417,8 @@ function resnapKeys(keys, map, last = frames() - 1, firsts = null, ends = []) { 
   if (!keys || !keys.length) return;
   const fps = state.settings.fps;
   keys.sort((a, b) => a.t - b.t);
-  const caps = keys.map(k => capAt(ends, k.t)), want = keys.map((k, i) => Math.min(Math.round(map(k.t) * fps), caps[i])), most = caps[caps.length - 1];
-  const start = Math.min(0, want[0]), end = most < Infinity ? most : Math.max(last, want[want.length - 1]);
+  const caps = keys.map(k => capAt(ends, k.t)), hid = keys.map(k => pastAt(ends, k.t)), want = keys.map((k, i) => Math.min(Math.max(Math.round(map(k.t) * fps), hid[i]), caps[i])), most = caps[caps.length - 1], low = hid[hid.length - 1];
+  const start = Math.min(0, want[0]), end = most < Infinity ? most : Math.max(last, want[want.length - 1], low > -Infinity ? low + (hid.filter(h => h === low).length - 1) * (firsts ? CP.MIN_FRAMES : 1) : 0); /* (hidden ones close together make room for each other further on, never back into the shot) */
   const merge = n => { /* the first n keys: those on one frame become one */
     const byFrame = new Map(); for (let i = 0; i < n; i++) byFrame.set(Math.min(want[i], end), i);
     const l = [...byFrame.values()], put = (a, m) => a.splice(0, n, ...l.map(m)); put(keys, i => keys[i]); put(caps, i => caps[i]); put(want, i => Math.min(want[i], end));
@@ -10434,13 +10439,15 @@ function resnapKeys(keys, map, last = frames() - 1, firsts = null, ends = []) { 
    1 s shot's last frame at 24. ends: for every shot [when it ended, its last frame now]; what was at t may not come later than any of those that showed it.
    The scene is shared, so an item keeps to all of them; a camera to its own shot */
 const capAt = (ends, t) => ends.reduce((m, [z, n]) => (t <= z + 1e-6 ? Math.min(m, n) : m), Infinity);
+/* and what it hid stays hidden: not before the frame after the last one (a finer frame rate has frames nearer to the shot's end) */
+const pastAt = (ends, t) => ends.reduce((m, [z, n]) => (t > z + 1e-6 ? Math.max(m, n + 1) : m), -Infinity);
 const shotFrames = (d, fps) => Math.max(2, Math.round(d * fps));
 /* pose changes keep to whole frames too; two on one frame merge (the later wins) */
 function resnapActs(o, map, ends = []) {
   if (!o.acts) return;
   const fps = state.settings.fps, byFrame = new Map();
   const start = o.acts.some(a => a.start); /* sitting in a vehicle from the start is the first frame's, at any length; what comes next keeps clear of it */
-  for (const a of o.acts) { a.t = (a.start ? 1 : Math.max(start ? 3 : 0, Math.min(Math.round(map(a.t) * fps), capAt(ends, a.t)))) / fps; byFrame.set(Math.round(a.t * fps), a); }
+  for (const a of o.acts) { a.t = (a.start ? 1 : Math.max(start ? 3 : 0, Math.min(Math.max(Math.round(map(a.t) * fps), pastAt(ends, a.t)), capAt(ends, a.t)))) / fps; byFrame.set(Math.round(a.t * fps), a); }
   setActs(o, [...byFrame.values()]);
 }
 const resnapItems = (map, ends) => state.objects.forEach(o => { resnapKeys(o.keys, map, undefined, null, ends); resnapActs(o, map, ends); });
@@ -12243,9 +12250,11 @@ function blurLine(at = null) {
   const dof = ensureDof(), c = rig(), end = lastT(), far = d => +d.toFixed(1), spot = d => `a spot ${far(d)} m from the camera`, of = (src, t = 0) => { if (typeof src === 'number') return spot(src); const o = focusObj(src); if (!o) return null; if (o.visible === false) return spot(focusAt(t, src)); const n = kindLabel(o); return o.type === 'person' ? shortOf(o, state.objects.some(x => x !== o && x.type === 'person' && x.visible !== false && kindLabel(x) === n)) : theOf(describeObj(o)); };
   const base = 'Shallow depth of field' + (dof.fstop <= 2 ? ', strong background blur' : '') + (dof.anamorphic === true ? ', anamorphic oval bokeh.' : '.'), first = at == null ? FO.firstSharp(c) : FO.pulling(c, at) ? focusAt(at) : FO.sharpAt(c, at), a = of(first, at || 0) || (focusAuto() ? null : spot(evalCamRaw(at || 0).fd)), seen = typeof first === 'string' && !!focusObj(first) && getObj(first).visible !== false;
   if (at != null) return base + (a ? ` The focus is on ${a}.` : '');
-  const goes = (c.pulls || []).filter(p => p.t < end - 1e-6 && of(p.to, p.t)).map(p => `at ${secs(p.t)} s it shifts to ${of(p.to, Math.min(end, p.t + p.d))}`);
-  const fds = c.fds || (c.keys.length > 1 && c.keys.every(k => typeof k.fd === 'number') ? fdKeys(c.keys) : null);
-  if (!(c.pulls && c.pulls.length)) goes.push(...FO.changeTimes({ focusOn: c.focusOn, dof, fds }).filter(t => t <= end + 1e-6).map(t => `at ${secs(t)} s it reaches a spot ${far(FO.fdsAt(fds, t))} m away`)); /* (a distance by camera key, or kept from an older move) */
+  const ps = c.pulls || [], goes = ps.filter(p => p.t < end - 1e-6 && of(p.to, p.t)).map(p => { const s = `at ${secs(p.t)} s it `, w = of(p.to, Math.min(end, p.t + p.d)); return FO.pullThere(p, end) || p !== ps[FO.pullAt(c, end)] ? s + 'shifts to ' + w : s + `starts to shift toward ${w}, reaching ${spot(focusAt(end))} at the end`; }); /* (the shot can end before the focus is there) */
+  if (!c.focusOn && !focusAuto() && !(ps.length && ps[0].from != null)) { /* a distance by camera key, or kept from an older move: until the first focus change. One that is still on its way then: as far as it got */
+    const fds = c.fds || moveFds(c.keys) || [], to = ps.length ? Math.min(end, ps[0].t) : end, said = fds.length ? FO.changeTimes({ dof, fds }).filter(t => t <= to + 1e-6) : [];
+    if (fds.length && Math.abs(FO.fdsAt(fds, to) - FO.fdsAt(fds, said.length ? said[said.length - 1] : 0)) > 0.05) said.push(to); goes.unshift(...said.map(t => `at ${secs(t)} s it reaches a spot ${far(FO.fdsAt(fds, t))} m away`));
+  }
   return base + (goes.length ? (a ? ` The focus is on ${a}` : ' The focus starts on what the camera looks at') + '; ' + goes.join(', then ') + '.' : a ? ` The focus ${seen ? 'stays' : 'is'} on ${a}.` : '');
 }
 /* the shot description at time t (the camera and people are posed there for a moment) */
@@ -16906,7 +16915,7 @@ const aiEngineCore = createEngine({
   OUTPUT: { styles: STYLES.map(x => x[0]), interps: SETTING_ENUMS.interp.slice(), fps: [24, 25, 30, 50, 60], sizes: SIZES.map(x => x[0]) },
   setFps: n => { clearKeySel(); refps(n); },
   /* a shorter shot: the camera's move is fitted into it, as the Length field does (true: it was) */
-  setLength: v => { const c = state.camera, on = runsOn(c) || c === cutCam, shorter = v < state.settings.duration; state.settings.duration = v; if (on) { holdTimes(c); if (shorter || c.cutEnd) markCut(c); return false; } /* (it ran on already: as retimeShot; or the box is cutting its end off) */ const end = lastT(), z = c.keys.length ? c.keys[c.keys.length - 1].t : 0; if (z <= end + 1e-6) return false; const fit = CP.isPaced(c.keys) ? settleCam(c, end) : (resnapKeys(c.keys, t => t * end / z, undefined, camFirsts(c.keys)), true); if (fit) FO.retimeFocus(c, t => t * end / z, { fps: state.settings.fps, was: z, end, most: TIME_MAX }); /* (the focus changes go along) */ return fit; }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
+  setLength: v => { const c = state.camera, on = runsOn(c) || c === cutCam, shorter = v < state.settings.duration, mark = r => { if (shorter || c.cutEnd) markCut(c); return r; }; state.settings.duration = v; if (on) { holdTimes(c); return mark(false); } /* (it ran on already: as retimeShot; or the box is cutting its end off) */ const end = lastT(), z = c.keys.length ? c.keys[c.keys.length - 1].t : 0; if (z <= end + 1e-6) return mark(false); /* (somebody's walk can be cut off all the same) */ const fit = CP.isPaced(c.keys) ? settleCam(c, end) : (resnapKeys(c.keys, t => t * end / z, undefined, camFirsts(c.keys)), true); if (fit) FO.retimeFocus(c, t => t * end / z, { fps: state.settings.fps, was: z, end, most: TIME_MAX }); /* (the focus changes go along) */ return mark(fit); }, /* the FPS menu without its undo step (the playhead snaps at the commit) */
   viewShot: () => aiSwapped ? aiSwapped.id : state.shotId, /* the shot on the person's screen (aiOnShot may have the answer's in its place) */
   scanShot: () => { const iss = aiScanShot(); return { issues: iss, scan: { samples: iss.samples, every: iss.every, step: iss.step, left: iss.left, leftNotes: iss.leftNotes } }; },
   /* the Video prompt worked out now (the cache is the shot on screen's), the still prompt in Still mode, and the person's hand edit when it is their shot */
