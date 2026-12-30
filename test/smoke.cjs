@@ -2635,7 +2635,7 @@ check('people: Add tab has Man, Woman and Child tiles that add that body with it
   await p.click('#props .seg [data-body="woman"]'); await p.waitForTimeout(200);
   const o2 = await p.evaluate(() => { const S = window.__shotref; return S.state.objects[S.state.objects.length - 1]; });
   ok(o2.opts.body === 'woman' && Math.abs(o2.opts.height - 1.66) < 1e-6, 'the body button changes body and height');
-  ok(await p.evaluate(() => document.querySelectorAll('#props .sec h3')[1].textContent) === 'Woman', 'the title follows');
+  ok(await p.evaluate(() => document.querySelectorAll('#props .sec h3')[1].textContent) === 'Name', 'the title stays'); /* (UX2 fix B look: a person\u2019s section is Name) */
   noErrors(p);
 });
 
@@ -5509,12 +5509,12 @@ check('first run start screen is skipped for restored and embedded sessions', as
   ok(!(await isOpen(q, 'mStart')), 'an embedded session showed the start screen');
 }, { serial: true });
 
-check('Help heading in the gear menu starts both tours; Quick start page has both buttons', async ({ open }) => {
+check('the ? menu starts both tours; Quick start page has both buttons', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.click('#bHelp');
   const m = await p.evaluate(() => ({ head: [...document.querySelectorAll('#ctxMenu .head')].map(e => e.textContent), cmds: [...document.querySelectorAll('#ctxMenu [data-cmd]')].map(e => e.dataset.cmd), role: document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('role') }));
-  ok(m.head.includes('Help'), 'no Help heading: ' + m.head);
-  ok(m.cmds.join() === 'demo,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
+  ok(!m.head.length, 'a heading that says what the button says: ' + m.head); /* (UX2 fix B look: no Help over Help) */
+  ok(m.cmds.join() === 'help,tour-basic,demo,about', 'items (hands-on tour switched off): ' + m.cmds.join());
   ok(m.role === 'menuitemcheckbox', 'the tour item has no tick slot');
   await p.click('#ctxMenu [data-cmd="tour-basic"]');
   ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu item did not start the basic tour');
@@ -29850,5 +29850,52 @@ check('UX2 fix B 15: an entrance starts out of the picture on the side that was 
   await askPick(p, 'Enter…'); await fixRow(p, 'on Chair 1'); await askDoIt(p); const s = await at(end); ok(s.pose === 'sit' && Math.hypot(s.x - 1.6, s.z) < 0.4, 'seat: ' + JSON.stringify(s)); await fixUndo(p);
   await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 400); await askPick(p, 'Enter…'); await fixRow(p, 'at a spot I click'); const c = await p.locator('#c').boundingBox(), mid = await p.evaluate(() => window.__shotref.topTarget()); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 400); ok(!await p.isDisabled('[data-role=ask-do]'), 'spot: ' + await askSay(p)); await askDoIt(p);
   const e = await at(end), a = await at(0); ok(a.out > 1.05 && Math.hypot(e.x - mid[0], e.z - mid[2]) < 0.3, 'the spot: ' + JSON.stringify([a, e, mid])); noErrors(p);
+});
+check('UX2 fix B look: the closed box line shows each action with its word, as many as fit, and the rest behind All actions', async ({ open }) => {
+  const p = await fixCafe(open, [0]), seen = {};
+  const read = () => p.evaluate(() => { const bar = document.querySelector('#askSlim'), B = bar.getBoundingClientRect(), l = [...bar.children].filter(b => b.offsetWidth); return { all: !!document.querySelector('#askAll').offsetWidth, w: innerWidth, b: l.map(b => { const s = b.classList.contains('who') ? b : b.querySelector('span:last-child'), i = b.querySelector('.ic'), r = b.getBoundingClientRect(); return { t: b.textContent.trim(), word: !!s && s.offsetWidth > 8, cut: !!s && s.scrollWidth > s.clientWidth + 1, icon: !!i && i.offsetWidth > 0, tool: b.classList.contains('tool'), who: b.classList.contains('who'), out: r.right > B.right + 1 }; }) }; });
+  for (const [w, h] of [[1424, 835], [1280, 720], [1100, 700], [1024, 700]]) { await p.setViewportSize({ width: w, height: h }); await settle(p, 300);
+    for (const [what, sel] of [['person', [0]], ['two', [0, 1]], ['camera', 'camera'], ['nothing', null]]) {
+      await p.evaluate(sel => { const S = window.__shotref, ps = S.state.objects.filter(o => o.type === 'person'); if (!Array.isArray(sel)) S.select(sel); else sel.forEach((i, n) => S.select(ps[i].id, n ? 'toggle' : 'single')); }, sel); await settle(p, 350);
+      const r = await read(), acts = r.b.filter(b => !b.who), icons = acts.filter(b => !b.tool).map(b => b.icon); seen[what + w] = acts.length;
+      ok(r.all && acts.length >= 2 && r.b.every(b => b.word && !b.cut && !b.out) && new Set(icons).size < 2, what + ' at ' + w + ': ' + JSON.stringify(r)); } }
+  ok(seen.person1424 === 5 && seen.person1024 < 5, 'how many: ' + JSON.stringify(seen)); noErrors(p);
+});
+check('UX2 fix B look: Frame both is the camera\u2019s: "Camera frames Man 1 and Woman 1"', async ({ open }) => {
+  const p = await fixCafe(open), said = () => p.$$eval('#askSaid .tok', l => l.map(x => x.textContent).join(' ')); await askPick(p, 'Frame both'); ok(await said() === 'Camera frames Man 1 and Woman 1' && /How close\?/.test(await p.innerText('#askSaid')), 'said: ' + await p.innerText('#askSaid'));
+  await askPick(p, 'Close'); ok(/^Camera frames Man 1 and Woman 1/.test(await said()), 'with a size: ' + await said()); await askEsc(p); await askPick(p, 'Same pose…'); ok(/^2 people/.test(await said()), 'their own: ' + await said()); noErrors(p);
+});
+check('UX2 fix B look: the camera panel shows the framing of the shot that is open: the other angle, back again, after undo and after three shots', async ({ open }) => {
+  const p = await fixCafe(open), ids = (await fixPeople(p)).map(o => o.id), names = (await fixPeople(p)).map(o => o.name);
+  const read = () => p.evaluate(() => ({ on: [...document.querySelectorAll('#props .posegrid button')].filter(b => /^Over/.test(b.textContent)).map(b => b.classList.contains('on')), rows: [...document.querySelectorAll('#props .row')].filter(r => /^(Face|Over the shoulder of)/.test(r.textContent)).map(r => r.querySelector('select').selectedOptions[0].textContent) }));
+  const is = async (what, face, near) => { await settle(p, 350); const r = await read(); ok(face ? r.on[0] && r.rows.join() === [face, near].join() : !r.on[0], what + ': ' + JSON.stringify(r)); }, go = i => p.evaluate(i => { const S = window.__shotref; S.switchShot(S.state.shots[i].id); S.select('camera', 'single'); }, i);
+  await p.evaluate(a => { const S = window.__shotref; S.setView('camera'); S.select('camera', 'single'); S.setPref('camTab', 'shot'); S.cam2.frameShot('ots', a); }, ids[0]); await is('first', names[0], names[1]);
+  await p.click('#bReverse'); await is('the other way', names[1], names[0]); await go(0); await is('back to shot 1', names[0], names[1]); await go(1); await is('shot 2 again', names[1], names[0]); ok(await p.isVisible('#bReverse'), 'the offer goes on from there');
+  await go(0); for (let i = 0; i < 4; i++) await fixUndo(p); ok(await p.evaluate(() => (window.__shotref.state.shots || []).length < 2), 'one shot again'); await p.evaluate(() => window.__shotref.select('camera', 'single')); await is('undone', names[0], names[1]);
+  await p.evaluate(ids => { const S = window.__shotref; S.setView('editor'); S.select(ids[0], 'single'); S.select(ids[1], 'toggle'); }, ids); await settle(p, 300); await askPick(p, 'Talk to each other'); await fixRow(p, 'All three, as shots'); await askDoIt(p);
+  await go(0); await is('all three: the two', null); await go(1); await is('all three: the second', names[1], names[0]); await go(2); await is('all three: the third', names[0], names[1]); noErrors(p);
+});
+check('UX2 fix B look: the section with a person\u2019s name is called Name', async ({ open }) => {
+  const p = await fixCafe(open, [0]), heads = () => p.$$eval('#props .sec > h3', l => l.map(h => h.firstChild.textContent.trim())); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings')); await p.evaluate(() => window.__shotref.changed(true, true)); await settle(p, 300);
+  let h = await heads(); ok(h.includes('Name') && !h.includes('Man'), 'heads: ' + h); await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'table').id, 'single'); }); await settle(p, 300); h = await heads(); ok(h.includes('Table') && !h.includes('Name'), 'a table: ' + h); noErrors(p);
+});
+check('UX2 fix B look: the hint at the bottom stops before the camera picture', async ({ open }) => {
+  const p = await fixCafe(open, [0], false); await p.evaluate(() => window.__shotref.changed(true, true)); for (const [w, h] of [[1024, 700], [1100, 700], [1280, 720]]) { await p.setViewportSize({ width: w, height: h }); for (const sel of [0, 'camera', null]) { await p.evaluate(sel => { const S = window.__shotref; S.select(sel === 0 ? S.state.objects.find(o => o.type === 'person').id : sel, 'single'); }, sel); await settle(p, 300); const a = await p.locator('#hint').boundingBox(), b = await p.locator('#pipFrame').boundingBox(); ok(a && b && (a.x + a.width < b.x || a.y + a.height < b.y), sel + ' at ' + w + ': ' + JSON.stringify([a, b])); } } noErrors(p);
+});
+check('UX2 fix B look: very long names are cut in the message after something two people do together', async ({ open }) => {
+  const p = await fixCafe(open), long = ['Detective Inspector Alexandra Montgomery-Fitzgerald of Scotland Yard', 'The mysterious stranger from the railway station in the rain']; await p.evaluate(long => { const S = window.__shotref; S.state.objects.filter(o => o.type === 'person').forEach((o, i) => { o.name = long[i]; }); S.changed(true, true); }, long); await settle(p, 300);
+  const toast = () => p.evaluate(() => { const t = document.querySelector('#toast'); return { t: t.textContent, w: t.offsetWidth, h: t.offsetHeight }; });
+  for (const l of [['Look at each other'], ['Frame both', 'Medium'], ['Talk to each other']]) { await askPick(p, ...l); await askDoIt(p); const r = await toast(); ok(/Detective Inspector Ale\S*\u2026/.test(r.t) && /The mysterious stranger\s?\S*\u2026/.test(r.t) && !r.t.includes('Fitzgerald') && !r.t.includes('railway') && r.h < 50, l + ': ' + JSON.stringify(r)); }
+  await fixUndo(p); await p.evaluate(() => { const S = window.__shotref; S.state.objects.filter(o => o.type === 'person').forEach((o, i) => { o.name = ['Ann', 'Bo'][i]; }); S.changed(true, true); }); await settle(p, 250); await askPick(p, 'Look at each other'); await askDoIt(p); ok(/Ann and Bo already look at each other/.test((await toast()).t), 'short: ' + (await toast()).t); noErrors(p);
+});
+const fixMenu = p => p.$$eval('#ctxMenu > *', l => l.map(e => e.className === 'sep' ? '-' : e.className === 'head' ? '#' + e.textContent : e.querySelector('span').textContent.trim()));
+const fixLeft = p => p.$$eval('#ctxMenu button', l => l.map(b => { const s = b.querySelector('span'), r = document.createRange(), n = document.createTreeWalker(s, NodeFilter.SHOW_TEXT).nextNode(); r.selectNodeContents(n); return Math.round(r.getBoundingClientRect().left); }));
+check('UX2 fix B look: the ? menu: How do I, the tour, the demo, a line, About, all flush left', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.evaluate(() => window.__shotref.setPref('tourBasicDone', true)); await p.click('#bHelp'); ok((await fixMenu(p)).join('|') === 'How do I…|Take the quick tour|Car chase demo|-|About ShotRef', 'items: ' + await fixMenu(p)); ok(new Set(await fixLeft(p)).size === 1, 'left: ' + await fixLeft(p));
+  ok(await p.getAttribute('#ctxMenu [data-cmd=tour-basic]', 'aria-checked') === 'true', 'the tour that was taken keeps its tick'); await p.click('#ctxMenu [data-cmd=help]'); await settle(p, 250); ok(await p.isVisible('#helpHow'), 'How do I opens'); noErrors(p);
+});
+check('UX2 fix B look: the View menu\u2019s words start in one line, with the tick of Snap to the grid on the right', async ({ open }) => {
+  const p = await fixCafe(open, []); const open2 = () => p.click('#bViewMenu').then(() => settle(p, 200)); for (const on of [true, false]) { await open2(); if (await p.getAttribute('#ctxMenu [data-cmd=snap]', 'aria-checked') !== String(on)) { await p.click('#ctxMenu [data-cmd=snap]'); await settle(p, 350); await open2(); } ok(new Set(await fixLeft(p)).size === 1, 'left: ' + await fixLeft(p));
+    const t = await p.evaluate(() => { const b = document.querySelector('#ctxMenu [data-cmd=snap]'), c = b.querySelector('.ck'); return { on: b.getAttribute('aria-checked'), t: c.textContent, right: b.getBoundingClientRect().right - c.getBoundingClientRect().right }; }); ok(t.on === String(on) && t.t === (on ? '\u2713' : '') && t.right < 14, 'tick: ' + JSON.stringify(t)); await p.keyboard.press('Escape'); await settle(p, 300); } noErrors(p);
 });
 /* end of UX2 fix B */

@@ -299,7 +299,7 @@ function pairNode(ctx, ps) {
 }
 function frameBoth(ctx, ps) {
   const [a, b] = ps;
-  return node('both', 'Frame both', { icon: 'size', tok: 'frames ' + a.name + ' and ' + b.name, lead: 'How close?', kids: () =>
+  return node('both', 'Frame both', { icon: 'size', who: 'Camera', tok: 'frames ' + a.name + ' and ' + b.name, lead: 'How close?', kids: () =>
     ['Wide', 'Medium', 'Close'].map(label => {
       const size = label.toLowerCase(), done = where => () => ({ say: label + ' two-shot of ' + a.name + ' and ' + b.name,
         steps: [{ op: 'size', size: 'two', id: a.id, over: b.id, pairSize: size, where }] });
@@ -358,7 +358,7 @@ export function askAt(ctx, picks) {
   const { all, trail, n, keys: good } = follow(ctx, picks), list = n ? kidsOf(n) : all;
   const d = n && n.done ? n.done() : null;
   const ci = trail.findIndex(x => x.first), cab = ci >= 0 ? trail[ci] : null, seats = cab ? kidsOf(cab).map(x => ({ ...option(x, [...good.slice(0, ci + 1), x.k, ...good.slice(ci + 2)]), sel: x === trail[ci + 1] || x.k === good[ci + 1] })) : null, swap = seats && seats.find(x => !x.sel && !x.off); /* another seat keeps the time they picked */
-  const tokens = trail.map((x, i) => ({ text: x.tok, i, ...(cab && i === ci + 1 ? (swap ? { to: swap.picks } : { i: ci }) : {}) })).filter(x => x.text); if (trail[2] && trail[1].k === 'send') tokens.splice(0, 2, tokens[1], tokens[0]); /* "Man 1 walks to" "Car 1", picked the other way round */
+  const tokens = trail.map((x, i) => ({ text: x.tok, i, ...(cab && i === ci + 1 ? (swap ? { to: swap.picks } : { i: ci }) : {}) })).filter(x => x.text); { const w = trail.find(x => x.who); if (w && tokens[0]) tokens[0].text = w.who; } /* (picked with two people selected, but it is the camera that does it) */ if (trail[2] && trail[1].k === 'send') tokens.splice(0, 2, tokens[1], tokens[0]); /* "Man 1 walks to" "Car 1", picked the other way round */
   const up = trail[trail.length - 2], back = n && !list.length, from = back ? (up ? kidsOf(up) : all) : list, base = back ? good.slice(0, -1) : good, asks = back ? up : n, tn = n && n.timed ? n : back && up && up.timed ? up : null, len = (n && n.length) || (back && up && up.length);
   return { picks: good, tokens, lead: back && d ? '' : asks ? asks.lead : 'What do you want to do?', options: from.filter(x => !x.typed || (back && x.k === n.k)).map(x => ({ ...option(x, [...base, x.k]), sel: !!back && x.k === n.k })), done: d, timed: !!(n && n.timed), put: (trail.findLast(x => x.put) || {}).put || null, none: n && !n.done && n.none && !list.some(x => !x.off) ? n.none : null, seats, when: tn ? { base: n.timed ? good : good.slice(0, -1), back: cab ? good.slice(0, ci) : null, range: !!tn.range, end: ctx.end, stops: kidsOf(tn).filter(x => /^t:[\d.]/.test(x.k)).map(x => parseFloat(x.k.slice(2))) } : null, num: len ? { base: n.length ? good : good.slice(0, -1), t: +(/^s:([\d.]+)/.exec(good[good.length - 1]) || [0, ctx.end])[1] } : null };
 }

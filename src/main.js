@@ -8230,7 +8230,7 @@ function propsObject(p, o) {
   const name = h('input', { type: 'text', value: o.name, class: 'grow' });
   name.addEventListener('change', () => { o.name = name.value.trim() || o.name; changed(true, true); });
   name.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') name.blur(); });
-  const head = sec(o.type === 'person' ? BODIES[bodyOf(o)].label : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].label : treeKind(o) ? TREE_KINDS[treeKind(o)].name : animalKind(o) ? ANIMAL_KINDS[animalKind(o)].name : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
+  const head = sec(o.type === 'person' ? 'Name' : vehicleKind(o) ? VEHICLE_KINDS[vehicleKind(o)].label : treeKind(o) ? TREE_KINDS[treeKind(o)].name : animalKind(o) ? ANIMAL_KINDS[animalKind(o)].name : catalogOf(o.type).label, h('div', { class: 'row' }, h('label', null, 'Name'), name),
     o.locked ? h('div', { class: 'lockline' }, h('span', { html: svgI('lock') }), 'Locked: it will not move when dragged. ', h('button', { onclick: () => lockObjs([o], false) }, 'Unlock')) : null,
     o.grp ? h('div', { class: 'note' }, 'Part of ' + groupName(o.grp) + '. ', h('a', { href: '#', onclick: e => { e.preventDefault(); select(o.id); } }, 'Select the whole group')) : null);
   p.append(head);
@@ -8916,7 +8916,7 @@ function tickUI() {
     putHTML(hint, rec ? (rec.phase === 'rec' ? '<b style="color:#ff6b6b">● Recording</b> · <kbd>R</kbd>: stop and keep · <kbd>Esc</kbd>: discard' : 'Get ready…')
       : (onSpot() && !subject() ? 'Drag: look around' : 'Drag: orbit') + (getObj(selected) ? ' · Shift-drag: move it' : ' · Scroll: dolly · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>: fly' + (vpEl.clientWidth * (splitOn() ? 0.5 : 1) >= 680 ? ' · Middle-click: focus' : ''))); /* the focus tip only where the line has room (Help and the menu say it too) */ /* an item picked in the picture: how to move it */ /* on a mount spot a drag turns the camera in place (see camControls 'start') */
   } else {
-    const more = askBoxOn() && vpEl.clientWidth < 600 ? '' : ' · Right-click: more'; /* the box sends this line to the top, beside the view buttons: less room there */
+    const more = vpEl.clientWidth < 600 ? '' : ' · Right-click: more'; /* little room: beside the view buttons with the box on, beside the camera picture without it */
     const roomy = vpEl.clientWidth * (splitOn() ? 0.5 : 1) >= 740, mid = roomy ? ' · Middle-drag: ' + (view === 'top' ? 'pan' : 'orbit') : ''; /* over an item a left-drag moves it: this is the way to turn the view there */
     const nav = view === 'top' ? 'Drag: pan · Scroll: zoom · Click: select' : (roomy ? 'Drag the floor or middle-drag' : 'Drag') + ': orbit · Right-drag: pan · Scroll: zoom';
     putHTML(hint, placing || (pathMode && !(pathMode.cam && view === 'camera')) ? pathMode ? pathMode.cam ? 'Click: place a stop · Hold and move: draw the line · Middle-drag: ' + (view === 'top' ? 'pan' : 'orbit') + ' · <kbd>Esc</kbd>: cancel' : pathMode.ask ? 'Click the floor · <kbd>Esc</kbd>: cancel' : 'Click: add point · <kbd>Enter</kbd>: done · <kbd>Esc</kbd>: cancel' : 'Click the floor · <kbd>Esc</kbd>: cancel'
@@ -9001,7 +9001,7 @@ function showMenu(x, y, items, opener = null) {
     else if (it.head) m.append(h('div', { class: 'head' }, it.head));
     else if (it.note) m.append(h('div', { class: 'mnote' }, it.note)); /* a quiet line under a heading (the Take menu's) */
     else m.append(h('button', { role: it.check !== undefined ? 'menuitemcheckbox' : 'menuitem', 'aria-checked': it.check !== undefined ? String(!!it.check) : null, 'data-cmd': it.id, class: it.danger ? 'danger' : '', disabled: !!it.disabled, onclick: () => { hideMenu(true); it.fn(); } },
-      it.detail ? h('span', { class: 'newChoice' }, h('b', null, it.label), h('small', null, it.detail)) : h('span', null, it.check !== undefined ? h('span', { class: 'ck' }, it.check ? '\u2713' : '') : null, it.label), it.key ? h('kbd', null, it.key) : null));
+      it.detail ? h('span', { class: 'newChoice' }, h('b', null, it.label), h('small', null, it.detail)) : h('span', null, it.label), it.key ? h('kbd', null, it.key) : null, it.check !== undefined && !it.detail ? h('span', { class: 'ck' }, it.check ? '\u2713' : '') : null)); /* the tick stands at the right, so the words start in one line */
   }
   m.style.display = 'block';
   const r = m.getBoundingClientRect();
@@ -9056,12 +9056,10 @@ function viewMenuItems() {
     { id: 'snap', label: 'Snap to the grid', check: snapOn, fn: () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); } }];
 }
 function helpMenuItems() {
-  return [{ head: TOUR_COPY.menu.heading },
-    { id: 'demo', label: TOUR_COPY.menu.demo, fn: () => openDemo() },
-    '-',
+  return [{ id: 'help', label: TOUR_COPY.menu.how, fn: () => openModal('mHelp'), key: '?' }, /* (the Help window, open on How do I…) */
     { id: 'tour-basic', label: TOUR_COPY.menu.quick, check: !!getPref('tourBasicDone', false), fn: () => startTour('basic') },
     ...(handsTourOn() ? [{ id: 'tour-hands', label: TOUR_COPY.menu.hands, check: !!getPref('tourHandsDone', false), fn: () => startTour('hands') }] : []),
-    { id: 'help', label: 'Help', fn: () => openModal('mHelp'), key: '?' }, /* opens on How do I... (Ali, 2026-12-09: was "Quick start and shortcuts") */
+    { id: 'demo', label: TOUR_COPY.menu.demo, fn: () => openDemo() }, '-',
     { id: 'about', label: 'About ShotRef', fn: openAbout }];
 }
 /* About ShotRef: version, where it runs and when it was built; privacy; copyright; the bundled libraries' licences.
@@ -10446,12 +10444,19 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
 }
 /* ---- a framing on a shot with a move (UX review 1.21, finding 4): it goes at the end or the start of the move, or it is the whole shot. ---- */
 let shotKind = '', shotFor = '', shoulder = null, otsAt = ''; /* the last size picked, in which shot; the one whose shoulder it is over; the camera it gave */
-const otsOn = () => shotKind === 'ots' && shotFor === platform.getDoc() + '|' + camShot();
+/* over whose shoulder, for each shot: switching to one brings its own back */
+const angles = new Map(), angleKey = id => platform.getDoc() + '|' + (id || camShot());
+const noAngle = () => { if (shotFor === angleKey()) shotKind = ''; angles.delete(angleKey()); };
+function otsOn() {
+  const k = angleKey(), A = shotFor !== k && angles.get(k);
+  if (A) { shotKind = 'ots'; shotFor = k; shotPerson = A.face; shoulder = A.near; otsAt = A.at; propsDirty = true; }
+  return shotKind === 'ots' && shotFor === k;
+}
 /* This offer belongs to this framing, never to a preview or a different pair. */
 const angleStamp = () => JSON.stringify([shotPerson, shoulder, camState.p, camState.tg]);
 function rememberAngle(face, near) {
   shotKind = 'ots'; shotFor = platform.getDoc() + '|' + camShot(); shotPerson = face; shoulder = near;
-  applyAll(T); prepRenderCam(T); otsAt = angleStamp(); propsDirty = true;
+  applyAll(T); prepRenderCam(T); otsAt = angleStamp(); propsDirty = true; angles.set(shotFor, { face, near, at: otsAt });
 }
 function canReverse() {
   if (!otsOn() || isStill() || playing || rec || exporting || selected === 'export' || lineOn() || pathMode || placing || askShows() || aiPreview || looking !== null) return false;
@@ -10475,8 +10480,8 @@ $('#bReverse').onclick = () => {
   const q = planShot('ots', shoulder, camState.f, camState.p, { over: shotPerson, keepSide: true });
   if (q.err) { toast(q.err, null, 'bad'); return; }
   ensureShots(); syncShot(); const next = insertAngle(q, state.shots.indexOf(activeShot()) + 1);
-  loadShot(next); changed(true, true); syncTopUI();
-  toast(next.name + ' looks back at ' + q.o.name + '.', 5000, 'info', undoAct());
+  loadShot(next); rememberAngle(q.o.id, q.over); changed(true, true); syncTopUI();
+  toast(next.name + ' looks back at ' + shortName(q.o.name) + '.', 5000, 'info', undoAct());
 };
 const frameTime = where => { const k = state.camera.keys; return where === 'start' ? k[0].t : where === 'end' ? Math.min(lastT(), k[k.length - 1].t) : T; };
 /* the framing as it is at that moment: the people where they are then, with the lens the camera then has */
@@ -10525,7 +10530,7 @@ const framingEnd = () => !!endWanted && endWanted.shot === state.shotId && endWa
 function frameShot(kind, pid, at = null) {
   const over = kind === 'ots' && pid && shoulder !== pid && getObj(shoulder) && otsOn() ? shoulder : null, label = (SHOTS.find(x => x[0] === kind) || [, kind])[1], pic = forPicture();
   const r = planShot(kind, pid, camState.f, camState.p, { over }); if (r.err) { toast(r.err, null, 'bad'); return; }
-  const o = r.o, done = (q = r) => { shotKind = kind; shotFor = platform.getDoc() + '|' + camShot(); if (kind === 'ots') rememberAngle(o.id, q.over); propsDirty = true; };
+  const o = r.o, done = (q = r) => { shotKind = kind; shotFor = platform.getDoc() + '|' + camShot(); if (kind === 'ots') rememberAngle(o.id, q.over); else angles.delete(shotFor); propsDirty = true; };
   if (hasMove() && !framingEnd()) {
     askWhere(at, 'Where does ' + label + ' belong?', where => {
       const q = planShotAt(kind, pid, where, over), old = oldMoveName(state.camera), t = frameTime(where); if (q.err) { toast(q.err, null, 'bad'); return; }
@@ -12100,7 +12105,7 @@ async function importImage(file, at = importAt()) {
 const hasShots = () => !!(state.shots && state.shots.length);
 function ensureShots() {
   if (!hasShots()) {
-    const id = uid(); state.shots = [{ id, name: 'Shot 1', camera: clone(state.camera), duration: state.settings.duration, plate: plateCopy(state.plate) }]; state.shotId = id;
+    const id = uid(), A = angles.get(angleKey('_')); if (A) angles.set(angleKey(id), A); /* (the only shot gets an id: its framing over the shoulder stays its own) */ state.shots = [{ id, name: 'Shot 1', camera: clone(state.camera), duration: state.settings.duration, plate: plateCopy(state.plate) }]; state.shotId = id;
     state.shots[0].root = true; /* the shot the project had before it had a list (keepWords) */
     for (const k of ['ownPrompt', 'fine']) if (k in state) { state.shots[0][k] = state[k]; delete state[k]; }
     if (state.stillCams && state.stillCams._) { const { _: one, ...l } = state.stillCams; state.stillCams = { ...l, [id]: one }; }
@@ -17801,6 +17806,7 @@ const askLoses = m => { const s = m.steps.find(x => ['cam', 'still', 'size'].inc
 function askAlready(m) {
   const s = m.steps[0], o = s.id && getObj(s.id), say = m.say;
   if (s.op === 'shake') return 'The camera is already handheld.';
+  if (m.steps[1] && m.steps[1].op === s.op && m.steps[1].id !== s.id) { const b = getObj(m.steps[1].id), who = o && b && o.name + ' and ' + b.name; if (who && say.startsWith(who)) return who + ' already' + say.slice(who.length) + '.'; }
   if (s.op === 'cam') return 'The camera already has this move.';
   if (s.op === 'env') return 'The light is already like that.';
   if (s.op === 'weather' || s.op === 'wind') return 'The weather is already like that.';
@@ -18025,6 +18031,9 @@ function askLonger(n) {
   askGhostClear(); clearKeySel(); setDuration(n, true); toast('The shot is now ' + n + ' s long', 4000, 'ok', undoAct()); return true;
 }
 /* do it: true when done (one undo step, with Undo in the message) */
+/* a name in a message about two people: cut when it is very long, so the message stays one line */
+const shortName = n => (n.length > 25 ? n.slice(0, 24).trimEnd() + '\u2026' : n);
+const shortNames = (text, ids) => ids.map(id => (getObj(id) || {}).name).filter(n => n && n.length > 25).sort((a, b) => b.length - a.length).reduce((s, n) => s.split(n).join(shortName(n)), text);
 function askRun(m) {
   const L = ask.cur, at = L && L.key === JSON.stringify(m.steps) && L.sig === askSig() ? L.at : T; askGhostClear();
   const first = m.steps[0];
@@ -18042,16 +18051,19 @@ function askRun(m) {
   if (end != null && !playing) setTime(snapT(end)); /* to where the new action ends: the result is on the screen, and the next thing starts from there */
   else if (ask.scaled !== 1 && !playing) setTime(clamp(snapT(now * ask.scaled), 0, lastT())); /* a new length: the playhead stays on the same moment of the action */
   if (first.op === 'cam' || first.op === 'follow') moveRuns++; if (first.where && histId[hi] !== step && !playing) setTime(frameTime(first.where)); /* to the end that was framed */
+  if (first.op === 'size' && first.size !== 'ots' || first.op === 'dialogue' && ['two', 'all'].includes(first.camera)) noAngle();
+  if (first.op === 'dialogue' && first.camera === 'all') for (const [i, s] of state.shots.slice(state.shots.findIndex(s => s.id === state.shotId) + 1).slice(0, 2).entries()) angles.set(angleKey(s.id), { face: first.ids[1 - i], near: first.ids[i], at: JSON.stringify([first.ids[1 - i], first.ids[i], s.camera.base.p, s.camera.base.tg]) });
   if (first.op === 'size' && first.size === 'ots') rememberAngle(first.id, first.over || nearestOther(getObj(first.id))?.id);
   if (first.op === 'dialogue' && ['first', 'second'].includes(first.camera)) {
     const j = first.camera === 'first' ? 0 : 1;
     rememberAngle(first.ids[1 - j], first.ids[j]);
   }
+  const two = [...new Set(m.steps.flatMap(s => s.ids || [s.id, s.over]).filter(Boolean))], brief = s => (two.length > 1 ? shortNames(s, two) : s);
   const said = first.op === 'cam' ? moveSaid((MOVES.find(x => x[0] === first.preset) || [])[2], old, m.say, kept) : first.op === 'still' ? ask.said + (kept ? ' ' + kept : '') : m.say + (ask.said ? '. ' + ask.said.trim() : '');
   const lost = histId[hi] !== step && askLoses(m);
-  if (histId[hi] === step) toast(askAlready(m), 4000);
-  else if (lost) toast(said.replace(/\.$/, '') + '. ' + leavesWords(lost) + (late ? ' ' + late : ''), 12000, 'warn', [keepAct(lost.o), undoAct()]);
-  else toast(said + (late ? (said.endsWith('.') ? ' ' : '. ') + late : ''), late || said !== m.say ? 7000 : 4000, late ? 'info' : 'ok', undoAct());
+  if (histId[hi] === step) toast(brief(askAlready(m)), 4000);
+  else if (lost) toast(brief(said).replace(/\.$/, '') + '. ' + leavesWords(lost) + (late ? ' ' + late : ''), 12000, 'warn', [keepAct(lost.o), undoAct()]);
+  else toast(brief(said) + (late ? (said.endsWith('.') ? ' ' : '. ') + late : ''), late || said !== m.say ? 7000 : 4000, late ? 'info' : 'ok', undoAct());
   requestRender();
   return true;
 }

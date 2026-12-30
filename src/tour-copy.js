@@ -61,10 +61,10 @@ export const TOUR_COPY = {
     ],
   },
 
-  // Help menu. The Windows app also has the demo in Help and the start window.
+  // The ? menu, and the Windows app's Help menu.
   menu: {
     demo: 'Car chase demo',
-    heading: 'Help',
+    how: 'How do I\u2026',
     quick: 'Take the quick tour',
     hands: 'Try it hands-on',
   },

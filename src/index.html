@@ -552,7 +552,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #ctxMenu button.danger{color:#ff9c9c}
 #ctxMenu kbd{font:12px ui-monospace,Consolas,monospace;color:var(--mute)}
 #ctxMenu .sep{height:1px;background:var(--line);margin:4px 2px}
-#ctxMenu button .ck{width:16px;display:inline-block;color:var(--ink)}
+#ctxMenu button .ck{flex:none;width:14px;text-align:right;color:var(--ink)}
 .drop{position:absolute;inset:0;border:3px dashed var(--acc);background:rgba(255,154,60,.08);display:none;align-items:center;justify-content:center;font-size:18px;color:var(--acc2)}
 #camBar{top:10px;left:10px;right:56px;display:none;gap:4px;flex-wrap:wrap;pointer-events:auto}
 #camBar button{background:rgba(25,27,31,.88);backdrop-filter:blur(6px);padding:6px 12px;font-weight:600}
@@ -918,7 +918,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #askBox.folded #askFind{width:34px}
 #askBox.folded #askIn{background:transparent;border:0;padding:0;cursor:pointer}
 #askBox.folded #askIn::placeholder{color:transparent}
-#askSlim{container:actions / inline-size;display:flex;align-items:center;flex:1;min-width:0;gap:4px}
+#askSlim{overflow:hidden;display:flex;align-items:center;flex:1;min-width:0;gap:4px}
 #askSlim button,#askAll,#askEdit{display:flex;align-items:center;justify-content:center;gap:7px;height:32px;font-size:13px;min-width:0;padding:0 9px;color:var(--ink2);background:transparent}
 #askSlim .who,#askEdit{background:var(--ctl)}
 #askSlim button span:last-child,#askSlim .who,#askRows button{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -932,27 +932,10 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #askRows button{max-width:min(100%,200px);min-height:32px}
 #askRows [aria-pressed=true]{background:var(--sel);box-shadow:var(--ring-on);color:var(--ink)}
 #askSlim button .ic{flex:none}
-#askSlim button{padding:0 6px}
-#askSlim.root button.tool{flex:none}
+#askSlim button{flex:none;max-width:150px;padding:0 6px}
 #askSlim.root button.tool .ic{display:none}
-@container actions (max-width:580px){
-  #askSlim:not(.person) button{padding:0 5px;gap:0}
-  #askSlim:not(.person) button .ic{display:none}
-}
-@container actions (max-width:465px){
-  #askSlim button{padding:0 5px;gap:0}
-  #askSlim button .ic{display:none}
-  #askSlim.root button.tool .ic{display:block}
-  #askSlim.root button.tool span:last-child{display:none}
-  #askSlim:not(.person):not(.root) button:not(.who) .ic{display:block}
-  #askSlim:not(.person):not(.root) button:not(.who) span:last-child{display:none}
-}
-@container actions (max-width:340px){
-  #askSlim button{padding:0 3px}
-  #askSlim.person button:not(.who) .ic{display:block}
-  #askSlim.person button:not(.who) span:last-child{display:none}
-  #askSlim.root button:not(.tool):nth-child(n+3){display:none}
-}
+#askSlim.words button{padding:0 5px;gap:0}
+#askSlim.words .ic,#askSlim button[hidden]{display:none}
 #askRow{display:flex;align-items:center;gap:8px;min-height:34px}
 #askBack{flex:none;width:32px;height:32px;min-width:0;padding:0;display:grid;place-items:center;background:transparent;border:0;color:var(--ink2)}
 #askBack:hover{color:var(--ink);background:var(--card)}

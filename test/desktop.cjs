@@ -858,21 +858,21 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('on the desktop the File button is gone and the gear menu has just Settings and Car chase demo', async () => {
+  await check('on the desktop the File button is gone and the gear opens Preferences', async () => {
     const { page, app } = await launch();
     ok(await page.evaluate(() => document.querySelector('#bFile').offsetParent === null), 'File button is shown');
     await page.click('#bMenu');
-    const items = await page.$$eval('#ctxMenu button', b => b.map(x => x.textContent.replace(/\s+/g, ' ').trim()));
-    ok(items.length === 2 && /^Settings/.test(items[0]) && items[1] === 'Car chase demo', 'gear menu: ' + items.join(' | '));
-    ok(await page.$$eval('#ctxMenu .head', h => h.length) === 0, 'a heading is left in the gear menu');
-    /* no Help in that menu, so the gear's name, tooltip and tour stop do not say help */
+    /* (UX review 28: the gear has no menu any more; the demo is in the Windows Help menu, after the tour) */
+    await page.waitForSelector('#mSettings:not(.hidden)', { timeout: 5000 }); ok(!await page.isVisible('#ctxMenu'), 'the gear still opens a menu'); await page.keyboard.press('Escape'); await page.waitForSelector('#mSettings', { state: 'hidden' });
+    const help = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.filter(i => i.visible && i.type !== 'separator').map(i => i.label));
+    ok(help.slice(0, 3).join('|') === 'How do I\u2026|Take the quick tour|Car chase demo', 'Help menu: ' + help.join(' | '));
     const g = await page.evaluate(() => { const b = document.querySelector('#bMenu'), st = window.__shotref.basicStops().find(x => x.id === 'b-gear'); return { label: b.getAttribute('aria-label'), tip: b.getAttribute('data-tip'), title: b.getAttribute('title'), stop: st && st.title }; });
-    ok(g.label === 'Settings' && g.tip === 'Settings' && !g.title && g.stop === 'Advanced and Settings', 'gear wording: ' + JSON.stringify(g));
+    ok(g.label === 'Preferences' && (g.tip || g.title) === 'Preferences' && !(g.tip && g.title) && g.stop === 'Advanced and Preferences', 'gear wording: ' + JSON.stringify(g));
     /* the smallest window, the assistant in the top bar and its longest words: nothing meets the step buttons */
     await page.keyboard.press('Escape');
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 700)); await sleep(500);
     if (process.env.SHOTREF_SHOT) await page.screenshot({ path: path.join(__dirname, '..', 'dist', 'visual', 'top-desktop.png'), clip: { x: 0, y: 0, width: await page.evaluate(() => innerWidth), height: 60 } });
-    const fit = await page.evaluate(() => { const at = () => { const L = [...document.querySelector('.topR').children].map(e => e.getBoundingClientRect()); return [Math.round(Math.min(...L.map(r => r.left)) - document.querySelector('#stepSeg').getBoundingClientRect().right), Math.round(innerWidth - Math.max(...L.map(r => r.right)))]; }; const s = document.querySelector('#bAssist span'), a = at(), was = s.textContent; s.textContent = 'Another app is building here\u2026'; const b = at(); s.textContent = was; return { w: innerWidth, a, b }; });
+    const fit = await page.evaluate(() => { const at = () => { const L = [...document.querySelector('.topR').children].filter(e => e.offsetWidth).map(e => e.getBoundingClientRect()); /* (the ? is hidden on the desktop) */ return [Math.round(Math.min(...L.map(r => r.left)) - document.querySelector('#stepSeg').getBoundingClientRect().right), Math.round(innerWidth - Math.max(...L.map(r => r.right)))]; }; const s = document.querySelector('#bAssist span'), a = at(), was = s.textContent; s.textContent = 'Another app is building here\u2026'; const b = at(); s.textContent = was; return { w: innerWidth, a, b }; });
     ok(fit.a[0] >= 4 && fit.a[1] >= 0 && fit.b[0] >= 4 && fit.b[1] >= 0, 'top bar: ' + JSON.stringify(fit));
     await kill(app);
   });
@@ -895,7 +895,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
 
   await check('Settings says "Saved on this computer." and no page text says "in this browser"', async () => {
     const { app, page } = await launch();
-    await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="settings"]');
+    await page.click('#bMenu');
     await page.waitForSelector('#mSettings:not(.hidden)', { timeout: 5000 });
     ok(/Saved on this computer\./.test(await page.textContent('#mSettings')), 'Settings note: ' + (await page.textContent('#mSettings')).slice(0, 120));
     const left = await page.evaluate(() => [...document.querySelectorAll('[data-where]')].map(e => e.textContent).filter(t => /browser/.test(t)));
@@ -944,7 +944,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('desktop: Car chase demo from the gear menu opens the chase as an untitled project', async () => {
+  await check('desktop: Car chase demo from the Help menu opens the chase as an untitled project', async () => {
     const { app, page } = await launch();
     const before = path.join(tmp, 'before-demo.shotref');
     await stubDialogs(app, [before]);
@@ -952,7 +952,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await fileCmd(app, 'save'); await page.waitForFunction(() => /Saved/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
     const title = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(x => !x.getParentWindow()).getTitle());
     ok(/before-demo/.test(await title()), 'test set-up: title ' + await title());
-    await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="demo"]');
+    await helpClick(app, 'Car chase demo');
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     ok(await page.textContent('#cfTitle') === 'Replace the current scene?', 'question: ' + await page.textContent('#cfTitle'));
     await page.click('#cfOk');
@@ -968,7 +968,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await stubMsg(app, []);
     await page.evaluate(() => window.__edit());
     const n = await objCount(page);
-    await page.click('#bMenu'); await page.click('#ctxMenu [data-cmd="demo"]');
+    await helpClick(app, 'Car chase demo');
     await page.waitForSelector('#mConfirm:not(.hidden)', { timeout: 5000 });
     ok(/Save changes first/.test(await page.textContent('#cfTitle')), 'expected the save-first prompt, got: ' + await page.textContent('#cfTitle'));
     await page.click('#mConfirm [data-close]'); await sleep(500);
