@@ -8775,7 +8775,7 @@ function updateLabels() {
   const pip = $('#pipFrame'), pic = pip.offsetWidth ? { x0: pip.offsetLeft, y0: pip.offsetTop, x1: pip.offsetLeft + pip.offsetWidth, y1: pip.offsetTop + pip.offsetHeight } : null; /* read once, before anything moves: a read after a change makes the page lay itself out again */
   putStyle(box, 'display', 'block');
   const cam = view === 'top' ? topCam : edCam, wr = viewRects(vpEl.clientWidth, vpEl.clientHeight).work, w = wr ? wr.w : vpEl.clientWidth, hh = vpEl.clientHeight, seen = new Set();
-  const todo = [];
+  const todo = [], picked = new Set(selIds); /* every selected name is lit, not only the first */
   for (const o of state.objects) {
     const person = o.type === 'person'; if (!person && !ask.names.has(o.id) && ask.hot !== o.id) continue; /* things: only while the box offers them */
     const v = views.get(o.id); if (!v || !v.group.visible || (ask.cur && ask.cur.gone.includes(o.id))) continue;
@@ -8787,7 +8787,7 @@ function updateLabels() {
     if (el.classList.contains('hot') !== (ask.hot === o.id)) el.classList.toggle('hot', ask.hot === o.id);
     const vis = pt.z < 1 && pt.z > -1;
     if (!vis) putStyle(el, 'display', 'none');
-    if (el.classList.contains('sel') !== (selected === o.id)) { el.classList.toggle('sel', selected === o.id); el._w = 0; } /* the selected label is bolder, so wider */
+    if (el.classList.contains('sel') !== picked.has(o.id)) { el.classList.toggle('sel', picked.has(o.id)); el._w = 0; } /* the selected label is bolder, so wider */
     if (vis) todo.push({ el, x: (pt.x * 0.5 + 0.5) * w, y: (-pt.y * 0.5 + 0.5) * hh, sel: selected === o.id });
   }
   /* two names that would overlap: the later one moves up by its own height + 2 px (at most 6 steps); the selected one stays put (F17). The one pointed at keeps its place too: moved, another name would be under the pointer */
@@ -9049,7 +9049,7 @@ function fileMenuItems() {
     { id: 'export', label: 'Export\u2026', fn: () => goStep('export'), key: '3' }];
 }
 function viewMenuItems() {
-  return [{ id: 'zoom', label: 'Zoom to the selection', fn: focusSel, key: 'F' },
+  return [{ id: 'zoom', label: 'Zoom to the selection', fn: focusSel, key: 'F', disabled: !(selected === 'camera' || selected === 'target' || views.get(selected)) },
     { id: 'reset', label: 'Reset view', fn: resetView, key: 'Home' }, '-',
     { id: 'from', label: 'Look from the shot camera', fn: () => { if (view !== 'editor') setView('editor'); editorViewToCam(); } },
     { id: 'place', label: 'Put the shot camera here', fn: camToEditorView, disabled: view !== 'editor' }, '-',

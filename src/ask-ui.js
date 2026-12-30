@@ -63,7 +63,7 @@ export function createAskUI(host) {
     if (!closed) return;
     const name = now.tokens[0]?.text, fav = ['walk', 'sit', 'talk', 'face', 'wave'];
     let actions = name && picks[0][0] === '#' && ctx.items.find(x => '#' + x.id === picks[0])?.person
-      ? fav.map(k => opts.find(o => o.picks[1] === k)).filter(Boolean)
+      ? fav.map(k => opts.find(o => o.picks[1] === (k === 'sit' && opts[0].picks[1] === 'stand' ? 'stand' : k))).filter(Boolean) /* (somebody who sits: Stand up, not Sit) */
       : opts.filter(o => !o.off && !o.del && !o.tool).slice(0, name ? 5 : 3);
     if (!name) actions.push(...opts.filter(o => o.tool));
     bar.classList.toggle('root', !name);

@@ -303,7 +303,7 @@ function frameBoth(ctx, ps) {
     ['Wide', 'Medium', 'Close'].map(label => {
       const size = label.toLowerCase(), done = where => () => ({ say: label + ' two-shot of ' + a.name + ' and ' + b.name,
         steps: [{ op: 'size', size: 'two', id: a.id, over: b.id, pairSize: size, where }] });
-      return node(size, label, { icon: 'size', lead: ctx.path ? 'Where does it belong?' : '', done: done(ctx.path ? ctx.half : 'whole'),
+      return node(size, label, { icon: ['wide', 'medium', 'cu'][['Wide', 'Medium', 'Close'].indexOf(label)], lead: ctx.path ? 'Where does it belong?' : '', done: done(ctx.path ? ctx.half : 'whole'),
         kids: !ctx.path ? null : () => [['start', 'At the start'], ['end', 'At the end of the move'], ['whole', 'The whole shot']].map(([k, l]) => node(k, l, { icon: 'size', done: done(k) })) });
     }) });
 }
@@ -314,7 +314,7 @@ function actionRows(ctx, picks) {
   const row = (title, values, key, make) => [title, values.map(([v, text, spot]) => [text, make(v), key === v, spot])];
   if (root === 'pair' && action === 'dialogue' && pair.length === 2) {
     const [a, b] = pair, mode = one || (pair.every(p => p.seated) ? 'sit' : 'stand'), camera = two || 'two', where = ctx.path ? three || ctx.half : 'whole', t = mode !== 'walk' && pair.some(p => p.timed) ? snap(ctx, ctx.T) : 0; /* (with something of their own in the shot: from the playhead on; else all through) */
-    const who = a.name + ' and ' + b.name, verb = 'talk to each other ' + ({ stand: 'standing', sit: 'sitting', walk: 'walking' })[mode] + (t > 0.05 ? ', ' + at(t) : '');
+    const who = a.name + ' and ' + b.name, verb = 'talk to each other, ' + ({ stand: 'standing', sit: 'sitting', walk: 'walking' })[mode] + (t > 0.05 ? ', ' + at(t) : '') + (camera === 'all' ? ', as 3 shots' : '');
     const to = (m, c, w) => [root, action, m, c, w];
     return form(who, verb, [
       row('They', [['stand', 'stand'], ['sit', 'sit'], ['walk', 'walk side by side']], mode, k => to(k, camera, where)),

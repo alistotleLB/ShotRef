@@ -29457,7 +29457,7 @@ check('UX2 view 29: item tools avoid names and the camera picture', async ({ ope
 });
 check('UX2 view 30 32: View by keyboard, Preferences directly, Help has the demo', async ({ open }) => {
   const p = await open(); await settle(p, 300); await p.focus('#bViewMenu'); await p.keyboard.press('Enter'); await p.keyboard.press('Tab');
-  ok(await p.evaluate(() => document.activeElement.dataset.cmd === 'zoom'), 'first item'); await p.keyboard.press('Escape');
+  ok(await p.evaluate(() => document.activeElement.dataset.cmd === 'reset'), 'first item that works (nothing is selected, so nothing to zoom to)'); await p.keyboard.press('Escape');
   ok(await p.evaluate(() => document.activeElement.id === 'bViewMenu'), 'returns');
   await menuCmd(p,'#bViewMenu','snap'); await p.click('#bViewMenu'); ok(await p.getAttribute('#ctxMenu [data-cmd=snap]', 'aria-checked') === 'true', 'snap'); await p.keyboard.press('Escape');
   await p.click('#bMenu'); ok(await p.isVisible('#mSettings') && await p.innerText('#mSettingsT') === 'Preferences', 'direct'); await p.keyboard.press('Escape');
@@ -29907,4 +29907,18 @@ check('UX2 fix B look: the other angle is offered once, not again in the shot it
   await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await settle(p, 350); ok(!await p.isVisible('#bReverse'), 'offered in the first shot while its other angle exists');
   for (let i = 0; i < 3 && await p.evaluate(() => (window.__shotref.state.shots || []).length > 1); i++) { await p.click('#bUndo'); await settle(p, 350); }
   ok(await p.evaluate(() => (window.__shotref.state.shots || []).length < 2), 'setup: undone'); ok(await p.isVisible('#bReverse'), 'back after Undo'); noErrors(p);
+});
+check('UX2 fix B look: both selected names are lit, Stand up for somebody who sits, three framing pictures, as 3 shots, and no zoom to nothing', async ({ open }) => {
+  const p = await open(); await p.evaluate(() => window.__shotref.loadStarter('cafe')); await settle(p, 500);
+  const ids = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').map(o => o.id));
+  await p.evaluate(i => window.__shotref.select(i, 'single'), ids[0]); await settle(p, 300);
+  const line = () => p.$$eval('#askSlim button', bs => bs.filter(b => !b.hidden).map(b => b.textContent.trim()));
+  let l = await line(); ok(l.includes('Stand up') && !l.includes('Sit'), 'sitting: ' + l);
+  await p.evaluate(i => window.__shotref.select(i, 'toggle'), ids[1]); await settle(p, 300);
+  ok(await p.evaluate(() => [...document.querySelectorAll('.lbl3d.sel')].filter(e => e.style.display !== 'none').length) === 2, 'both names lit');
+  await askPick(p, 'Frame both'); await settle(p, 250); const icons = await p.$$eval('#askOpts button svg', l => l.map(s => s.innerHTML)); ok(new Set(icons).size === 3 && icons.length === 3, 'the same picture on Wide, Medium and Close');
+  await askEsc(p); await askPick(p, 'Talk to each other'); await p.click('#askRows button:text-is("All three, as shots")'); await settle(p, 400); ok(/talk to each other, sitting, as 3 shots/.test(await askSaid(p)), await askSaid(p));
+  await askEsc(p); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 250);
+  await p.click('#bViewMenu'); ok(await p.isDisabled('#ctxMenu [data-cmd=zoom]'), 'Zoom to the selection with nothing selected'); await p.keyboard.press('Escape');
+  await p.evaluate(i => window.__shotref.select(i, 'single'), ids[0]); await settle(p, 250); await p.click('#bViewMenu'); ok(!await p.isDisabled('#ctxMenu [data-cmd=zoom]'), 'with one selected'); noErrors(p);
 });
