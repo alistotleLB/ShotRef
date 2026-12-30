@@ -19841,11 +19841,11 @@ check('UX 1.13: the first run shows only the start screen; picking a set starts 
   await waitOpen(p, 'mStart'); await settle(p, 1200);
   const t = await p.evaluate(() => ({
     open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), tourBox: !!document.querySelector('#mTour'),
-    h: document.querySelector('#mStartT').textContent, line: document.querySelector('#mStartP').textContent, pick: document.querySelector('#startPick').textContent, pickShown: !document.querySelector('#startPick').hidden,
+    h: document.querySelector('#mStartT').textContent, line: document.querySelector('#mStartP').offsetWidth, steps: document.querySelectorAll('#mStart .startsteps').length, pick: document.querySelector('#startPick').textContent, pickShown: !document.querySelector('#startPick').hidden,
     links: [...document.querySelectorAll('#stFirst button')].filter(b => b.offsetWidth).map(b => b.textContent), later: document.querySelector('#stHelp').offsetWidth + document.querySelector('#tplStrip').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
     cards: document.querySelectorAll('#startGrid .card').length, tour: window.__shotref.tour.active() }));
   ok(t.open.join() === 'mStart' && !t.tourBox && !t.tour, 'something else showed on the first run: ' + JSON.stringify(t));
-  ok(t.h === 'Make a reference clip for your AI video' && t.line === 'Block the shot. Move the camera. Guide the AI.' && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
+  ok(t.h === 'Make a reference clip for your AI video' && t.line === 0 && t.steps === 0 /* (Ali, 2026-12-30: the 1 2 3 looked like buttons) */ && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
   ok(t.links.join() === 'Show me how, step by step,Look around in an example (car chase),Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
   await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400);
   const g = await tourBits(p);
@@ -20278,15 +20278,10 @@ check('UX 1.13 batch 3b follow-ups: the ? menu says How do I; How do I… has it
   ok(items.includes('help=How do I…') /* (UX2 fix B look: named for what it opens) */ && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
   await gearCmd(p, 'help'); await settle(p, 200);
   ok(await p.evaluate(() => { const n = document.querySelector('#howNote'); return n.textContent === 'Show me points at the control on screen.' && n.getClientRects().length > 0 && n.previousElementSibling.id === 'howList'; }), 'How do I note');
-  /* a later start screen (File > New) has no step row */
+  /* a later start screen (File > New) says that everything can be changed */
   await p.keyboard.press('Escape');
   await menuCmd(p, '#bFile', 'new'); await settle(p, 300);
-  ok(await p.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden') && document.querySelector('#startSteps').hidden), 'File > New shows the step row');
-  const fc = await freshContext({ firstLaunch: true });
-  const q = await fc.open();
-  await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 });
-  const st = await q.evaluate(() => { const r = document.querySelector('#startSteps'); return { shown: !r.hidden && r.getClientRects().length > 0, text: [...r.children].map(c => c.textContent), afterLine: r.previousElementSibling && r.previousElementSibling.id }; });
-  ok(st.shown && JSON.stringify(st.text) === JSON.stringify(['1Build', '2Frame', '3Export']) && st.afterLine === 'mStartP', 'step row: ' + JSON.stringify(st));
+  ok(await p.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden') && document.querySelector('#mStartP').offsetWidth > 0), 'File > New lost its line');
   noErrors(p);
 });
 
@@ -30658,4 +30653,14 @@ check('UX2 fix E9: the strip says the seat and what they do in it, also from the
     for (const [row, name, seat] of [[0, 'Man 1', 'Chair 1'], [1, 'Woman 1', 'Chair 2']]) { const x = l.filter(b => b.row === row).map(b => b.text).join(' | '); ok(x.startsWith(name) && /sits/.test(x) && x.includes(seat) && /waves/i.test(x), t + ': ' + x); } ok(l.filter(b => b.on).length === 2, t + ': what is new: ' + JSON.stringify(l)); await askEsc(p); }
   /* refused: what is there stays on the strip */
   await fcLoad(p, (s, O, P) => { s.settings.duration = 8; s.objects.push(P('m', -1, 0, { keys: [askKey(0, -1, 0), askKey(6, -1, 5)], opts: { pose: 'walk' } }), P('w', 1, 0, { acts: [{ t: 4, pose: 'wave' }] })); }, ['m', 'w'], 2); await askPick(p, 'Same pose…', 'Crouch'); if (!await fcOff(p)) await askTime(p, 2); const l = await bars(); ok(await fcOff(p), 'refused: ' + await askSay(p)); ok(l.some(b => b.row === 0 && /walks/.test(b.text)) && l.some(b => b.row === 1 && /waves/i.test(b.text)) && !l.some(b => b.on), 'still there: ' + JSON.stringify(l)); noErrors(p);
+});
+check('UX2 takes: + New looks like a button that opens a menu, and typing "new take" in the box makes one', async ({ open }) => {
+  const p = await fixCafe(open, [0]);
+  const b = await p.$eval('#shotBar .shotchip.add', e => { const c = getComputedStyle(e), i = getComputedStyle(document.querySelector('#shotBar .shotchip.on')); return { bg: c.backgroundColor, ink: c.color, same: i.color, mark: getComputedStyle(e, '::after').content }; });
+  ok(b.bg !== 'rgba(0, 0, 0, 0)' && b.ink === b.same && /\u25BE/.test(b.mark), 'the button (Ali could not find New take, 2026-12-30): ' + JSON.stringify(b));
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200);
+  await p.click('#askIn'); await p.keyboard.type('new take'); await settle(p, 300); await p.keyboard.press('Enter'); await settle(p, 400);
+  if (await p.evaluate(() => window.__shotref.state.takes.length) < 2) { await p.keyboard.press('Enter'); await settle(p, 400); }
+  const r = await p.evaluate(() => ({ n: window.__shotref.state.takes.length, shown: document.querySelector('#bTake').offsetWidth > 0, t: document.querySelector('#bTake').textContent }));
+  ok(r.n === 2 && r.shown && r.t === 'Take 2', 'after typing it: ' + JSON.stringify(r)); noErrors(p);
 });

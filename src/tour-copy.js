@@ -14,15 +14,12 @@ export const TOUR_COPY = {
   // The start screen on a fresh install (UX 1.13 item 10): only this, no welcome box or Quick start page.
   start: {
     title: 'Make a reference clip for your AI video',
-    line: 'Block the shot. Move the camera. Guide the AI.',
     pick: 'Pick a starting point:',
     demo: 'Look around in an example (car chase)',
     guide: 'Show me how, step by step',
     walk: 'Show me how to make someone walk',
     move: 'Show me how to move the camera',
     open: 'Open a project',
-    // the row of the three steps under the heading (first run only), as on the step pills
-    steps: ['Build', 'Frame', 'Export'],
   },
 
   // The 3-step guide after the start screen: each step points at the real control and moves on once it is done.

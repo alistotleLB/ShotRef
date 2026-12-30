@@ -11131,8 +11131,8 @@ function openStarters(firstLaunch = false, back = false) {
   $('#mStart').classList.toggle('pick', !firstLaunch);
   $('#startHead').style.display = '';
   $('#mStartT').textContent = firstLaunch ? S.title : 'New scene';
-  $('#mStartP').textContent = firstLaunch ? S.line : 'Everything in it can be changed.';
-  $('#startPick').textContent = S.pick; $('#startPick').hidden = !firstLaunch; $('#startSteps').hidden = !firstLaunch;
+  $('#mStartP').textContent = 'Everything in it can be changed.'; $('#mStartP').hidden = firstLaunch;
+  $('#startPick').textContent = S.pick; $('#startPick').hidden = !firstLaunch;
   $('#stFirst').style.display = firstLaunch ? '' : 'none';
   drawStarters();
   openModal('mStart'); $('#startGrid .card')?.focus();
@@ -15066,7 +15066,6 @@ function wireTourDialogs() {
   $('#htHow').textContent = W.tab;
   $('#howList').replaceChildren(...W.rows.map(([k, label]) => h('div', { class: 'howrow' }, h('span', null, label), h('button', { 'data-how': k, onclick: () => showMe(k) }, W.show))));
   $('#howNote').textContent = W.note;
-  $('#startSteps').replaceChildren(...S.steps.map((w, i) => h('span', null, h('b', null, String(i + 1)), w))); /* the step pills' numbers and words */
   $('#stGuide').textContent = S.guide;
   $('#walkGuide').textContent = S.walk; $('#walkGuide').onclick = () => showMe('walk');
   $('#frameGuide').textContent = S.move; $('#frameGuide').onclick = () => showMe('move');
@@ -18263,7 +18262,7 @@ const shortNames = (text, ids) => ids.map(id => (getObj(id) || {}).name).filter(
 function askRun(m) {
   const L = ask.cur, at = L && L.key === JSON.stringify(m.steps) && L.sig === askSig() ? L.at : T; askGhostClear();
   const first = m.steps[0];
-  if (first.op === 'app') { ({ undo, redo, play: () => { if (T >= lastT() - 1e-6) setTime(0); setPlaying(true); }, export: () => goStep('export'), save: () => saveProject(false), newshot: () => newShot(false), campath: () => startLine(), editpath: () => editLine() })[first.cmd](); return true; }
+  if (first.op === 'app') { ({ undo, redo, play: () => { if (T >= lastT() - 1e-6) setTime(0); setPlaying(true); }, export: () => goStep('export'), save: () => saveProject(false), newshot: () => newShot(false), newtake: () => newTake(true), campath: () => startLine(), editpath: () => editLine() })[first.cmd](); return true; }
   if (first.op === 'path') { askPath(first); return true; }
   if (first.op === 'set') { /* no question first: its Undo brings back the whole project, every shot and the file's name */
     if (exporting || rec || aiAnswering()) { toast(askBusy() || 'Wait for the export or the recording to finish.', null, 'bad'); return false; } const had = state.objects.length > 0 || !!state.plate; if (practicing) startFrom(first.kind); else { loadStarter(first.kind); if (had) toast(setName(first.kind) + ' replaced the scene', 8000, 'ok', undoAct()); } return true; }
