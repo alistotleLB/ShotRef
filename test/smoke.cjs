@@ -29400,7 +29400,7 @@ check('UX2 box 17 21: slim choices, live typed seconds, one click, Esc, empty an
 check('UX2 box 27 31 35: tool names, cast first and an edit button outside a stable camera row', async ({ open }) => {
   const p = await askOpen(open);
   await askLoad(p, (s,O) => { s.objects.unshift(O('floor','plane','Floor',0,0),O('pet','animal','Cat',0,1)); }, null);
-  const labels = await askLabels(p); ok(labels.slice(0,3).join() === 'Man 1,Woman 1,Cat' && labels.at(-1) === 'Length and size…', labels.join());
+  const labels = await askTiles(p); ok(labels.slice(0,3).join() === 'Man 1,Woman 1,Cat' && labels.at(-1) === 'Length and size…', labels.join());
   await askPick(p,'Camera…'); const first = await askLabels(p);
   await askPick(p,'Move…','Dolly in'); await askDoIt(p);
   await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 250); await openActions(p);
