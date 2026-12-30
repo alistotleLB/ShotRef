@@ -114,8 +114,8 @@ function cleanCamera(c, defaults, ids, fps = 30) {
   };
   cleanFocus(out, v => has(ids, v), inTime, fps, TIME_MAX); /* who is sharp: focusOn, pulls, fds (focus.js) */
   if ('over' in out) { /* whose shoulder the framing is over, and how it was then (main.js, angleOf) */
-    const A = c.over, v3 = v => Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && isFinite(x));
-    if (isObj(A) && [A.face, A.near].every(v => has(ids, v) && ids.get(String(v)) === 'person') && String(A.face) !== String(A.near) && num(A.f, 0) > 0 && [A.eye, A.to, A.dir].every(v3)) out.over = { face: String(A.face), near: String(A.near), f: A.f, eye: A.eye, to: A.to, dir: A.dir }; else delete out.over;
+    const A = c.over, is = (v, max) => typeof v === 'number' && Math.abs(v) <= max, v3 = v => Array.isArray(v) && v.length === 3 && v.every(x => is(x, 1e4)), roll = A && A.roll == null ? 0 : A && A.roll; /* (no angle a camera can have: gone) */
+    if (isObj(A) && [A.face, A.near].every(v => has(ids, v) && ids.get(String(v)) === 'person') && String(A.face) !== String(A.near) && is(A.f, LENS_MAX) && A.f >= LENS_MIN && is(roll, ANGLE_MAX) && [A.eye, A.to, A.dir].every(v3) && Math.abs(Math.hypot(...A.dir) - 1) < 0.01) out.over = { face: String(A.face), near: String(A.near), f: A.f, eye: A.eye, to: A.to, dir: A.dir, roll }; else delete out.over;
   }
   if ('cutEnd' in out && (out.cutEnd !== true)) delete out.cutEnd; /* the shot's end was cut off on purpose: also a key one frame past it is hidden, not rounding */
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
