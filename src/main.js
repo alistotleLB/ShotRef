@@ -35,7 +35,7 @@ import { verCmp, cleanNotes, foldGeneral, GENERAL_LINE } from '../electron/notes
 import { AI_MODELS, AI_DEFAULT_MODEL, aiModelNow } from './ai/models.js';
 import { hasFeature, parityProblems } from './features.js';
 import { createAssistantUI } from './assistant-ui.js';
-import { createAskUI } from './ask-ui.js';
+import { createAskUI, tabKeys } from './ask-ui.js';
 import { boardPlan, boardPose, armReach, aroundBox } from './board.js';
 import { ASK_ICONS } from './ask-icons.js';
 import { askAt, askFind, askSubject, SAYS, POSE_NAMES, MOVE_NAMES, CAM_SAYS, theirs, secs } from './ask.js';
@@ -7941,8 +7941,9 @@ function propsCamera(p) {
   const still = isStill(), tabList = still ? CAM_TABS.filter(t => t[0] !== 'move') : CAM_TABS;
   const saved = getPref('camTab'), tab = saved === 'photo' || saved === 'output' ? 'shot' : tabList.some(t => t[0] === saved) ? saved : still ? 'shot' : 'move';
   const inUse = { shot: !!state.plate || (!!rg.lookAtId && c.lag > 0), move: c.keys.length > 0, lens: !!dof.on || camRolled() || c.natural > 0 || c.shake > 0 };
-  p.append(h('div', { class: 'tabs', role: 'tablist' }, tabList.map(([k, l]) =>
-    h('button', { role: 'tab', 'aria-selected': String(tab === k), class: tab === k ? 'on' : '', onclick: () => { setPref('camTab', k); propsDirty = true; } }, l, inUse[k] ? h('i', { class: 'tdot' }) : null))));
+  const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Camera', 'data-list': 'camtab' }, tabList.map(([k, l]) =>
+    h('button', { role: 'tab', 'aria-selected': String(tab === k), tabindex: tab === k ? 0 : -1, class: tab === k ? 'on' : '', onclick: () => { setPref('camTab', k); propsDirty = true; } }, l, inUse[k] ? h('i', { class: 'tdot' }) : null)));
+  p.append(tabs); tabKeys(tabs, b => { b.click(); propsDirty = false; renderProps(); $('#props [data-list=camtab] [aria-selected=true]').focus(); });
   if (still) p.append(pictureCard());
   if (tab === 'shot') {
     const ps = cast();
@@ -15342,11 +15343,7 @@ function showSetGroup(id, focus = false) {
   $('#setPages').scrollTop = 0;
 }
 /* the side list is one stop for Tab; the arrow keys, Home and End move in it */
-$('#setTabs').addEventListener('keydown', e => {
-  const all = $$('#setTabs button'), i = all.indexOf(document.activeElement); if (i < 0) return;
-  const n = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1, ArrowLeft: i - 1, Home: 0, End: all.length - 1 }[e.key]; if (n === undefined) return;
-  e.preventDefault(); e.stopPropagation(); showSetGroup(all[(n + all.length) % all.length].dataset.group, true);
-});
+tabKeys($('#setTabs'), b => showSetGroup(b.dataset.group, true), true);
 /* it sits under the side list, one slip from a group: ask first */
 $('#setReset').addEventListener('click', () => confirmBox('Reset all settings?', 'Every setting, in all the groups, goes back to how ShotRef came.' + (platform.kind === 'desktop' ? ' Your API keys and the connection to Claude stay as they are.' : hasFeature('assistant') ? ' Your API key stays as it is.' : ''), resetPrefs, 'Reset'));
 /* Settings, AI assistant: the Anthropic API key. It goes straight to platform.ai, which checks it and keeps it (desktop: the main
