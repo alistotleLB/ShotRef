@@ -1019,7 +1019,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #askFoot{display:flex;align-items:center;gap:8px;margin-top:8px;min-height:34px}
 #askFoot .left{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 #askFoot button{height:34px;font-size:13px}
-#askFoot .seats{flex:none;display:flex;align-items:center;gap:6px;order:-3}
+#askFoot .seats{flex:0 1 auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px;order:-3;max-height:104px;overflow-y:auto}
 #askFoot .seats .num{margin-right:2px}
 #askFoot .longer:has(~ .seats){order:-2;margin-left:auto}
 #askFoot .brk{flex-basis:100%;height:0;order:-1}

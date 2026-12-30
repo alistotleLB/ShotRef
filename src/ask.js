@@ -165,7 +165,7 @@ const bodyNode = o => node('body', 'Change to…', { tok: 'becomes', words: 'swa
 /* driver: who gets behind the wheel for it, null: nobody, undefined: whoever is there at the time. Who that is, is asked for the seconds of the drive itself (ctx.wheelAt), so it changes with
    its times: somebody who drives then does, whoever was picked; and with nobody there and nobody picked the sentence isn't finished (done.who says why, crew: the people to pick from) */
 function goNode(ctx, o, run, others, driver) {
-  const wheel = o.vehicle && o.wheel, atWheel = (t0, t1) => (wheel && ctx.wheelAt ? ctx.wheelAt(o.id, t0, t1) : null), t9 = wheel ? snap(ctx, afterOf(ctx, o)) : 0, there = atWheel(t9, Math.min(ctx.end, t9 + 1.5)), asks = wheel && !(there && there.to == null); /* (at the time it would go if none is chosen) */
+  const wheel = o.vehicle && o.wheel, atWheel = (t0, t1) => (wheel && ctx.wheelAt ? ctx.wheelAt(o.id, t0, t1) : null), t9 = wheel ? snap(ctx, afterOf(ctx, o)) : 0, there = atWheel(t9, Math.min(ctx.end, t9 + 1.5)), sits = w => !!w && w.to == null && w.still == null, asks = wheel && !sits(there); /* (at the time it would go if none is chosen) */
   const no = x => (x.locked ? 'locked' : x.aboard === o.id ? null : x.busy), folk = wheel ? ctx.items.filter(x => x.person) : [], pick = p => {
     const n = goNode(ctx, o, false, others, p);
     return p ? item(p, { ...n, k: '#' + p.id, label: p.name, tok: 'with ' + p.name + ' driving', icon: 'i:' + p.body, words: itemWords(p), crew: true })
@@ -177,9 +177,9 @@ function goNode(ctx, o, run, others, driver) {
       kids: () => [...folk.filter(x => !no(x)).map(pick), pick(null), ...folk.filter(no).map(x => item(x, { off: no(x) }))] }); /* (a passenger can take the wheel; whoever can't is shown with the reason) */
   }
   const crewOf = (t0, t1) => { /* what the driver adds to a drive from t0 to t1 */
-    if (!wheel) return {}; const w = atWheel(t0, t1); if (w && w.to == null) return { driven: true };
-    const free = folk.filter(x => !no(x)), l = [...free.slice(0, 4), ...(driver && !free.slice(0, 4).some(x => x.id === driver.id) ? [driver] : [])].map(x => ({ k: '#' + x.id, label: x.name, off: w ? w.name + ' is at the wheel until ' + secs(w.to) + ' s' : null }));
-    return { ...(!asks || driver === undefined ? { crew: [...l, { k: 'nobody', label: 'Nobody', off: null }] } : {}), ...(driver !== undefined ? {} : { who: w ? w.name + ' is at the wheel only until ' + secs(w.to) + ' s. End the drive by then, or choose Nobody.' : 'Nobody is at the wheel then. Pick a driver.' }) };
+    if (!wheel) return {}; const w = atWheel(t0, t1); if (sits(w)) return { driven: true };
+    const off = !w ? null : w.still != null ? w.name + ' gets in then' : w.name + ' is at the wheel until ' + secs(w.to) + ' s', crew = [...folk.filter(x => !no(x)).map(x => ({ k: '#' + x.id, label: x.name, off })), { k: 'nobody', label: 'Nobody', off: null }];
+    return { crew, ...(driver === null || (driver && !w) ? {} : { who: !w ? 'Nobody is at the wheel then. Pick a driver.' : w.still != null ? w.name + ' is still getting in. Start the drive at ' + Math.ceil(w.still * 10 - 1e-6) / 10 + ' s or later, or choose Nobody.' : w.name + ' is at the wheel only until ' + secs(w.to) + ' s. End the drive by then, or choose Nobody.' }) };
   };
   const verb = o.vehicle ? 'drives' : run ? (o.animal && o.animal.gallops ? 'gallops' : 'runs') : 'walks', speed = o.vehicle ? 8 : o.animal ? (run ? o.animal.run : o.animal.walk) : run ? 3.6 : 1.4, up = upAt(ctx, o);
   const go = (more, to, dist) => ((a, b) => {

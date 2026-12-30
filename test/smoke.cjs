@@ -30361,19 +30361,19 @@ check('UX2 fix D R1: what two people do later stays as it was, or the box says w
     ['standing, a walk later', 0.6, { opts: { pose: 'walk' }, keys: [askKey(3, 0.6, 0), askKey(5, 3, 0)] }, 'stand', 1, false],
   ];
   for (const [name, x, more, how, t, no] of cases) {
-    await fcLoad(p, (s, O, P) => { chairs(s, O); s.objects.push(P('m', x, 0, more), P('w', W.x, W.z)); }, ['m', 'w'], t); const later = [2, 2.5, 3.1, 4.5, 5.2, 7].filter(u => u >= Math.min(...(more.keys || []).map(k => k.t), ...(more.acts || []).map(a => a.t + 0.46))), was = await fcObjs(p), did = JSON.parse(await fdDoes(p, later))[0];
+    await fcLoad(p, (s, O, P) => { chairs(s, O); s.objects.push(P('m', x, 0, more), P('w', W.x, W.z)); }, ['m', 'w'], t); const later = [2, 2.5, 3.1, 4.5, 5.2, 7].filter(u => u >= Math.min(...(more.keys || []).map(k => k.t), ...(more.acts || []).map(a => a.t + 0.46))), was = await fcObjs(p), did = JSON.parse(await fdDoes(p, later))[0], a = await fePlay(p);
     await askPick(p, 'Talk to each other'); await fixRow(p, how); const off = await fcOff(p), say = await askSay(p);
     if (off) { ok(no, name + ': refused: ' + say); ok(/^Man 1 .*later/.test(say) && /playhead/.test(say), name + ': the reason: ' + say); await askEsc(p); ok(await fcObjs(p) === was, name + ': something changed'); continue; }
-    await askDoIt(p); const now = JSON.parse(await fdDoes(p, later))[0]; ok(JSON.stringify(now) === JSON.stringify(did), name + ': was ' + JSON.stringify(did) + ', now ' + JSON.stringify(now)); ok(!no, name + ': allowed');
+    await askDoIt(p); const now = JSON.parse(await fdDoes(p, later))[0]; ok(JSON.stringify(now) === JSON.stringify(did), name + ': was ' + JSON.stringify(did) + ', now ' + JSON.stringify(now)); ok(!no, name + ': allowed'); const d = feDiff(a.m, (await fePlay(p)).m, 24, Math.min(...later), 8, !!more.keys); /* (the place only for who has keys: without, where they face is the new part's) */ ok(!d, name + ', every frame: ' + d);
   }
   noErrors(p);
 });
 check('UX2 fix D R2: at 50 and 60 frames a second the last key before a walk stays, and so does what comes a frame before it', async ({ open }) => {
   const p = await askOpen(open), K = (t, x, z, ry) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [1, 1, 1] });
-  for (const fps of [50, 60]) for (const l of ['walk', 'talk']) for (const face of [false, true]) { /* (face: they face the way they go, so nothing has to turn first) */
+  for (const fps of [50, 60]) for (const l of ['walk', 'talk']) for (const face of [false, true]) { /* (face: they face the way they go: they turn first as well, round 3) */
     await fcLoad(p, (s, O, P) => { s.settings.fps = fps; const opts = { faceTravel: face }; s.objects.push(P('m', -1, 0, { opts, keys: [K(0, -1, 0, 0), K(3, -1, 0, 90)] }), P('w', 1, 0, { opts, keys: [K(0, 1, 0, 0), K(3, 1.5, 0, 0)] })); });
-    if (l === 'walk') await askPick(p, 'Walk together…', 'To the right'); else { await askPick(p, 'Talk to each other'); await fixRow(p, 'walk side by side'); } ok(!await fcOff(p), fps + ': ' + await askSay(p)); await askDoIt(p);
-    for (const id of ['m', 'w']) { const k = (await objOf(p, id)).keys.map(k => k.t); ok(k.some(t => Math.abs(t - 3) < 1e-6) && k.some(t => t > 3.001 && t < (face ? 3.03 : 3.52)), fps + ' ' + l + ' ' + id + ': ' + k); } }
+    const a = await fePlay(p); if (l === 'walk') await askPick(p, 'Walk together…', 'To the right'); else { await askPick(p, 'Talk to each other'); await fixRow(p, 'walk side by side'); } ok(!await fcOff(p), fps + ': ' + await askSay(p)); await askDoIt(p); const b = await fePlay(p); for (const id of ['m', 'w']) { const d = feDiff(a[id], b[id], fps, 0, face && id === 'w' ? 2.5 : 3, true); /* (she walks facing the way she goes: in the last moments she turns to the next stretch, as at any bend) */ ok(!d, [fps, l, face, id] + ': ' + d); }
+    for (const id of ['m', 'w']) { const k = (await objOf(p, id)).keys.map(k => k.t); ok(k.some(t => Math.abs(t - 3) < 1e-6) && k.some(t => t > 3.001 && t < 3.52), fps + ' ' + l + ' ' + id + ': ' + k); } }
   noErrors(p);
 });
 check('UX2 fix D R3: somebody who moves inside a car is not taken out of it over their keys: it says so, for two and for one', async ({ open }) => {
@@ -30424,7 +30424,7 @@ const fdEnter = async open => {
 };
 check('UX2 fix D R6: an entrance is judged as it will be drawn, also with a tilted camera: out of the picture at first, in it on arrival', async ({ open }) => {
   const { p, scene, drawn, LEFT, RIGHT, BACK } = await fdEnter(open);
-  for (const roll of [45, 90, -30]) for (const side of [LEFT, RIGHT, BACK]) { await scene({ roll, f: 50 }); await askPick(p, 'Enter…'); await fixRow(p, side); ok(!await fcOff(p), roll + ' ' + side + ': ' + await askSay(p)); await drawn(roll + '\u00b0 ' + side); }
+  for (const roll of [45, 90, -30, 20, -20]) for (const side of [LEFT, RIGHT, BACK]) { await scene({ roll, f: 50 }); await askPick(p, 'Enter…'); await fixRow(p, side); if (Math.abs(roll) > 25 && side !== BACK) { ok(await fcOff(p) && /^The camera is tilted/.test(await askSay(p)), roll + ' ' + side + ': ' + await askSay(p)); await askEsc(p); continue; } /* (a picture that far on its side has no left or right to walk in from: round 3) */ ok(!await fcOff(p), roll + ' ' + side + ': ' + await askSay(p)); await drawn(roll + '\u00b0 ' + side); if (side !== BACK) { const e = await feEdge(p, 'w'); ok(e && e.edge === (side === LEFT ? 'left' : 'right'), roll + ' ' + side + ': through ' + JSON.stringify(e)); } }
   noErrors(p);
 });
 check('UX2 fix D R6 R9: an entrance to a seat, with a camera that turns with them, and beside somebody with things in the way: free floor in the picture, else the reason', async ({ open }) => {
@@ -30444,6 +30444,7 @@ check('UX2 fix D R7: two who walk off together, one of them from a car: they sta
   for (const [l, d] of [['walk side by side', null], ['Away from the camera', [0, -1]], ['To the right', [1, 0]]]) for (const late of [0, 1]) {
     await fcLoad(p, (s, O, P) => { cam(s); s.objects.push(O('k', 'car', 'Car 1', 0, 2), P('m', 0, 4), P('w', late ? 4 : 0.5, -2)); }, ['m']); await askMake(p, 'Get in…', 'Car 1', 'Passenger seat', 'For the whole shot'); await p.evaluate(() => window.__shotref.setT(0));
     await fcSel(p, 'm', 'w'); if (d) await askPick(p, 'Walk together…', l); else { await askPick(p, 'Talk to each other'); await fixRow(p, l); } ok(!await fcOff(p), l + ': ' + await askSay(p)); await askDoIt(p);
+    { const l = await fePlay(p), out = l.m.findLastIndex(x => x[6]) + 1, go = id => l[id].findIndex((x, i) => i >= out && /^(walk|run)/.test(x[0])), early = l.w.slice(0, out).some((x, i) => i && Math.hypot(x[1] - l.w[i - 1][1], x[3] - l.w[i - 1][3]) > 0.01); ok(out > 0 && !early && go('m') >= out && Math.abs(go('m') - go('w')) <= 1, l + ' ' + late + ': both set off once he is out: ' + JSON.stringify([out, go('m'), go('w'), early])); }
     const o = await objOf(p, 'm'), w = await objOf(p, 'w'), end = Math.min(o.keys.at(-1).t, w.keys.at(-1).t), a = await fcAt(p, 'm', 9.9), b = await fcAt(p, 'w', 9.9), a0 = await fcAt(p, 'm', end - 0.25), v = [b[0] - a[0], b[2] - a[2]], n = Math.hypot(a[0] - a0[0], a[2] - a0[2]) || 1, way = d || [(a[0] - a0[0]) / n, (a[2] - a0[2]) / n], along = Math.abs(v[0] * way[0] + v[1] * way[1]), across = Math.abs(v[0] * way[1] - v[1] * way[0]);
     ok(!o.parent && along < 0.35 && across > 0.9, l + ' ' + late + ': side by side at the end: ' + JSON.stringify([a, b, along, across]));
     if (!d) { const t = end - 0.8, y = await fcPose(p, 'm', t), z = await fcPose(p, 'w', t), look = q => q.acts.filter(a => a.t <= t).pop().look; ok(y === 'walk+talk' && z === 'walk+talk' && look(o) === 'w' && look(w) === 'm', 'walking and talking: ' + JSON.stringify([y, z, o.acts, w.acts])); ok(!o.acts.some(a => /talk/.test(a.pose) && a.t < 1), 'no talk before they are out: ' + JSON.stringify(o.acts)); } }
@@ -30472,4 +30473,112 @@ check('UX2 fix D R12: Get off in the box: the rider is off, stands beside the bi
     await fcSel(p, 'm'); await askPick(p, 'Get off'); await askTime(p, 3); ok(!await fcOff(p), 'offered: ' + await askSay(p)); ok(await fcObjs(p) === was, 'a preview changes nothing'); await askDoIt(p);
     const o = await objOf(p, 'm'), a = await fcAt(p, 'm', 5.8), k = await fcAt(p, 'b', 5.8); ok(!o.parent && !o.opts.seated && await fcPose(p, 'm', 1, 5) === 'ride,stand', 'off: ' + JSON.stringify([o.parent, o.opts, o.acts])); ok(fcFar(a, k) > 0.35 && fcFar(a, k) < 1.3 && Math.abs(a[1]) < 0.03, 'beside it: ' + JSON.stringify([a, k])); ok(fcFar(await fcAt(p, 'm', 1), await fcAt(p, 'b', 1)) < 0.5, 'on it before'); await fixUndo(p); ok(await fcObjs(p) === was, 'undo'); }
   noErrors(p);
+});
+
+/* ---- UX2 fix E, people: the third code review. Each rule over a small table of cases, compared frame by frame as it plays ---- */
+/* what both do in every frame: [the walk and gesture, x, y, z, heading, height, sitting] */
+const fePlay = p => p.evaluate(() => { const S = window.__shotref, n = Math.round(S.state.settings.duration * S.state.settings.fps), out = {}; for (const id of ['m', 'w']) { const o = S.state.objects.find(o => o.id === id); out[id] = []; for (let i = 0; i < n; i++) { const t = i / S.state.settings.fps, k = S.poseAt(o, t), q = S.shownObj(id, t), g = k.split('+'), sit = ['sit', 'drive', 'ride'].includes(g[0]); out[id].push([(sit ? g.slice(1) : g).join('+') || 'stand', ...q.p, q.r[1], q.s[1], sit]); } } S.applyAll(S.T); return out; });
+/* the frames from t0 to t1 where two plays differ: what they do, and with place also where, which way and how tall ('only': just that) */
+const feDiff = (a, b, fps, t0, t1, place) => { for (let i = Math.ceil(t0 * fps - 1e-6); i < a.length && i <= t1 * fps + 1e-6; i++) { const x = a[i], y = b[i], d = x[4] - y[4]; if ((place !== 'only' && x[0] !== y[0]) || (place && (Math.hypot(x[1] - y[1], x[2] - y[2], x[3] - y[3]) > 0.06 || Math.abs(d - 360 * Math.round(d / 360)) > 4 || Math.abs(x[5] - y[5]) > 0.02))) return (i / fps).toFixed(2) + ' s: ' + JSON.stringify([x, y]); } return ''; };
+/* the steps of a sentence, as Do it does them: '' or why not */
+const feDo = async (p, steps) => { const why = await p.evaluate(steps => { const S = window.__shotref, w = S.ask.why({ steps }); if (!w) S.ask.do(steps); return w || ''; }, steps); await settle(p, 120); return why; };
+const feTurn = (t, x, z, ry, s = 1) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [s, s, s] });
+for (const fps of [24, 60]) check('UX2 fix E1: whatever either of two does later plays on frame by frame, turns and sizes too, or it is refused with nothing changed, at ' + fps + ' fps', async ({ open }) => {
+  const p = await askOpen(open), chairs = (s, O) => { s.settings.duration = 7; s.objects.push(O('c1', 'chair', 'Chair 1', 0, 0), O('c2', 'chair', 'Chair 2', 0, 3)); }, at = { m: [0.6, 0], w: [0.6, 3] };
+  /* [what, what they have, how they talk, from, does it work, from when it has to play on, the place too] */
+  const turn = [feTurn(2, 0, 0, 90), feTurn(4, 0, 0, 180)], size = [feTurn(3, 0, 0, 90), feTurn(5, 0, 0, 90, 1.3)], cases = [
+    ['turns', { keys: turn }, 'sit', 0, false], ['turns', { keys: turn }, 'sit', 1, false], ['turns', { keys: turn }, 'stand', 0, true, 2, 'only'], ['grows', { keys: size }, 'sit', 0, false], ['grows', { keys: size }, 'stand', 1, true, 3, 'only'],
+    ['a wave cut short', { acts: [{ t: 1.8, pose: 'wave' }] }, 'sit', 1, false], ['a wave later', { acts: [{ t: 4, pose: 'wave' }] }, 'sit', 1, true, 4], ['a wave, then a cheer', { acts: [{ t: 3, pose: 'wave' }, { t: 5, pose: 'cheer' }] }, 'sit', 0, true, 3]];
+  for (const [name, more, mode, t, works, from, place] of cases) for (const who of ['m', 'w']) {
+    if (fps === 60 && who === 'w') continue; const say = [name, mode, t, who, fps].join(' '), mine = JSON.parse(JSON.stringify(more)); for (const k of mine.keys || []) { k.p = [at[who][0], 0, at[who][1]]; }
+    await fcLoad(p, (s, O, P) => { chairs(s, O); s.settings.fps = fps; for (const id of ['m', 'w']) s.objects.push(P(id, ...at[id], id === who ? mine : {})); }, ['m', 'w'], t); const was = await fcObjs(p), a = await fePlay(p), why = await feDo(p, [{ op: 'dialogue', ids: ['m', 'w'], mode, camera: 'two', where: 'whole', t }]);
+    ok(!why === works, say + ': ' + (why || 'done')); if (why) { ok(new RegExp('^' + (who === 'm' ? 'Man' : 'Woman') + ' 1 .*later').test(why), say + ', the reason: ' + why); ok(await fcObjs(p) === was, say + ': something changed'); continue; }
+    const d = feDiff(a[who], (await fePlay(p))[who], fps, from, 7, place); ok(!d, say + ': ' + d); }
+  noErrors(p);
+});
+check('UX2 fix E2: Stand up for one of two, a frame before their walk, leaves the walk as it was, at any frame rate', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const fps of [24, 30, 60]) for (const n of [1, 2]) for (const [who, not] of [['m', 'w'], ['w', 'm']]) {
+    await fcLoad(p, (s, O, P) => { s.settings.fps = fps; s.objects.push(P(who, -1, 0, { opts: { pose: 'crouch' }, keys: [askKey(2, -1, 0, 0), askKey(4, -1, 3, 0)], acts: [{ t: 2, pose: 'walk' }] }), P(not, 1, 0)); }, ['m', 'w'], 0); const a = await fePlay(p), t = 2 - n / fps, made = await p.evaluate(t => window.__shotref.ask.at(['pair', 'stand', 't:' + t]).done, t); ok(made && made.steps.length === 1 && made.steps[0].id === who, 'one step: ' + JSON.stringify(made));
+    const why = await feDo(p, made.steps), b = await fePlay(p), d = feDiff(a[who], b[who], fps, 2, 5.9, true); ok(!why && !d, [fps, n, who] + ': ' + (why || d)); ok(b[who][Math.round(t * fps)][0] === 'stand', 'stands: ' + b[who][Math.round(t * fps)]); }
+  noErrors(p);
+});
+check('UX2 fix E3: a new driver between somebody who was at the wheel before and somebody who gets in later takes the wheel, and both of them keep it', async ({ open }) => {
+  const p = await askOpen(open), at = (id, t) => p.evaluate(([id, t]) => { const S = window.__shotref; return S.poseAt(S.state.objects.find(o => o.id === id), t); }, [id, t]), rel = (id, t) => p.evaluate(([id, t]) => { const S = window.__shotref, a = S.shownObj(id, t), k = S.shownObj('k', t), y = -k.r[1] * Math.PI / 180, x = a.p[0] - k.p[0], z = a.p[2] - k.p[2]; const r = [x * Math.cos(y) + z * Math.sin(y), 0, z * Math.cos(y) - x * Math.sin(y)]; S.applyAll(S.T); return r; }, [id, t]);
+  for (const kind of ['', 'truck']) for (const [t0, t1] of [kind ? [8, 10] : [7, 9], [9, 11], kind ? [8.5, 9] : [6.5, 7]]) { /* (up into a lorry takes longer) */
+    await fcLoad(p, (s, O, P) => { s.settings.duration = 20; s.objects.push(O('k', kind ? 'van' : 'car', 'Car 1', 0, 0, { opts: kind ? { kind } : {} }), P('m', 0, 2.5), P('w', 2, 3), { ...P('x', -2, 3), name: 'Boy 1' }); }, ['m']);
+    for (const st of [[{ op: 'sit', id: 'm', on: 'k', seat: 'driver', t: null }], [{ op: 'pose', id: 'm', pose: 'stand', t: 3 }], [{ op: 'sit', id: 'x', on: 'k', seat: 'driver', t: 14 }]]) { const w = await feDo(p, st); ok(!w, 'setup: ' + w); }
+    const say = [kind || 'sedan', t0, t1].join(' '), seat = await rel('m', 1), why = await feDo(p, [{ op: 'walk', id: 'k', dir: 'ahead', m: 6, t0, t1, driver: 'w' }]); ok(!why, say + ': ' + why);
+    for (const t of [t0 + 0.1, (t0 + t1) / 2, t1 - 0.1]) ok(await at('w', t) === 'drive' && fcFar(await rel('w', t), seat) < 0.15, say + ', at the wheel at ' + t + ': ' + JSON.stringify([await at('w', t), await rel('w', t), seat]));
+    ok(await at('m', 2) === 'drive' && await at('x', 18) === 'drive' && fcFar(await rel('x', 18), seat) < 0.15 && await at('w', 18) === 'stand' && fcFar(await rel('w', 18), seat) > 0.8, say + ', before and after: ' + JSON.stringify([await at('m', 2), await at('x', 18), await rel('x', 18), await at('w', 18)])); }
+  noErrors(p);
+});
+check('UX2 fix E4: two who walk off together, one of them on a chair or a sofa from the start: they sit there until the walk', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const on of ['chair', 'sofa']) for (const [who, not] of [['m', 'w'], ['w', 'm']]) for (const step of [{ op: 'together', dir: 'right' }, { op: 'together', dir: 'camera' }, { op: 'dialogue', mode: 'walk', camera: 'two', where: 'whole', t: 0 }]) {
+    await fcLoad(p, (s, O, P) => { s.settings.duration = 9; s.objects.push(O('c', on, 'Seat 1', -1, 0, { base: { p: [-1, 0, 0], r: [0, 0, 0], s: [1, 1, 1] } }), P(who, -1, 1), P(not, 1, 0, { acts: [{ t: 2, pose: 'wave' }] })); }, [who]); ok(!await feDo(p, [{ op: 'sit', id: who, on: 'c', t: null }]), 'setup');
+    const a = await fePlay(p), why = await feDo(p, [{ ids: ['m', 'w'], ...step }]), b = await fePlay(p), say = [on, who, step.op, step.dir || ''].join(' '), t0 = (await objOf(p, not)).keys.at(-2) && Math.min(...(await objOf(p, not)).keys.filter(k => k.t > 2).map(k => k.t)); ok(!why, say + ': ' + why);
+    const until = b[who].findIndex(x => !x[6]) / 24; ok(until >= 2.9 && until <= t0 + 0.6, say + ': sits until ' + until + ', the walk at ' + t0); ok(!feDiff(a[who], b[who], 24, 0, until - 1 / 24, true), say + ': ' + feDiff(a[who], b[who], 24, 0, until - 1 / 24, true)); const e = b[who].at(-1); ok(fcFar(e.slice(1, 4), a[who].at(-1).slice(1, 4)) > 1.2 && e[2] < 0.05, say + ': walked: ' + e); }
+  noErrors(p);
+});
+check('UX2 fix E5: somebody who is still getting in is not at the wheel yet: the drive waits for them, or it says so', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const t of [3, 4]) { await fcLoad(p, (s, O, P) => { s.settings.duration = 12; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 1.6), P('w', 3, 3)); }, ['m']); ok(!await feDo(p, [{ op: 'sit', id: 'm', on: 'k', seat: 'driver', t }]), 'setup');
+    const ask = (a, b) => p.evaluate(([a, b]) => { const d = window.__shotref.ask.at(['#k', 'walk', 'ahead', 't:' + a + '-' + b]).done; return [d.who || '', d.steps[0].t0]; }, [a, b]), def = await p.evaluate(() => window.__shotref.ask.at(['#k', 'walk', 'ahead']).done);
+    for (const [a, b] of [[t, t + 2], [t + 0.2, t + 0.7], [t + 0.5, t + 3]]) { const r = await ask(a, b); ok(/^Man 1 is still getting in/.test(r[0]), t + ', drive at ' + a + ': ' + r); } ok(!def.who && def.steps[0].t0 > t + 0.8, 'left alone it waits: ' + JSON.stringify(def)); const r = await ask(def.steps[0].t0, def.steps[0].t0 + 2); ok(!r[0], 'once in: ' + r); }
+  noErrors(p);
+});
+for (const who of ['m', 'w']) check('UX2 fix E6: who faces the way they go keeps the heading they were given until just before they walk off together, ' + (who === 'm' ? 'the first of the two' : 'the second'), async ({ open }) => {
+  const p = await askOpen(open), K = (t, x, ry) => feTurn(t, x, 0, ry), cases = [['one key', x => ({ keys: [K(2, x, 40)] }), 2], ['a turn', x => ({ keys: [K(0, x, 0), K(2, x, 40)] }), 2], ['a turn and a turn back', x => ({ keys: [K(0, x, 0), K(1, x, -60), K(2.5, x, 0)] }), 2.5], ['a wave', () => ({ acts: [{ t: 1.5, pose: 'wave' }] }), 2.5]];
+  for (const [name, more, last] of cases) for (const step of [{ op: 'together', dir: 'right' }, { op: 'together', dir: 'left' }, { op: 'dialogue', mode: 'walk', camera: 'two', where: 'whole', t: 0 }]) for (const face of [true, false]) {
+    if (!face && step.dir !== 'right') continue; const say = [name, who, step.op, step.dir || '', face].join(' ');
+    await fcLoad(p, (s, O, P) => { s.settings.duration = 8; for (const [id, x] of [['m', -1], ['w', 1]]) { const q = id === who ? more(x) : {}; s.objects.push(P(id, x, 0, { ...q, opts: { faceTravel: face } })); } }, ['m', 'w']); const a = await fePlay(p), why = await feDo(p, [{ ids: ['m', 'w'], ...step }]), b = await fePlay(p); ok(!why, say + ': ' + why);
+    for (const id of ['m', 'w']) ok(!feDiff(a[id], b[id], 24, 0, last, true), say + ', ' + id + ': ' + feDiff(a[id], b[id], 24, 0, last, true));
+    for (const id of ['m', 'w']) { const l = b[id], i = l.findLastIndex((x, i) => i > 8 && Math.hypot(x[1] - l[i - 1][1], x[3] - l[i - 1][3]) > 0.03) - 6, y = Math.atan2(l[i][1] - l[i - 4][1], l[i][3] - l[i - 4][3]) * 180 / Math.PI, d = l[i][4] - y; ok(Math.abs(d - 360 * Math.round(d / 360)) < 15, say + ', ' + id + ' faces the way they go: ' + [l[i][4], y]); } }
+  noErrors(p);
+});
+/* the edge of the picture somebody comes in through: where the middle of them is when the picture first shows anything of them, as drawn */
+const feEdge = (p, id) => p.evaluate(id => {
+  const S = window.__shotref, unit = v => { const n = Math.hypot(...v); return v.map(x => x / n); }, sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0), fps = S.state.settings.fps; let out = null;
+  for (let i = 0; i < S.state.settings.duration * fps && !out; i++) { const t = i / fps; S.applyAll(t); const c = S.evalCam(t), f = unit(sub(c.tg, c.p)), r = unit([-f[2], 0, f[0]]), u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], a = (c.roll || 0) * Math.PI / 180, l = []; let seen = false;
+    const g = S.follow.group(id); g.updateMatrixWorld(true); g.traverse(m => { if (!m.isMesh || !m.visible) return; const at = m.geometry.attributes.position, v = m.position.clone(); for (let k = 0; k < at.count; k += 5) { v.fromBufferAttribute(at, k).applyMatrix4(m.matrixWorld); const d = sub([v.x, v.y, v.z], c.p), z = dot(d, f); if (z < 0.1) continue; const x = dot(d, r) / z * c.f / 18, y = dot(d, u) / z * c.f / 18, X = x * Math.cos(a) + y * Math.sin(a), Y = (y * Math.cos(a) - x * Math.sin(a)) * 16 / 9; if (Math.abs(X) < 1 && Math.abs(Y) < 1) seen = true; l.push([X, Y]); } });
+    if (seen) { const x = l.reduce((s, v) => s + v[0], 0) / l.length, y = l.reduce((s, v) => s + v[1], 0) / l.length; out = { t, edge: Math.abs(x) > Math.abs(y) ? (x < 0 ? 'left' : 'right') : y < 0 ? 'bottom' : 'top', at: [x, y] }; } }
+  S.applyAll(S.T); return out;
+}, id);
+const feCam = (s, more) => { s.camera.base = { p: [0, 1.6, 0], tg: [0, 1.2, -4], f: 35, roll: 0, fd: 4, ...more }; };
+check('UX2 fix E7: an entrance comes through the edge that was picked, also with a rolled camera, or it says the camera is tilted too far', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const roll of [0, 15, -25, 45, 90, -90, 180]) for (const side of ['left', 'right', 'behind']) { await fcLoad(p, (s, O, P) => { feCam(s, { roll, f: 50 }); s.objects.push(P('w', 3, -6), P('m', 0, -4)); }, ['w']); const was = await fcObjs(p), why = await feDo(p, [{ op: 'enter', id: 'w', side, end: '#m' }]), say = roll + '\u00b0 ' + side;
+    const no = side !== 'behind' && Math.abs(roll) > 25; ok(!!why === no, say + ': ' + why); if (why) { ok(/^The camera is tilted/.test(why), say + ': ' + why); ok(await fcObjs(p) === was, say + ': something changed'); continue; } ok(await fdSeen(p, 'w', 0) === 0, say + ': seen at the start'); const e = await feEdge(p, 'w'); ok(e && (side === 'behind' || e.edge === side), say + ': comes in ' + JSON.stringify(e)); }
+  noErrors(p);
+});
+check('UX2 fix E7: an entrance is judged when they arrive: a moving camera, a tight lens, somebody who walks on later, a raised floor', async ({ open }) => {
+  const p = await askOpen(open), last = async () => (await objOf(p, 'w')).keys.at(-1).t, enter = (side, end = '#m') => feDo(p, [{ op: 'enter', id: 'w', side, end }]);
+  /* the camera gets there only later: the first arrival is too early for it */
+  for (const side of ['left', 'right', 'behind']) { await fcLoad(p, (s, O, P) => { feCam(s, { f: 50 }); s.settings.duration = 10; const k = (t, x) => ({ t, p: [0, 1.6, 0], tg: [x, 1.2, -4], f: 50, roll: 0, fd: 4 }); s.camera.keys = [k(0, -7), k(3.2, -7), k(4.4, 0)]; if (side === 'left') s.camera.keys.forEach(k => { k.tg[0] *= -1; }); s.objects.push(P('w', 3, -9), P('m', 0, -4)); }, ['w']); const why = await enter(side); if (side === 'behind' && why) { ok(/picture/.test(why), why); continue; } ok(!why, 'a moving camera, ' + side + ': ' + why); const t = await last(); ok(await fdSeen(p, 'w', 0) === 0 && await fdSeen(p, 'w', t) > 0.3, 'a moving camera, ' + side + ': ' + [t, await fdSeen(p, 'w', 0), await fdSeen(p, 'w', t)]); }
+  /* only the chest fits */
+  await fcLoad(p, (s, O, P) => { feCam(s, { f: 400, p: [0, 1.2, 0], tg: [0, 1.17, -4] }); s.objects.push(P('w', 3, -6)); }, ['w']); { const why = await enter('left', 'at:0,-4'); ok(!why, 'a tight lens: ' + why); ok(await fdSeen(p, 'w', await last()) > 0.02 && await fdSeen(p, 'w', 0) === 0, 'a tight lens, seen: ' + await fdSeen(p, 'w', await last())); }
+  /* he walks off at 14 s; a box stands where she would end, but only from 12 s on */
+  for (const side of ['left', 'right']) for (const box of [false, true]) { const k = side === 'left' ? -1 : 1; await fcLoad(p, (s, O, P) => { feCam(s, {}); s.settings.duration = 20; s.objects.push(P('w', 3, -9), P('m', 0, -4, { opts: { pose: 'walk' }, keys: [askKey(14, 0, -4), askKey(18, 0, -9)] })); if (box) s.objects.push(O('b', 'box', 'Box 1', 9, -4, { base: { p: [9, 0, -4], r: [0, 0, 0], s: [0.6, 1, 0.6] }, keys: [askKey(0, k * 0.95, -4), askKey(8, k * 0.95, -4), askKey(12, 9, 4)] })); }, ['w']); const why = await enter(side); ok(!why, 'he walks later, ' + side + ': ' + why); const t = await last(), a = await fcAt(p, 'w', t), m = await fcAt(p, 'm', t); ok(fcFar(a, m) < 1.8, 'beside him: ' + JSON.stringify([t, a, m])); if (box) { const b = await fcAt(p, 'b', t); ok(Math.abs(a[0] - b[0]) > 0.35 || Math.abs(a[2] - b[2]) > 0.35, 'in the box: ' + JSON.stringify([a, b])); } }
+  /* the spot is on a stage 1.6 m high: seen up there, not down on the floor; and the other way round */
+  for (const [y, sees] of [[2.6, true], [0.9, false]]) { await fcLoad(p, (s, O, P) => { feCam(s, { f: 85, p: [0, y, 0], tg: [0, y, -5] }); s.objects.push(P('w', 3, -9), O('g', 'plane', 'Stage', 0, -5, { base: { p: [0, 1.6, -5], r: [0, 0, 0], s: [0.6, 1, 0.6] }, opts: { free: true } })); }, ['w']); const why = await enter('left', 'at:0,-5'); ok(!why === sees, 'a stage, camera at ' + y + ' m: ' + (why || 'done')); if (!why) ok(await fdSeen(p, 'w', await last()) > 0.2, 'seen on the stage: ' + await fdSeen(p, 'w', await last())); }
+  noErrors(p);
+});
+check('UX2 fix E8: every free person can be picked as the driver, and the row stays while somebody is still needed or in the way', async ({ open }) => {
+  const p = await askOpen(open), row = () => p.$$eval('#askFoot .seats button', l => l.map(b => b.textContent + (b.disabled ? ' (off)' : '')));
+  await fcLoad(p, (s, O, P) => { s.settings.duration = 20; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 2.5)); for (let i = 0; i < 9; i++) s.objects.push({ ...P('p' + i, -6 + i * 1.5, 6), name: 'Guest ' + (i + 1) }); }, ['m']); ok(!await feDo(p, [{ op: 'sit', id: 'm', on: 'k', seat: 'driver', t: null }]) && !await feDo(p, [{ op: 'pose', id: 'm', pose: 'stand', t: 3 }]), 'setup'); await p.evaluate(() => window.__shotref.setT(0)); await fcSel(p, 'k');
+  await askPick(p, 'Drive…', 'Straight ahead'); await askTime(p, 10, 12); let l = await row(); ok(l.includes('Nobody') && l.some(x => /more$/.test(x)) && !l.includes('Guest 9'), 'the first ones: ' + l); await p.click('#askFoot .seats button:has-text("more")'); await settle(p, 200); l = await row(); for (let i = 1; i < 10; i++) ok(l.includes('Guest ' + i), 'Guest ' + i + ': ' + l);
+  const box = await p.evaluate(() => { const a = document.querySelector('#ask, .askbox') || document.querySelector('#askFoot').parentElement, r = a.getBoundingClientRect(), d = document.querySelector('[data-role=ask-do]').getBoundingClientRect(); return [r.top, d.bottom, innerHeight]; }); ok(box[0] > 40 && box[1] < box[2], 'the box fits: ' + box);
+  await p.click('#askFoot .seats button:text-is("Guest 9")'); await settle(p, 300); ok(!await fcOff(p) && /with Guest 9 driving/.test(await askSaid(p)) && /10 to 12 s/.test(await askSaid(p)) && (await row()).includes('Guest 9'), 'picked: ' + [await askSaid(p), await askSay(p), await row()]);
+  /* asked for up front, and then other times where he is still in: the row is there, with Nobody */
+  await askTime(p, 2, 12); ok(await fcOff(p) && /^Man 1 is at the wheel only until 3 s/.test(await askSay(p)) && (await row()).includes('Nobody'), 'in the way: ' + [await askSay(p), await row()]); await askEsc(p);
+  const up = await p.evaluate(() => { const S = window.__shotref; S.ask.do([{ op: 'sit', id: 'p0', on: 'k', seat: 'driver', t: 14 }]); S.ask.do([{ op: 'pose', id: 'p0', pose: 'stand', t: 17 }]); return [['#k', 'walk', '#p3', 'ahead', 't:6-8'], ['#k', 'walk', '#p3', 'ahead', 't:2-8'], ['#k', 'walk', '#p3', 'ahead', 't:12-16'], ['#k', 'walk', 'nobody', 'ahead', 't:12-14']].map(k => { const q = S.ask.at(k); return [q.done.who || '', (q.crew || []).map(x => x.label).join(), (q.crew || []).every(x => x.picks.join().endsWith(k.slice(3).join()))]; }); }); for (const [who, crew, keeps] of up) ok(/Nobody/.test(crew) && /Guest 9/.test(crew) && keeps, 'picked first: ' + JSON.stringify(up)); noErrors(p);
+});
+check('UX2 fix E9: the strip says the seat and what they do in it, also from the same moment on, and stays when it is refused', async ({ open }) => {
+  const p = await askOpen(open), bars = () => p.$$eval('#askStrip .blk', l => l.map(b => { const r = b.getBoundingClientRect(), s = b.firstElementChild; return { row: b.classList.contains('row1') ? 1 : 0, text: s.textContent, l: r.left, r: r.right, cut: s.scrollWidth > s.clientWidth + 1, on: b.classList.contains('new') }; })), apart = l => l.every((a, i) => l.every((b, j) => i >= j || a.row !== b.row || a.r <= b.l + 0.6 || b.r <= a.l + 0.6));
+  const seats = (s, O, P) => { s.settings.duration = 8; s.objects.push(O('c1', 'chair', 'Chair 1', -1, 0), O('c2', 'chair', 'Chair 2', 1, 0), P('m', -1, 1), P('w', 1, 1)); };
+  for (const t of [0, 3]) { await fcLoad(p, seats, ['m']); for (const [id, on] of [['m', 'c1'], ['w', 'c2']]) ok(!await feDo(p, [{ op: 'sit', id, on, t: null }]), 'setup'); await p.evaluate(t => window.__shotref.setT(t), t); await fcSel(p, 'm', 'w'); await askPick(p, 'Same pose…', 'Wave'); const l = await bars(); ok(!await fcOff(p) && apart(l), t + ': over each other: ' + JSON.stringify(l));
+    for (const [row, name, seat] of [[0, 'Man 1', 'Chair 1'], [1, 'Woman 1', 'Chair 2']]) { const x = l.filter(b => b.row === row).map(b => b.text).join(' | '); ok(x.startsWith(name) && /sits/.test(x) && x.includes(seat) && /waves/i.test(x), t + ': ' + x); } ok(l.filter(b => b.on).length === 2, t + ': what is new: ' + JSON.stringify(l)); await askEsc(p); }
+  /* refused: what is there stays on the strip */
+  await fcLoad(p, (s, O, P) => { s.settings.duration = 8; s.objects.push(P('m', -1, 0, { keys: [askKey(0, -1, 0), askKey(6, -1, 5)], opts: { pose: 'walk' } }), P('w', 1, 0, { acts: [{ t: 4, pose: 'wave' }] })); }, ['m', 'w'], 2); await askPick(p, 'Same pose…', 'Crouch'); if (!await fcOff(p)) await askTime(p, 2); const l = await bars(); ok(await fcOff(p), 'refused: ' + await askSay(p)); ok(l.some(b => b.row === 0 && /walks/.test(b.text)) && l.some(b => b.row === 1 && /waves/i.test(b.text)) && !l.some(b => b.on), 'still there: ' + JSON.stringify(l)); noErrors(p);
 });
