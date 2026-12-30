@@ -709,7 +709,7 @@ function videoCam(fn) { noStillCam++; try { return fn(); } finally { noStillCam-
 /* fn edits state.camera; in Still, on a shot with keys, it edits a stand-in without keys and only the picture's camera keeps the result */
 function onPicture(fn) {
   if (!forPicture()) return fn();
-  const c = state.camera, q = evalCamRaw(T), g = rig(), own = { ...c, base: { p: q.p.map(r4), tg: q.tg.map(r4), f: r4(q.f), roll: r4(q.roll || 0), fd: r4(q.fd) }, keys: [], dof: clone(ensureDof()) }; for (const k of RIG) own[k] = g[k] || (k === 'follow' ? false : null); if (picPose() && g.over) own.over = clone(g.over); else takeAngle(own, g.over, evalCam(T)); /* (a picture that starts from the video: only an angle it shows at this moment) */
+  const c = state.camera, q = evalCamRaw(T), g = rig(), own = { ...c, base: { p: q.p.map(r4), tg: q.tg.map(r4), f: r4(q.f), roll: r4(q.roll || 0), fd: r4(q.fd) }, keys: [], dof: clone(ensureDof()) }; for (const k of RIG) own[k] = g[k] || (k === 'follow' ? false : null); if (g.over) own.over = clone(g.over); else delete own.over;
   /* what is sharp in this picture: the one thing the video has sharp at this moment, without its focus changes */
   const sharp = sharpNow(); delete own.pulls; delete own.fds; delete own.focusOn;
   if (typeof sharp === 'number') { own.base.fd = sharp; own.dof.auto = false; } else if (sharp !== 'aim') own.focusOn = sharp;
@@ -746,7 +746,7 @@ function moveFromPicture(fn) {
   if (!picPose()) return fn();
   const w = clone(evalCam(T)), cam = state.camera, pics = state.stillCams, over = picPose().over; let ok = false;
   state.camera = clone(cam); dropPicPose(); noteWays(state.camera); keepFocus(); if (autoHeld()) state.camera.lookAtId = null; /* (kept in frame only by the orbit that goes) */
-  { const c = state.camera, raw = clone(evalCamRaw(T)); c.base = { ...raw, p: camToLocal(w.p, T).map(r4), tg: subject() ? raw.tg : camToLocal(w.tg, T).map(r4), f: r4(w.f), roll: r4(w.roll || 0) }; c.keys = []; delete c.move; takeAngle(c, over, w); editRev++; }
+  { const c = state.camera, raw = clone(evalCamRaw(T)); c.base = { ...raw, p: camToLocal(w.p, T).map(r4), tg: subject() ? raw.tg : camToLocal(w.tg, T).map(r4), f: r4(w.f), roll: r4(w.roll || 0) }; c.keys = []; delete c.move; if (over) c.over = clone(over); else delete c.over; editRev++; }
   try { const r = fn(); ok = !r || r.ok !== false; return r; } finally { if (!ok) { state.camera = cam; state.stillCams = pics; editRev++; } }
 }
 /* "its Dolly in": what the video keeps, for the messages */
@@ -1087,7 +1087,7 @@ function parseStep(s) {
   return st;
 }
 function pushHistory() {
-  spotSeen = spotSig();
+  spotSeen = spotSig(); settleAngles();
   const s = snapshot();
   if (hist[hi] === s && histDoc[hi] === platform.getDoc()) return; /* the same scene as another document (an identical copy opened) is a step of its own: Save, undo and the autosave follow the document */
   const cut = hist.length > hi + 1; /* a new edit after undo drops the redo steps: the copies only they used can go */
@@ -4141,7 +4141,7 @@ function poseView(o, v, t, camPos, lean) {
   g.scale.fromArray(tr.s);
   if (v.animal) poseAnimal(v.animal, { ...animalMotion(o, t), t, seed: seedOf(o) });
   if (v.person || (v.wheels && !lean)) {
-    const info = personMotion(o, t);
+    const info = personMotion(o, t); v.motion = { t, rev: editRev, info }; /* (Doing now in the panel reads it) */
     if (v.person) posePerson(v.person, o, t, info, camPos);
     if (v.wheels) updateWheels(v, o, t, info);
   }
@@ -8216,7 +8216,7 @@ function doingNow(o, picker, gaze) {
     const target = lookOf(o, a), who = target === 'camera' ? 'the camera' : (getObj(target) || {}).name;
     const verb = id => theirs(SAYS[id] || poseLabel(id).toLowerCase(), bodyOf(o));
     const step = boardNow(o, T), far = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]), goes = (f, x) => far(f(x, T).p, f(x, Math.min(T + 0.06, lastT() + 0.06)).p) > 0.002; /* on the move at this very moment */
-    const path = !!k.move && personMotion(o, T).moving; /* (as the drawing has it: keys that only turn them leave them walking in place) */
+    const m = (views.get(o.id) || {}).motion, path = !!k.move && (m && m.t === T && m.rev === editRev ? m.info : personMotion(o, T)).moving; /* (as the drawing has it: keys that only turn them leave them walking in place) */
     let text = step ? 'gets ' + (step.out ? (isBike(step.x) ? 'off ' : 'out of ') : isBike(step.x) ? 'on ' : 'in ') + step.x.name
       : seated === 'drive' && chair && !goes(shownObj, chair) ? 'sits at the wheel of ' + chair.name + (k.seat ? ', ' + verb(k.pose) : '')
       : k.move && path && !goes(evalLocal, o) ? verb(k.pose)
@@ -9278,7 +9278,7 @@ function keepFocus() {
 }
 /* a new shot from the framing at t: who is sharp then stays sharp (halfway through a focus change: the distance), without the focus changes of the shot it came from */
 function focusStays(cam, t = T) {
-  const own = picPose(); takeAngle(cam, rig().over, evalCam(t)); if (own) { for (const k of RIG) cam[k] = own[k] || (k === 'follow' ? false : null); cam.dof = clone(own.dof); delete cam.pulls; delete cam.fds; if (own.focusOn) cam.focusOn = own.focusOn; else delete cam.focusOn; return; } /* (Still: it starts from the picture, with what that rides on and looks at) */
+  const own = picPose(), over = rig().over; if (over) cam.over = clone(over); else delete cam.over; if (own) { for (const k of RIG) cam[k] = own[k] || (k === 'follow' ? false : null); cam.dof = clone(own.dof); delete cam.pulls; delete cam.fds; if (own.focusOn) cam.focusOn = own.focusOn; else delete cam.focusOn; return; } /* (Still: it starts from the picture, with what that rides on and looks at) */
   const now = FO.pulling(cam, t) ? r4(focusAt(t)) : FO.sharpAt(cam, t); delete cam.pulls; delete cam.fds; if (typeof now === 'string') cam.focusOn = now; else delete cam.focusOn; if (typeof now === 'number') { cam.base.fd = now; if (cam.dof) cam.dof.auto = false; } }
 /* everything that o's place comes from: o, what it is attached to, what they sit or ride on, and so on up */
 function carriersOf(o, seen = new Set()) { if (!o || seen.has(o)) return seen; seen.add(o); carriersOf(parentOf(o), seen); for (const a of o.acts || []) if (a.at && a.at.on) carriersOf(getObj(a.at.on), seen); return seen; }
@@ -10442,7 +10442,9 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
   else {
     const given = (kind === 'ots' || kind === 'two') && opts.over && opts.over !== o.id ? getObj(opts.over) : null, other = given && given.type === 'person' ? given : nearestOther(o); if (!other) return { err: (persons().length > 1 ? 'Show' : 'Add') + ' a second person for this shot' };
     const g2 = personGeom(other);
+    const apart = Math.hypot(g2.P.x - g.P.x, g2.P.z - g.P.z);
     if (kind === 'ots') {
+      if (apart < 0.05) return { err: o.name + ' and ' + other.name + ' are on the same spot of the floor: move one of them first' };
       const fwd = new THREE.Vector3(g.P.x - g2.P.x, 0, g.P.z - g2.P.z).normalize(), right = new THREE.Vector3(-fwd.z, 0, fwd.x);
       tg = new THREE.Vector3(g.P.x, g.headY - 0.06, g.P.z);
       const at = side => { const q = g2.P.clone().addScaledVector(fwd, -0.75).addScaledVector(right, side); q.y = g2.headY + 0.05; return q; };
@@ -10450,7 +10452,7 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
       p = at(clearSide(o, other, at, tg, vfov, hfov, sign)); return { o, over: other.id, p: p.toArray(), tg: tg.toArray() };
     } else {
       const mid = g.P.clone().add(g2.P).multiplyScalar(0.5), ab = new THREE.Vector3(g2.P.x - g.P.x, 0, g2.P.z - g.P.z);
-      const span = ab.length() + 1.0, perp = new THREE.Vector3(-ab.z, 0, ab.x).normalize();
+      const span = ab.length() + 1.0, perp = new THREE.Vector3(-ab.z, 0, ab.x).normalize(); if (apart < 0.05) { perp.set(camP[0] - mid.x, 0, camP[2] - mid.z); if (perp.length() < 0.05) perp.set(Math.sin(g.yaw), 0, Math.cos(g.yaw)); perp.normalize(); } /* (one above the other: from where the camera is, or their front) */
       if (perp.dot(new THREE.Vector3().fromArray(camP).sub(mid)) < 0) perp.negate();
       const He2 = (He + g2.top - g2.P.y) / 2, two = [g, g2];
       /* what of a person's height the picture shows (0: the feet, 1: the top of the head), and how much closer than Medium: from the lower one's cut to above the taller one's head */
@@ -10459,8 +10461,9 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
       let d = Math.max(((span - 1) / 2 + 0.35) / Math.tan(hfov / 2), (span / 2) / Math.tan(hfov / 2) * near, dist(hi - lo));
       tg = new THREE.Vector3(mid.x, (lo + hi) / 2, mid.z);
       /* back until the picture this very camera gives has both heads and shoulders in it */
-      const marks = [o, other].flatMap(bodyMarks), roll = opts.roll != null ? opts.roll : camState.roll;
-      for (let i = 0; i < 100; i++) { p = mid.clone().addScaledVector(perp, d); p.y = mid.y + 0.8 * He2; if (allSeen({ p, tg, f, roll }, marks)) break; d *= 1.03; }
+      const marks = [o, other].flatMap(bodyMarks), roll = opts.roll != null ? opts.roll : camState.roll; let fit = false;
+      for (let i = 0; i < 100 && !fit; i++) { p = mid.clone().addScaledVector(perp, d); p.y = mid.y + 0.8 * He2; fit = allSeen({ p, tg, f, roll }, marks); d *= 1.03; }
+      if (!fit) return { err: o.name + ' and ' + other.name + " don't fit in one picture with this lens" };
     }
   }
   return { o, p: p.toArray(), tg: tg.toArray() };
@@ -10471,19 +10474,30 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
    measured, with everybody where they are at the playhead */
 const headOf = o => { const v = views.get(o.id), [x, y, z] = shownObj(o, T).p; if (!v || !v.person) return [x, personGeom(o).headY, z]; v.person.head.updateWorldMatrix(true, false); return [x, v.person.head.matrixWorld.elements[13], z]; }, less = (a, b) => a.map((v, i) => r4(v - b[i])), dirOf = e => { const d = less(e.tg, e.p), n = Math.hypot(...d) || 1; return d.map(v => r4(v / n)); };
 /* e: the camera in the world, the people as they are at the playhead */
-function angleOf(face, near, e) { const n = headOf(near); return { face: face.id, near: near.id, f: r4(e.f), eye: less(e.p, n), to: less(headOf(face), n), dir: dirOf(e) }; }
+function angleOf(face, near, e) { const n = headOf(near); return { face: face.id, near: near.id, f: r4(e.f), eye: less(e.p, n), to: less(headOf(face), n), dir: dirOf(e), roll: r4(e.roll || 0) }; }
 /* after a framing (before its undo step): over near's shoulder on face, or another kind of framing (near: null) */
 function setAngle(face, near) {
   onPicture(() => { if (near) state.camera.over = angleOf(getObj(face), getObj(near), evalCam(T)); else delete state.camera.over; }); aside = ''; if (near) shotPerson = face; propsDirty = true;
 }
 const pairOf = A => [A.face, A.near].map(id => { const o = getObj(id); return o && o.type === 'person' && o.visible !== false ? o : null; });
-/* does this camera (in the world, at the playhead) show that angle? */
-function showsAngle(A, e) {
-  const [F, N] = pairOf(A); if (!F || !N) return false; const now = angleOf(F, N, e);
-  return dist3(now.eye, A.eye) < 0.15 && dist3(now.to, A.to) < 0.15 && dist3(now.dir, A.dir) < 0.1 && Math.abs(now.f / A.f - 1) < 0.1;
+/* does this camera (in the world, at the playhead) show that angle? t: at another moment, before anything is posed for it: all but the heights of the heads */
+function showsAngle(A, e, t = null) {
+  const [F, N] = pairOf(A); if (!F || !N) return false; let n, f; if (t == null) { n = headOf(N); f = headOf(F); } else { n = shownObj(N, t).p.slice(); f = shownObj(F, t).p.slice(); n[1] = e.p[1] - A.eye[1]; f[1] = n[1] + A.to[1]; }
+  return dist3(less(e.p, n), A.eye) < 0.15 && dist3(less(f, n), A.to) < 0.15 && dist3(dirOf(e), A.dir) < 0.1 && Math.abs(e.f / A.f - 1) < 0.1 && Math.abs((((e.roll || 0) - (A.roll || 0)) % 360 + 540) % 360 - 180) < 6;
 }
-/* a framing that goes on to another camera (a new shot, the video, a picture) takes its angle along only while it shows it */
-const takeAngle = (to, A, e) => { if (A && showsAngle(A, e)) to.over = clone(A); else delete to.over; };
+/* The one place that decides whether an angle stays: at each undo step (pushHistory), on the finished camera, whatever changed it. It stays while some frame of the shot shows it, else
+   it goes. So whoever makes a camera from another one simply takes the mark along. Both the video's camera and the picture's; another shot's when it is opened (switchShot is a step too) */
+let angleAt = 0; /* where one was last found: looked at first */
+function settleAngles() {
+  const own = picPose(), fps = state.settings.fps, now = T, l = [[own, f => f()], [state.camera, videoCam]].filter(([c]) => c && c.over && pairOf(c.over).every(Boolean)); if (!l.length) return; /* (somebody hidden for a while: it waits) */
+  const stays = A => {
+    const sure = t => { T = t; applyAll(t); return showsAngle(A, evalCam(t)) && ((angleAt = t), true); };
+    if (sure(now) || (angleAt <= lastT() && sure(angleAt))) return true;
+    for (let i = 0, n = Math.round(lastT() * fps); i <= n; i++) if (showsAngle(A, evalCam(i / fps), i / fps) && sure(i / fps)) return true;
+    return false;
+  };
+  syncScene(); try { for (const [c, see] of l) if (!see(() => stays(c.over))) { delete c.over; propsDirty = true; } } finally { T = now; applyAll(now); }
+}
 /* The panel's two people are never kept beside the camera: they are its mark (angleNow), so undo, another shot, a preview or a cancelled question can't leave others there.
    aside: the mark that waits while Frame with camera is about somebody else; over as soon as another shot, take or project shows (loadShot, loadScene, newTake, restore, replaceProject) */
 let aside = '';
@@ -10500,7 +10514,7 @@ function canReverse() {
   if (isStill() || playing || rec || exporting || selected === 'export' || lineOn() || pathMode || placing || askShows() || aiPreview || looking !== null || !otsShows()) return false;
   /* another shot already shows what it would make: a second one would only copy it */
   const key = [editRev, T, camShot()].join('|'), rest = (state.shots || []).filter(x => x.id !== camShot());
-  if (otherWay.key !== key) { const A = angleNow(), q = rest.length ? planBack(A) : null, B = q && !q.err ? angleOf(q.o, getObj(q.over), { ...q, f: camState.f }) : null; otherWay = { key, is: !!B && rest.some(x => { const e = camOfShot(x); return !!e && showsAngle(B, e); }) }; }
+  if (otherWay.key !== key) { const A = angleNow(), q = rest.length ? planBack(A) : null, B = q && !q.err ? angleOf(q.o, getObj(q.over), { ...q, f: camState.f, roll: camState.roll }) : null; otherWay = { key, is: !!B && rest.some(x => { const e = camOfShot(x); return !!e && showsAngle(B, e); }) }; }
   return !otherWay.is;
 }
 function angleOffer(camera, x, width, top) {
@@ -10601,7 +10615,7 @@ function useForVideo(at = null) {
       const c = state.camera; clearKeySel();
       if (where === 'lens') { const p = pickedMove(c); scaleLens(c, w.f / evalCamRaw(t0).f); if (p) c.move.sig = moveSig(c.keys); editRev++; said.push(Math.round(w.f) + ' mm for the whole ' + (one ? 'shot' : 'move')); }
       else if (where) {
-        if (where === 'whole') for (const k of RIG) c[k] = own[k]; frameIn(where, w); { const t = frameTime(where), back = T; T = t; applyAll(t); takeAngle(c, own.over, evalCam(t)); T = back; applyAll(back); } said.push('this framing' + (d.lens ? ' and lens' : '') + (one ? '' : FRAME_AT[where]));
+        if (where === 'whole') for (const k of RIG) c[k] = own[k]; frameIn(where, w); if (own.over) c.over = clone(own.over); else delete c.over; said.push('this framing' + (d.lens ? ' and lens' : '') + (one ? '' : FRAME_AT[where]));
         const o = subject(); if (where !== 'whole') after.push(o ? frameKept(own.lookAtId) : own.lookAtId ? ' Keep in frame stays with the picture.' : '');
       }
       if (focus === 'use') { delete c.pulls; delete c.fds; setFocusStart(sharp); said.push('this focus' + (n || (where && where !== 'whole' && !one) ? ' for the whole shot' : '')); }
@@ -10948,7 +10962,7 @@ function focusSel() {
   if (view === 'camera') return; /* (the shot's own picture is never moved by it) */
   let c = null, rad = 2;
   if (selected === 'camera' || selected === 'target') { c = new THREE.Vector3().fromArray(selected === 'camera' ? camState.p : camState.tg); }
-  else if (selected && views.get(selected)) { const bb = new THREE.Box3().setFromObject(views.get(selected).group); const sph = bb.getBoundingSphere(new THREE.Sphere()); c = sph.center; rad = Math.max(0.6, sph.radius); }
+  else if (selected && views.get(selected)) { const bb = new THREE.Box3(); for (const id of new Set([selected, ...selIds])) if (views.get(id)) bb.union(new THREE.Box3().setFromObject(views.get(id).group)); const sph = bb.getBoundingSphere(new THREE.Sphere()); c = sph.center; rad = Math.max(0.6, sph.radius); }
   if (!c) return; const { w, h: hh } = viewRects(vpEl.clientWidth, vpEl.clientHeight).work, narrow = Math.min(1, 1.25 * w / hh); /* (both views are measured by their height, with half as much again round the thing: in a narrow half the width decides, with a smaller edge) */
   if (view === 'top') { topControls.target.set(c.x, 0, c.z); topCam.position.set(c.x, topCam.position.y, c.z); topCam.zoom = clamp(TOP_HALF * narrow / (rad * 1.6), topControls.minZoom, topControls.maxZoom); topCam.updateProjectionMatrix(); followDrop(); requestRender(); return; }
   const dir = edCam.position.clone().sub(edControls.target).normalize();
@@ -17053,6 +17067,8 @@ function aiPlan(t, area, paths = true) {
 }
 /* the camera at 0 s in the world, unmoved by Handheld or Natural motion (screen sides and facing the camera) */
 function aiCamAt0() { const k = evalCamRaw(0), s = subject(); return { p: camToWorld(k.p, 0), tg: s ? aimPoint(s, 0) : camToWorld(k.tg, 0) }; }
+/* the first of these people the picture can't show, in words; null: all of them show */
+const aiHidden = l => { const q = l.find(q => !(q.visible !== false && views.get(q.id) && views.get(q.id).group.visible)); return q ? { err: q.name + ' is hidden in this shot' } : null; };
 /* set_camera's framing by goal (engine.js checks the input; at gl.t, like aiPlanShot): planShot's camera for the size from the side, height and
    distance asked, then aimed exactly (SOLVE.aimFor, no roll) so the person's eyes land at (place, eyesAt) % of the frame; one left out stays
    where planShot's own aim puts them. With others to keep in the frame it steps back until everyone fits. { p, tg } in the world, or { err } */
@@ -17061,8 +17077,7 @@ function aiFrameGoal(gl) {
   try {
     T = clamp(gl.t || 0, 0, lastT()); syncScene(); applyAll(T); scene.updateMatrixWorld(true);
     const o = getObj(gl.pid); if (!o) return { err: 'Add a person first' };
-    const shown = q => q.visible !== false && views.get(q.id) && views.get(q.id).group.visible;
-    for (const q of [o, ...(gl.with || []).map(id => getObj(id)).filter(Boolean)]) if (!shown(q)) return { err: q.name + ' is hidden in this shot' };
+    const no = aiHidden([o, ...(gl.with || []).map(id => getObj(id)).filter(Boolean)]); if (no) return no;
     const geo = personGeom(o), rig = aiRig(o.id), eye = rig ? rig.eye.toArray() : [geo.P.x, geo.headY, geo.P.z];
     const ht = gl.height === 'eye' ? eye[1] : gl.height === 'low' ? geo.P.y + 0.5 : gl.height === 'high' ? geo.top + 0.8 : gl.height;
     const base = planShot(gl.kind, o.id, gl.f, evalCam(T).p, { side: gl.side, dist: gl.dist, height: ht });
@@ -17092,6 +17107,7 @@ function aiMatch(m) {
   const keep = T;
   try {
     T = clamp(m.t || 0, 0, lastT()); syncScene(); applyAll(T); scene.updateMatrixWorld(true); /* the rigs' world points as posed now */
+    const no = aiHidden(m.people.map(q => getObj(q.id))); if (no) return no;
     const ar = arOf(state.settings.aspect), now = evalCam(T), pts = [], labels = [];
     let C = [0, 0, 0], span = null;
     for (const q of m.people) {
@@ -17114,9 +17130,9 @@ function aiMatch(m) {
     return { p: r.cam.p.map(r4), tg: r.cam.p.map((v, i) => r4(v + B.f[i] * dd)), f: r4(r.cam.f), miss: r.miss.map((x, i) => ({ what: labels[i], pct: x })), hz: r.hzMiss, worst: r.worst };
   } finally { T = keep; applyAll(T); }
 }
-function aiPlanShot(kind, pid, f, over, t = 0, roll = null) {
+function aiPlanShot(kind, pid, f, over, t = 0, roll = 0) {
   const keep = T; T = clamp(t, 0, lastT()); syncScene(); applyAll(T);
-  try { const e = evalCam(T); return planShot(kind, pid, f, e.p, { over, roll: roll != null ? roll : e.roll }); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
+  try { return planShot(kind, pid, f, evalCam(T).p, { over, roll }); } finally { T = keep; applyAll(T); } /* the answer's own camera, never the one on screen */
 }
 function aiAttach(o, pid) { const keep = T; T = 0; try { return attachTo(o, pid); } finally { T = keep; } }
 /* ---- memory between chats (step 4; spec docs/superpowers/specs/2026-12-08-ai-memory-design.md) ----

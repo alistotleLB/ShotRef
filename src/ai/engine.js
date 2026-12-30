@@ -1683,6 +1683,7 @@ export function createEngine(host) {
       if (subj) bad('A framing goal or a match sets the aim itself: leave look_at out.');
       if (roll != null) bad('A framing goal or a match keeps the horizon level: leave roll out.');
     }
+    const bank = goal || match != null ? 0 : roll == null ? prevCam().roll || 0 : fin(roll) ? clamp(roll, -90, 90) : bad('roll is degrees.'); /* the one roll it is planned with and gets */
     let pos = position, aimV = aim, aimIt = aim_item, f = lens, size = null, who = null, near = null, words = '', solved = null;
     if (match != null) {
       if (position != null || shot_size != null || person != null || goal || aim != null || aim_item != null) bad('match goes on its own (lens may keep a lens): leave position, aim, shot_size, person and the framing fields out.');
@@ -1736,11 +1737,11 @@ export function createEngine(host) {
         pos = r.p; aimV = r.tg; solved = 'goal'; if (r.stepped) words = ' Stepped back to fit everyone in.';
       } else {
         const ov = over == null ? null : kind !== 'ots' ? bad('over goes with shot_size "ots".') : find(over, 'person whose shoulder it is'); if (ov && (ov.type !== 'person' || ov.id === who.id)) bad('over is another person than the one the shot shows.');
-        const r = R.planShot(kind, who.id, fl, ov && ov.id, t, fin(roll) ? clamp(roll, -90, 90) : null); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; near = r.over; }
+        const r = R.planShot(kind, who.id, fl, ov && ov.id, t, bank); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; near = r.over; }
       aimIt = null;
     } else if (person != null) bad('person goes with shot_size or a framing goal (side, height, distance, place, eyes_at, with).');
     if (subj && (aim != null || aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out.');
-    const b = camPose({ position: pos, aim: aimV, aim_item: aimIt != null ? aimIt : aimV == null && subj ? subj.id : null, lens: f, roll }, prevCam(), t);
+    const b = camPose({ position: pos, aim: aimV, aim_item: aimIt != null ? aimIt : aimV == null && subj ? subj.id : null, lens: f, roll: bank }, prevCam(), t);
     return { b, size, who, near, words, solved };
   }
   /* where each person lands and the framing problems for a still camera, measured without a picture (the numbers a look gives) */
