@@ -45,7 +45,7 @@ import { normalizeKit, kitSize } from '../kits.js';
 import { ROAD_MIN, ROAD_MAX } from '../project.js';
 import * as ARR from './arrange.js';
 import * as ROUTE from './route.js';
-import { linkPulls, fitPull } from '../focus.js';
+import { linkPulls, fitPulls } from '../focus.js';
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const fin = v => typeof v === 'number' && Number.isFinite(v);
@@ -261,7 +261,7 @@ export function createEngine(host) {
     delete c.focusOn; delete c.pulls; delete c.fds; if (srcs[0].src != null && !srcs.some(k => typeof k.src === 'string')) return;
     c.pulls = []; if (typeof srcs[0].src === 'string') c.focusOn = srcs[0].src;
     if (srcs[0].src == null) dofOf().auto = true; /* (sharp where it aims, until the first key that says otherwise) */
-    srcs.forEach((k, i) => { if (i && k.src !== srcs[i - 1].src) c.pulls.push({ from: srcs[i - 1].src, to: k.src, t: srcs[i - 1].t, d: r4(k.t - srcs[i - 1].t) }); }); linkPulls(c);
+    srcs.forEach((k, i) => { if (i && k.src !== srcs[i - 1].src) c.pulls.push({ from: srcs[i - 1].src, to: k.src, t: srcs[i - 1].t, d: r4(k.t - srcs[i - 1].t) }); }); c.pulls = fitPulls(c.pulls, { fps: host.fps(), end: (Math.max(2, Math.round(host.duration() * host.fps())) - 1) / host.fps() }); linkPulls(c); /* (there by the last frame, also when the last key is at the shot's end) */
   }
   /* a preset move (the Move tab's): from the camera as it is now, over the whole shot; a mounted camera stays mounted */
   function presetMove({ keys, feel, preset, strength, subj, follow, lagV }) {
@@ -386,7 +386,7 @@ export function createEngine(host) {
     }
     for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
     const r0 = w0.r;
-    o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
+    host.keepGait(o, () => { o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; }); });
     o.base = { p: o.keys[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
     if (o.type !== 'person' && points.some(q => isObj(q) && fin(q.y))) o.opts.free = true; /* given heights: it floats there, as add_items does (people stay on the floor) */
     if (o.type === 'person') {
@@ -720,7 +720,7 @@ export function createEngine(host) {
     }
     const end = ts[ts.length - 1];
     if (end > host.duration() + 1e-6) bad('At ' + fmt(v) + ' m/s ' + o.name + "'s path ends at " + fmt(Math.round(end * 100) / 100) + ' s, after the shot ends (' + fmt(host.duration()) + ' s): make the shot longer with set_scene, or go faster.');
-    ks.forEach((k, i) => { k.t = ts[i]; });
+    host.keepGait(o, () => ks.forEach((k, i) => { k.t = ts[i]; })); /* (an animal's leg at another pace: Words says how it goes now) */
     const gk = o.type === 'person' ? (own(host.POSES, o.opts.pose) || {}).gait : null, runs = v > 2.6 && gk === 'walk', walks = v < 2 && gk === 'run'; /* (walk+wave, walkphone… by their gait) */
     const par = o.parent ? S().objects.find(x => x.id === o.parent) : null;
     return 'path retimed to ' + fmt(v) + ' m/s' + (par ? ' relative to ' + par.name + ' (it rides with it)' : '') + (v !== r4(sp) ? (sp < v ? ' (the least is 0.3)' : ' (the most is ' + top + ')') : '') + ', ' + fmt(ts[0]) + ' to ' + fmt(Math.round(end * 100) / 100) + ' s'
@@ -1334,7 +1334,8 @@ export function createEngine(host) {
         if (!Array.isArray(pulls) || pulls.length > 12) bad('pulls is a list of at most 12 focus changes ([] removes them).');
         const end = host.duration(), fps = host.fps(), last = (Math.max(2, Math.round(end * fps)) - 1) / fps; /* (there by the last frame, as in the panel) */
         list = pulls.map(p => { if (!isObj(p) || !fin(p.t) || p.t < 0 || p.t >= end) bad('Each focus change needs to (an item) and t between 0 and ' + fmt(end) + ' s.'); if (p.over != null && !(fin(p.over) && p.over > 0)) bad('over is how many seconds the change takes.');
-          const [t, d] = fitPull(p.t, p.over == null ? 0.5 : p.over, { fps, end: last }); return { from: null, to: sits(find(p.to, 'item to focus on')).id, t, d }; });
+          return { from: null, to: sits(find(p.to, 'item to focus on')).id, t: p.t, d: p.over == null ? 0.5 : p.over }; });
+        list = fitPulls(list, { fps, end: last });
       }
       if (item) { const ts = c.keys.length ? c.keys.map(k => k.t) : [moment()]; if (ts.every(t => R.focus.behind(item.id, t))) bad(item.name + ' is behind the camera at ' + fmt(ts[0]) + ' s, so it cannot be in focus there.'); }
       const d = dofOf();

@@ -11,7 +11,7 @@ The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the revi
 - **View and Preferences** (18, 28–32). In split view the panels fold to leave room for the shot. View groups zoom, reset, camera placement and snapping. Item controls avoid names and the camera picture. Find a model steps aside while you place a model. The gear opens Preferences directly. Find the car chase demo in Help or at the start.
 - **Reverse angle** (idea 6). After framing over a shoulder, choose Now the other way to add the reverse shot on the same side of the line between the two people.
 
-- **Shot length** (2, 40): with something moving in the shot, a new length asks "Add time at the end" or "Stretch everything", the same with several shots and in the box. Undo names it. What a shorter shot hides stays in step, and the prompt and Words leave it out.
+- **Shot length** (2, 40): with something moving in the shot, a new length asks "Add time at the end" or "Stretch everything", the same with several shots and in the box. Undo names it. What a shorter shot hides stays in step and stays hidden, also at another frame rate, and the prompt and Words leave it out.
 - **Sitting and talking** (1): somebody who sits stays in the seat while they talk, wave, point or phone. Words and the video prompt say so.
 - **Walks and seats** (7, 41, 42): a walk to a chair goes round to its front. Move the arrival and the sitting down moves along. Turn or move a chair, sofa or bed and whoever sits on it goes with it, also when it is attached to something that you move. A locked person stays, and the message says so.
 - **Walk and Run ask where to** (10, 38): from the Pose list too. Walking on the spot is in Advanced and in the menu of the dotted word, and Check my shot points it out.
