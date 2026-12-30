@@ -386,7 +386,7 @@ export function createEngine(host) {
     }
     for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t < 0.5 / fps) bad('Two points share the time ' + fmt(pts[i].t) + ' s.');
     const r0 = w0.r;
-    o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; });
+    host.keepGait(o, () => { o.keys = pts.map(q => { const l = host.localPose(o, { p: q.p, r: [r0[0], fin(q.turn) ? yawOf(q.turn) : r0[1], r0[2]], s: o.base.s.slice() }, q.t); return { t: q.t, p: l.p.map(r4), r: l.r.map(r4), s: o.base.s.slice() }; }); });
     o.base = { p: o.keys[0].p.slice(), r: o.keys[0].r.slice(), s: o.base.s.slice() };
     if (o.type !== 'person' && points.some(q => isObj(q) && fin(q.y))) o.opts.free = true; /* given heights: it floats there, as add_items does (people stay on the floor) */
     if (o.type === 'person') {
@@ -720,7 +720,7 @@ export function createEngine(host) {
     }
     const end = ts[ts.length - 1];
     if (end > host.duration() + 1e-6) bad('At ' + fmt(v) + ' m/s ' + o.name + "'s path ends at " + fmt(Math.round(end * 100) / 100) + ' s, after the shot ends (' + fmt(host.duration()) + ' s): make the shot longer with set_scene, or go faster.');
-    ks.forEach((k, i) => { k.t = ts[i]; });
+    host.keepGait(o, () => ks.forEach((k, i) => { k.t = ts[i]; })); /* (an animal's leg at another pace: Words says how it goes now) */
     const gk = o.type === 'person' ? (own(host.POSES, o.opts.pose) || {}).gait : null, runs = v > 2.6 && gk === 'walk', walks = v < 2 && gk === 'run'; /* (walk+wave, walkphone… by their gait) */
     const par = o.parent ? S().objects.find(x => x.id === o.parent) : null;
     return 'path retimed to ' + fmt(v) + ' m/s' + (par ? ' relative to ' + par.name + ' (it rides with it)' : '') + (v !== r4(sp) ? (sp < v ? ' (the least is 0.3)' : ' (the most is ' + top + ')') : '') + ', ' + fmt(ts[0]) + ' to ' + fmt(Math.round(end * 100) / 100) + ' s'

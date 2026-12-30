@@ -29119,7 +29119,7 @@ check('UX2 round 2 lens: a lens for the whole move never passes the lens limit b
   const lenses = p => p.evaluate(() => { const S = window.__shotref; return Array.from({ length: 120 }, (_, i) => S.evalCam(i / 24).f); }), far = l => l.reduce((b, f, i) => (Math.abs(f - 40) > Math.abs(l[b] - 40) ? i : b), 0);
   let p = await cam2Open(open, { keys: way(10) }, 'lens'); const set = f => p.evaluate(f => window.__shotref.cam2.setLens(f, true), f).then(() => settle(p, 200)); ok(Math.max(...await lenses(p)) > 49, 'set-up');
   await set(100); let t = await toastText(p); ok(/^100 mm here\. The zoom is kept\./.test(t), 'a zoom between the stops counts: ' + t); await set(300); let l = await lenses(p); t = await toastText(p); ok(Math.max(...l) <= 300.001 && Math.min(...l) >= 299, 'at most 300 mm: ' + Math.max(...l)); ok(/^300 mm for the whole move, as far as the lens can\./.test(t), t); noErrors(p);
-  p = await cam2Open(open, { keys: way(-10) }, 'lens'); const i = far(await lenses(p)); await p.evaluate(t => window.__shotref.setT(t), i / 24); await settle(p, 200); await set(300); const now = (await cam2Now(p)).e.f; t = await toastText(p); ok(t.startsWith(Math.round(now) + ' mm here'), Math.round(now) + ' mm at the playhead: ' + t); ok(Math.abs(now - 300) < 0.5 || /as far as the lens can/.test(t), t); noErrors(p);
+  p = await cam2Open(open, { keys: way(-10) }, 'lens'); const i = far(await lenses(p)); await p.evaluate(t => window.__shotref.setT(t), i / 24); await settle(p, 200); await set(300); const now = (await cam2Now(p)).e.f; t = await toastText(p); ok(/^\d+ mm (here|for the whole move)/.test(t) && parseInt(t) === Math.round(now), Math.round(now) + ' mm at the playhead: ' + t); ok(Math.abs(now - 300) < 0.5 && /as far as the lens can/.test(t), t); /* (round 3, A11: 300 is what was asked for, so 300 it is; it was 200, with a message that said so) */ noErrors(p);
   p = await cam2Open(open, { keys: way(-10) }, 'lens'); await set(10); l = await lenses(p); ok(Math.min(...l) >= 7.999, 'and never under 8 mm: ' + Math.min(...l)); noErrors(p);
 });
 /* end of UX review round 2: Still */
@@ -29315,3 +29315,111 @@ check('UX2 round 2 focus: Preview of a focus change ends inside the shot after a
   const start = async () => { await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; S.setT((Math.round(s.duration * s.fps) - 1) / s.fps); }); await p.click('[data-role=pull-preview]'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.playing), 'setup: it plays'); }, end = async what => { await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 6000 }).catch(() => {}); const r = await p.evaluate(() => [window.__shotref.playing, window.__shotref.T, window.__shotref.state.settings.fps]); ok(!r[0] && r[1] <= await r1Last(p) + 1e-6 && Math.abs(r[1] * r[2] - Math.round(r[1] * r[2])) < 1e-6, what + ': ' + r + ' / ' + await r1Last(p)); };
   await start(); await p.evaluate(() => window.__shotref.setFps(24)); await end('another frame rate'); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 3; S.changed(true, true); S.state.settings.duration = 9; S.changed(true, true); }); await start(); await p.evaluate(() => window.__shotref.undo()); await end('Undo'); await start(); await p.evaluate(() => window.__shotref.newProject(true)); await settle(p, 300); if (await p.isVisible('#mConfirm')) await p.click('#cfYes').catch(() => {}); await settle(p, 300); await end('a new project'); noErrors(p);
 });
+
+/* ==== UX review round 3: rest ==== */
+const r3Says = p => p.evaluate(() => window.__shotref.ask.lines().filter(l => l.kind === 'path').map(l => l.parts.map(x => x.text || x).join('')).join(' | '));
+const r3Field = (p, label, v) => p.evaluate(([label, v]) => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === label), i = r.querySelector('input'); i.value = v; i.dispatchEvent(new Event('change')); }, [label, v]).then(() => settle(p, 250));
+/* a GLB with one cube of 1 m, `node` merged into its node; at: where it is repeated (EXT_mesh_gpu_instancing); morph: a shape that makes it wider by 1 m, this much of it */
+const r3Cube = (node = {}, { at = null, morph = null } = {}) => {
+  const pos = [], idx = []; for (let i = 0; i < 8; i++) pos.push(i & 1 ? 0.5 : -0.5, i & 2 ? 1 : 0, i & 4 ? 0.5 : -0.5);
+  for (const [a, b, c, d] of [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]) idx.push(a, c, b, a, d, c);
+  const F = a => Buffer.from(new Float32Array(a).buffer), parts = [F(pos), Buffer.from(new Uint32Array(idx).buffer)], acc = [{ bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [-0.5, 0, -0.5], max: [0.5, 1, 0.5] }, { bufferView: 1, componentType: 5125, count: 36, type: 'SCALAR' }];
+  const mesh = { primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }, more = {}; let n = { mesh: 0, ...node };
+  if (at) { parts.push(F(at.flat())); acc.push({ bufferView: 2, componentType: 5126, count: at.length, type: 'VEC3' }); n.extensions = { EXT_mesh_gpu_instancing: { attributes: { TRANSLATION: 2 } } }; more.extensionsUsed = ['EXT_mesh_gpu_instancing']; }
+  if (morph != null) { parts.push(F(pos.map((v, i) => (i % 3 ? 0 : v)))); acc.push({ bufferView: 2, componentType: 5126, count: 8, type: 'VEC3', min: [-0.5, 0, 0], max: [0.5, 0, 0] }); mesh.primitives[0].targets = [{ POSITION: 2 }]; mesh.weights = [morph]; }
+  let o = 0; const views = parts.map(b => { const v = { buffer: 0, byteOffset: o, byteLength: b.length }; o += b.length; return v; }), bin = Buffer.concat(parts), u = (...n) => Buffer.from(new Uint32Array(n).buffer);
+  let J = Buffer.from(JSON.stringify({ asset: { version: '2.0' }, ...more, scene: 0, scenes: [{ nodes: [0] }], nodes: [n], meshes: [mesh], buffers: [{ byteLength: bin.length }], bufferViews: views, accessors: acc })); J = Buffer.concat([J, Buffer.alloc((4 - J.length % 4) % 4, 32)]);
+  return Buffer.concat([u(0x46546C67, 2, 28 + J.length + bin.length), u(J.length, 0x4E4F534A), J, u(bin.length, 0x004E4942), bin]);
+};
+check('UX2 round 3 rest: W held while another shot, take, mode, undo or project comes on screen steers only the camera it began on, until it is pressed again (A1, S7)', async ({ open }) => {
+  const cam = p => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state.camera, S.state.stillCams || null]); });
+  for (const how of ['shot', 'new shot', 'take', 'new take', 'still', 'undo', 'open']) {
+    const p = await cam2Open(open, {}); const file = await p.evaluate(() => window.__shotref.projectText());
+    await p.evaluate(how => { const S = window.__shotref; if (how === 'shot' || how === 'undo') { S.newShot(false); S.state.camera.base.p = [5, 1.6, 9]; S.changed(true, true); } if (how === 'take') { S.newTake(); } S.setView('camera'); document.activeElement && document.activeElement.blur(); }, how); await settle(p, 400);
+    const z0 = (await cam2Now(p)).e.p, n0 = (await cam2Now(p)).n; await p.keyboard.down('w'); await settle(p, 250); ok(cam2Dist((await cam2Now(p)).e.p, z0) > 0.05, how + ', setup: it steers'); let left = null;
+    if (how === 'shot') left = await p.evaluate(() => { const S = window.__shotref, id = S.state.shotId; S.switchShot(S.state.shots[0].id); return id; });
+    else if (how === 'new shot') await p.evaluate(() => window.__shotref.newShot(false));
+    else if (how === 'take') await p.evaluate(() => { const S = window.__shotref; S.switchTake(S.state.takes.find(t => t.id !== S.state.takeId).id); });
+    else if (how === 'new take') await p.evaluate(() => window.__shotref.newTake());
+    else if (how === 'still') await p.evaluate(() => window.__shotref.still.set(true));
+    else if (how === 'undo') await p.evaluate(() => window.__shotref.undo());
+    else { await openFile(p, 'again.shotref', file); await p.evaluate(() => { window.__shotref.setView('camera'); document.activeElement && document.activeElement.blur(); }); }
+    const was = await cam(p); await settle(p, 200); await p.keyboard.down('w'); await settle(p, 200); await p.keyboard.down('w'); await settle(p, 200); /* (held down: the keyboard repeats it) */
+    ok(await cam(p) === was, how + ': the camera that came moved along: ' + was + ' ' + await cam(p)); await p.keyboard.up('w'); await settle(p, 150); ok(await cam(p) === was, how + ': nor when it is let go');
+    if (left) ok(await p.evaluate(([id, z]) => Math.hypot(...window.__shotref.state.shots.find(s => s.id === id).camera.base.p.map((v, i) => v - z[i])) > 0.05, [left, z0]), 'the shot it was steered on keeps it');
+    if (how === 'undo') { const c = await cam2Now(p); ok(cam2Dist(c.e.p, z0) < 1e-6 && c.n === n0, 'one undo takes the steering back: ' + JSON.stringify([c.e.p, z0, c.n, n0])); }
+    if (how !== 'open') { const a = (await cam2Now(p)).e.p; await p.keyboard.down('w'); await settle(p, 250); await p.keyboard.up('w'); await settle(p, 150); ok(cam2Dist((await cam2Now(p)).e.p, a) > 0.05, how + ': pressed again it steers'); }
+    noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: another start or end of a walk never takes what comes after it past what a file keeps (A4, S2)', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }]), times = async () => { await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.select(S.state.objects[0].id, 'single'); }); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); const b = p.locator('#props [data-role=walk-times] button'); if (await b.getAttribute('aria-expanded') !== 'true') await b.click(); await settle(p, 250); };
+  const look = () => p.evaluate(() => { const S = window.__shotref, o = S.state.objects[0], n = S.normalize(JSON.parse(S.projectText())).state.objects[0], f = q => [q.keys.map(k => +k.t.toFixed(3)), (q.acts || []).map(a => a.pose + ' ' + +a.t.toFixed(3))]; return { now: f(o), again: f(n), last: (S.state.settings.duration * 24 - 1) / 24 }; });
+  await r2Path(p, 'Man 1', [r2Key(0, 0), r2Key(2, 3)], { acts: [{ t: 300, pose: 'talk' }, { t: 599, pose: 'wave' }] }); await times(); await r3Field(p, 'Ends at', '4.5'); let r = await look();
+  ok(r.now[0][1] === 4.5 && r.now[1].length === 2 && canon(r.again) === canon(r.now), 'Ends at: ' + JSON.stringify(r)); ok(parseFloat(r.now[1][1].slice(5)) > parseFloat(r.now[1][0].slice(5)) + 1, 'in their order: ' + JSON.stringify(r.now));
+  await r2Path(p, 'Man 1', [r2Key(0, 0), r2Key(300, 30), r2Key(599, 60)], { acts: [{ t: 599.5, pose: 'wave' }] }, 120); await times(); await r3Field(p, 'Starts at', '5'); r = await look();
+  ok(r.now[0].length === 3 && r.now[0][0] === 5 && r.now[1].length === 1 && canon(r.again) === canon(r.now), 'Starts at: ' + JSON.stringify(r)); ok(r.now[0][1] > r.last && r.now[0][2] > r.now[0][1], 'hidden stays hidden');
+  /* one that fits is moved as it is */
+  await r2Path(p, 'Man 1', [r2Key(0, 0), r2Key(2, 3)], { acts: [{ t: 100, pose: 'wave' }] }, 8); await times(); await r3Field(p, 'Starts at', '3'); r = await look(); ok(r.now[0].join() === '3,5' && r.now[1][0] === 'wave 103', 'one that fits: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 round 3 rest: a lens for a move with a kept way is the lens you get, also past what the lens can, and the same again changes nothing (A11, S9)', async ({ open }) => {
+  const z = [0, 0, 0, 0, 0, 0], way = (f, add) => { const k = cam2Keys(f, f).map(x => ({ ...x, sp: 1 })); k[0].way = { id: 1, d: [[0, ...z, 0, 0, 0], [0.5, ...z, add, 3, 0], [1, ...z, 0, 0, 0]] }; k[1].wayIn = 1; return k; };
+  const lens = p => p.evaluate(() => { const S = window.__shotref; return S.evalCam(S.T).f; }), all = p => p.evaluate(() => { const S = window.__shotref; return Array.from({ length: 120 }, (_, i) => S.evalCam(i / 24)).map(e => [e.f, e.roll]); });
+  for (const at of [2.5, 1.7]) {
+    let p = await cam2Open(open, { keys: way(40, -10) }, 'lens'); const set = f => p.evaluate(f => window.__shotref.cam2.setLens(f, true), f).then(() => settle(p, 200)); await p.evaluate(t => window.__shotref.setT(Math.round(t * 24) / 24), at); await settle(p, 200); const roll = (await all(p)).map(x => x[1]);
+    await set(300); ok(near2(await lens(p), 300, 0.1), at + ' s, 300 mm: ' + await lens(p)); await set(300); ok(near2(await lens(p), 300, 0.1), at + ' s, 300 mm again: ' + await lens(p)); await set(100); ok(near2(await lens(p), 100, 0.1), at + ' s, and 100 mm: ' + await lens(p)); ok((await all(p)).every((x, i) => near2(x[1], roll[i], 0.02)), 'the tilt on the way stays'); noErrors(p); await p.close();
+    p = await cam2Open(open, { keys: way(290, 40) }, 'lens'); await p.evaluate(t => window.__shotref.setT(Math.round(t * 24) / 24), at); await settle(p, 200); await p.evaluate(() => { const S = window.__shotref; for (const f of [280, 240, 220]) S.cam2.setLens(f, false); }); await set(200); const t = await toastText(p), l = (await all(p)).map(x => x[0]);
+    ok(near2(await lens(p), 200, 0.1) && /^200 mm/.test(t), at + ' s, 200 mm: ' + await lens(p) + ' ' + t); ok(Math.max(...l) < 200.5 && Math.min(...l) > 193, 'and nowhere longer than what was seen: ' + [Math.min(...l), Math.max(...l)]);
+    await p.evaluate(() => window.__shotref.undo()); await cam2Mode(p, true); await cam2Lens(p, '85mm'); await camTab(p, 'Shot'); await p.click('[data-role=picture-own] button:text-is("Use it for the video too")'); await settle(p, 300); await cam2Mode(p, false); ok(near2(await lens(p), 85, 0.1), 'Use it for the video too: ' + await lens(p)); noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: an answer keeps the moment it was asked about, for Try again and when an undo brings another shot (A12, S8)', async ({ open }) => {
+  let p = await r2Open(open, { keys: cam2Keys() }, 'shot', r2Walk); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200); let was = await r1Video(p);
+  await p.evaluate(async () => { const S = window.__shotref; let n = 0; const ag = S.ai.agentWith(async () => (++n === 2 ? { ok: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'a', name: 'set_camera', input: { shot_size: 'medium', person: 'Man 1' } }] } } : { ok: true, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done' }] } }), { check: false }); await ag.ask('Reframe'); S.still.set(false); S.setT(0); await ag.ask('Go on', { continue: true }); }); await settle(p, 300);
+  let s = await r1Still(p); ok(await r1Video(p) === was && s && Math.abs(s.tg[0] - 3.17) < 0.3, 'Try again: ' + JSON.stringify(s)); noErrors(p); await p.close();
+  p = await r2Open(open, { keys: cam2Keys() }, 'shot', r2Walk); await p.evaluate(() => { const S = window.__shotref; S.newShot(true); S.switchShot(S.state.shots[0].id); }); await settle(p, 200); await cam2Mode(p, true); await p.evaluate(() => window.__shotref.setT(4)); await settle(p, 200);
+  await r2Ask(p, 'set_camera', { shot_size: 'medium', person: 'Man 1' }, 'S.undo(); S.setT(1);'); await settle(p, 300); const r = await p.evaluate(() => { const S = window.__shotref; return { on: S.state.shots.findIndex(x => x.id === S.state.shotId), T: S.T, first: (S.state.stillCams || {})[S.state.shots[0].id] || null }; });
+  ok(r.on === 1 && r.T === 1 && r.first && Math.abs(r.first.tg[0] - 3.17) < 0.3, 'undone meanwhile: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 round 3 rest: a model measures every copy of a repeated part, and the shape a part has now (A13, S15)', async ({ open }) => {
+  const h = Math.PI / 8, turn = { rotation: [0, Math.sin(h), 0, Math.cos(h)] }, c = Math.SQRT1_2;
+  for (const [what, glb, w] of [['two cubes', r3Cube({}, { at: [[0, 0, 0], [5, 0, 0]] }), [6, 1, 1]], ['two cubes, turned', r3Cube(turn, { at: [[0, 0, 0], [5, 0, 0]] }), [7 * c, 7 * c, 1]], ['half of a wider shape', r3Cube({}, { morph: 0.5 }), [1.5, 1, 1]], ['a wider shape, turned', r3Cube(turn, { morph: 1 }), [3 * c, 3 * c, 1]], ['10,000 cubes', r3Cube(turn, { at: Array.from({ length: 10000 }, (_, i) => [i % 100 / 10, 0, Math.floor(i / 100) / 10]) }), [21.8 * c, 21.8 * c, 1]]]) {
+    const p = await open(); await openFile(p, 'm.shotref', r2Model(glb)); await p.evaluate(() => window.__shotref.select('m1')); await p.waitForSelector('#props [data-role=size]'); await settle(p, 300);
+    let v = await r2Size(p); ok(v.every((x, i) => Math.abs(x - w[i]) < 0.02), what + ' reads ' + v + ', not ' + w); const f = p.locator('#props [data-role=size] input').first(); await f.fill('3'); await f.press('Enter'); await settle(p, 300);
+    const s = await p.evaluate(() => window.__shotref.state.objects[0].base.s[0]); ok(Math.abs(s * w[0] - 3) < 0.02, what + ': 3 m typed gives ' + s * w[0]); v = await r2Size(p); ok(Math.abs(v[0] - 3) < 0.02, what + ' then reads ' + v); noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: New asks before it takes away a framing, a lens, blur or focus distances on an empty stage (A15, S17)', async ({ open }) => {
+  const edits = { lens: 'c.base.f = 85', framing: 'c.base.p = [1, 2, 9]', blur: 'c.dof.on = true', distances: 'c.fds = [{ t: 0, fd: 2 }, { t: 2, fd: 5 }]', handheld: 'c.shake = 0.5' };
+  for (const [what, js] of Object.entries({ nothing: '', ...edits })) {
+    const p = await open(); await p.evaluate(js => { const S = window.__shotref; S.loadStarter('empty'); S.changed(true, true); new Function('c', js)(S.state.camera); S.changed(true, true); }, js); await settle(p, 300);
+    await fileCmd(p, 'new'); await p.click('#startGrid .card[data-kind=t-walk]'); await settle(p, 400); ok(await isOpen(p, 'mConfirm') === !!js, what + (js ? ': nothing asked' : ': asked')); noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: Words says how an animal goes on each leg, also back to where it set off and after the assistant changes its pace (A16, S16)', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'animal', kind: 'dog', x: 0, z: 0, name: 'Dog 1' }]), set = (go = ['run', 'run']) => r2Path(p, 'Dog 1', [r2Key(0, 0, 0, 90), r2Key(0.8, 4, 0, 90), r2Key(1.6, 0, 0, -90)], { opts: { kind: 'dog', goals: [{ dir: 'right', go: go[0], p: [4, 0] }, { dir: 'left', go: go[1], p: [0, 0] }] } }, 9);
+  const speed = v => p.evaluate(v => { const S = window.__shotref, r = S.ai.run('change_items', { items: [{ id: 'Dog 1', path_speed: v }] }); S.ai.finish(); if (!r.ok) throw new Error(r.text); }, v).then(() => settle(p, 250));
+  await set(); ok(/^Dog 1 runs.*\| Dog 1 runs/.test(await r3Says(p)), 'setup: ' + await r3Says(p));
+  await p.evaluate(() => { const S = window.__shotref, l = S.ask.lines().filter(l => l.kind === 'path').pop(); S.ask.retime(l, 0.8, 7); }); await settle(p, 250); ok(/^Dog 1 runs.*\| Dog 1 walks/.test(await r3Says(p)), 'back at a walk: ' + await r3Says(p));
+  await set(); await speed(1); ok(/^Dog 1 walks.*\| Dog 1 walks/.test(await r3Says(p)), 'the assistant: ' + await r3Says(p)); await p.evaluate(() => window.__shotref.undo()); ok(/^Dog 1 runs.*\| Dog 1 runs/.test(await r3Says(p)), 'undone');
+  /* there, back and there again: each arrival its own word */
+  await r2Path(p, 'Dog 1', [r2Key(0, 0, 0, 90), r2Key(0.8, 4, 0, 90), r2Key(4.5, 0, 0, -90), r2Key(5.3, 4, 0, 90)], { opts: { kind: 'dog', goals: [{ dir: 'right', go: 'run', p: [4, 0] }, { dir: 'left', go: 'walk', p: [0, 0] }, { dir: 'right', go: 'run', p: [4, 0] }] } }, 9); ok(/runs.*\|.*walks.*\|.*runs/.test(await r3Says(p)), 'three legs: ' + await r3Says(p));
+  await p.evaluate(() => { const S = window.__shotref, l = S.ask.lines().filter(l => l.kind === 'path').pop(); S.ask.retime(l, 4.5, 8.8); }); await settle(p, 250); ok(/runs.*\|.*walks.*\|.*walks/.test(await r3Says(p)), 'only the last one slower: ' + await r3Says(p)); noErrors(p);
+});
+check('UX2 round 3 rest: a chair moved so that a wall is on the way to its front: they go round the wall, or it says that something is in the way (S13)', async ({ open }) => {
+  for (const shut of [false, true]) {
+    const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, turn: 180, name: 'Chair 1' }], () => { const S = window.__shotref; for (const r of [S.ai.run('set_path', { id: 'Man 1', points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 2.4, t: 3 }] }), S.ai.run('add_action', { id: 'Man 1', t: 3.5, pose: 'sit', on: 'Chair 1' })]) if (!r.ok) throw new Error(r.text); });
+    const walls = shut ? [[1.6, 2, 0.2, 5], [6, 2, 0.2, 5], [3.8, -0.5, 4.6, 0.2], [3.8, 4.5, 4.6, 0.2]] : [[1.6, 1.2, 0.2, 1.6]]; await p.evaluate(walls => { const S = window.__shotref; walls.forEach(([x, z, w, d], i) => { S.ai.run('add_items', { items: [{ type: 'box', x, z, name: 'W' + i }] }); const o = S.state.objects.find(o => o.name === 'W' + i); o.base.p = [x, 0, z]; o.base.s = [w, 2, d]; }); S.changed(true, true); }, walls); await settle(p, 250);
+    const straight = await ux2One(p, 'Man 1'), move = to => p.evaluate(to => { const S = window.__shotref; S.state.objects.find(o => o.name === 'Chair 1').base.p = to; S.changed(true, true); }, to).then(() => settle(p, 300));
+    await move([0.6, 0, 3]); let o = await ux2One(p, 'Man 1'); ok(o.keys.length === straight.keys.length, 'nothing on the way: they go straight'); await move([3.4, 0, 3]); o = await ux2One(p, 'Man 1');
+    const in0 = await p.evaluate(walls => { const S = window.__shotref, id = S.state.objects.find(o => o.name === 'Man 1').id; let n = 0; for (let t = 0; t < 4; t += 1 / 48) { const q = S.shownObj(id, t).p; if (walls.some(([x, z, w, d]) => Math.abs(q[0] - x) < w / 2 && Math.abs(q[2] - z) < d / 2)) n++; } return n; }, walls), t = await askToast(p);
+    if (shut) ok(/in the way/.test(t.text) && t.acts.join() === 'Undo', 'it says so: ' + JSON.stringify(t)); else ok(in0 === 0, 'through the wall: ' + JSON.stringify(o.keys.map(k => [k.t, k.p]))); noErrors(p); await p.close();
+  }
+});
+check('UX2 round 3 rest: a car keyed a few centimetres at a time drives; one that only trembles is parked; a stop in the middle is still a stop (S14)', async ({ open }) => {
+  const p = await ux2Set(open, [{ type: 'car', x: 0, z: 0, name: 'Car 1' }]), says = () => p.evaluate(() => window.__shotref.promptText()), hop = (from, n, x0, by) => Array.from({ length: n }, (_, i) => r2Key((from + i) / 24, x0 + by * i, 0, 90));
+  await r2Path(p, 'Car 1', hop(0, 100, -2, 0.04)); let s = await says(); ok(/ (drives|travels) /.test(s) && !/is parked/.test(s), 'it drives: ' + s); ok(/^Car 1 drives[^|]*$/.test(await r3Says(p)), 'one drive in Words: ' + await r3Says(p));
+  await r2Path(p, 'Car 1', [...hop(0, 40, -2, 0.04), ...hop(79, 40, -0.44, 0.04)]); const l = await p.evaluate(() => window.__shotref.ask.lines().filter(l => l.kind === 'path').map(l => [l.at, l.t1])); ok(l.length === 2 && near2(l[0][1], 39 / 24, 0.05) && near2(l[1][0], 79 / 24, 0.05), 'a stop in the middle: ' + JSON.stringify(l));
+  await r2Path(p, 'Car 1', Array.from({ length: 100 }, (_, i) => r2Key(i / 24, (i % 2) * 0.02, 0, 90))); s = await says(); ok(/is parked/.test(s), 'trembling: ' + s); noErrors(p);
+});
+/* end of UX review round 3: rest */
