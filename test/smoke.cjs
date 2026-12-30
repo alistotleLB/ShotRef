@@ -21267,6 +21267,7 @@ check('bikes: the prompt says who rides or pedals, the Ride pose shows only on a
   ok(st.camera.mount === bike && st.camera.mountSpot === 'dash', 'the camera is not on the handlebars: ' + JSON.stringify([st.camera.mount, st.camera.mountSpot]));
   ok(/handlebar camera view/.test(await p.evaluate(() => window.__shotref.promptText())), 'the prompt does not call it a handlebar camera');
   await p.evaluate(i => { const S = window.__shotref; S.select(i); }, man); await settle(p, 300);
+  await p.locator('#props button', { hasText: /^Change$/ }).first().click(); await settle(p, 200); /* (UX2 16: Get off and the poses open with Change, under Doing now) */
   await p.click('#props button:has-text("Get off")'); await settle(p, 300);
   const m = await objOf(p, man);
   ok(!m.parent && !m.opts.seated && m.opts.pose === 'stand', 'Get off left them on the bike: ' + JSON.stringify([m.parent, m.opts]));
