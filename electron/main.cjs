@@ -80,7 +80,9 @@ function plainError(e) {
   if (c === 'ENOENT') return 'That folder or file is gone.';
   return 'Could not write the file (' + ((e && e.message) || 'unknown error') + ').';
 }
-const cleanName = (n, fallback) => (typeof n === 'string' && n.trim() ? n.trim() : fallback).replace(/[\\/:*?"<>|]/g, '_').slice(0, 120);
+/* the first n characters of a name, never half an emoji */
+const cutText = (s, n) => { let o = ''; for (const { segment } of new Intl.Segmenter().segment(s.slice(0, n + 40))) { if (o.length + segment.length > n) break; o += segment; } return o; };
+const cleanName = (n, fallback) => cutText((typeof n === 'string' && n.trim() ? n.trim() : fallback).replace(/[\\/:*?"<>|]/g, '_'), 120);
 /* an export's name, cleaned and fitted to 120 characters: the scene and shot names ("Park meeting - Shot 1 - …") are shortened, the
    longest first, so the ending ("2.74s", "Picture 12", a date stamp) and the extension always stay */
 function keepExt(n, fallback) {
@@ -148,6 +150,7 @@ async function openPath(file) { /* argv, second launch */
   const asked = sayAsked();
   try { send('shotref:open-file', { ...(await readProject(file)), asked }); }
   catch (e) {
+    send('shotref:open-file', { asked, failed: true }); /* (a first start waits for the answer before it shows anything) */
     if (e && e.code === 'ENOENT') { settings.recent = settings.recent.filter(p => p !== file); saveSettings(); buildMenu(); }
     popup.show(win, { type: 'error', title: 'Open', message: 'Could not open that file.', detail: String((e && e.message) || e) });
   }
@@ -272,16 +275,18 @@ ipcMain.on('shotref:file-menu', e => {
   if (f && f.submenu && win && !win.isDestroyed() && e.sender === win.webContents) f.submenu.popup({ window: win, x: 0, y: 0 });
 });
 ipcMain.on('shotref:recent-menu', (e, list) => {
-  pageRecent = Array.isArray(list) ? list.filter(r => r && typeof r.id === 'string' && typeof r.name === 'string').slice(0, 50).map(r => ({ id: r.id.slice(0, 80), name: r.name.slice(0, 80) })) : [];
+  pageRecent = Array.isArray(list) ? list.filter(r => r && typeof r.id === 'string' && typeof r.name === 'string').slice(0, 50).map(r => ({ id: r.id.slice(0, 80), name: cutText(r.name, 80) })) : [];
   buildMenu();
 });
 
 ipcMain.handle('shotref:open-project', async () => {
+  let asked = 0;
   try {
     const r = await dialog.showOpenDialog(win, { defaultPath: folderFor('project'), properties: ['openFile'], filters: PROJECT_FILTERS });
     if (r.canceled || !r.filePaths[0]) return null;
-    const asked = sayAsked(); return { ...(await readProject(r.filePaths[0])), asked };
+    asked = sayAsked(); return { ...(await readProject(r.filePaths[0])), asked };
   } catch (err) {
+    if (asked) send('shotref:open-file', { asked, failed: true });
     console.error('ShotRef: open failed', err);
     popup.show(win, { type: 'error', title: 'Open', message: 'Could not open that file.', detail: String((err && err.message) || err) });
     return null;
@@ -400,6 +405,7 @@ function buildMenu() {
     { label: 'Help', submenu: [
       { label: 'How do I…', click: () => send('shotref:menu', 'help') }, /* the Help window, on its How do I... tab (TOUR_COPY.howTo.tab) */
       /* the same labels as TOUR_COPY.menu in src/tour-copy.js (this file cannot import the page's ES module) */
+      { label: 'What ShotRef does', click: () => send('shotref:menu', 'slides') }, /* the first-start slides again */
       { label: 'Take the quick tour', click: () => send('shotref:menu', 'tour-basic') },
       /* the hands-on tour is switched off for now (see handsTourOn in src/main.js): set HANDS_TOUR to true here as well to bring it back */
       { label: 'Try it hands-on', visible: HANDS_TOUR, click: () => send('shotref:menu', 'tour-hands') },

@@ -11,18 +11,36 @@ export const TOUR_COPY = {
     progress: (n, total) => `${n} of ${total}`,
   },
 
+  // The slides on a fresh install, before the start window (Ali, 2026-12-30). Help > What ShotRef does shows them again.
+  slides: {
+    build: { title: 'Build the scene', text: 'Put people, cars and furniture on the floor and show them where to walk.' },
+    move: { title: 'Move the camera', text: 'Pick a ready-made move or draw your own path, and see the picture as you work.' },
+    ask: { title: 'Ask the Assistant', text: 'Say what you want in your own words. It builds the scene and moves the camera for you.', note: 'It needs your own Anthropic key. Anthropic charges for each request.' },
+    export: { title: 'Export for your AI video tool', text: 'Get the clip, a written prompt and the first and last frame in one file.' },
+    // in the pictures
+    panel: { name: 'Assistant', said: 'A rainy street at night. Two police cars block the road, lights flashing. A man walks towards them. Circle him slowly.', did: ['Built a street with trees, two police cars and a man', 'Night and rain, lights flashing', 'Camera circles him, 5 s'], field: 'Ask for a change' },
+    cards: { clip: 'Clip', prompt: 'Prompt', promptText: 'A rainy street at night. A man walks towards two police cars, lights flashing. The camera circles him.', frames: 'First and last frame' },
+    skip: 'Skip', back: 'Back', next: 'Next', start: 'Choose a shot', close: 'Close',
+    of: (n, total) => `Slide ${n} of ${total}`,
+  },
+
   // The start screen on a fresh install (UX 1.13 item 10): only this, no welcome box or Quick start page.
   start: {
     title: 'Make a reference clip for your AI video',
-    line: 'Block the shot. Move the camera. Guide the AI.',
-    pick: 'Pick a starting point:',
-    demo: 'Look around in an example (car chase)',
-    guide: 'Show me how, step by step',
+    // the page Show me how
+    guide: 'Your first shot, step by step',
+    guideText: 'Three small steps on the real screen: add someone, move the camera, export.',
+    demo: 'Look around in an example',
+    demoText: 'A car chase in one 30-second shot. Play it, then move anything in it.',
+    // beside the group's heading while a shot plays: one short line (the full sentence is in src/templates.js)
+    shots: {
+      't-walk': 'They walk to us. The camera moves back.', 't-behind': 'They walk off. The camera follows.', 't-side': 'They run. The camera tracks alongside.',
+      't-push': 'They turn to us. The camera moves in.', 't-orbit': 'The camera circles someone standing.', 't-reveal': 'The camera rises behind them over a city.', 't-sit': 'They enter and sit. The camera slides along.',
+      't-talk': 'A two-shot, then over each shoulder.', walktalk: 'Two people walk. The camera leads them.', 't-car': 'The camera runs beside it, then ahead.', 't-out': 'They open the door, get out and walk off.', 't-product': 'A slow, close circle round an object.',
+      cafe: 'Two people seated at a small table.', street: 'Buildings, lamps and a car driving by.', marks: 'One person, and floor marks A, B and C.', empty: 'Just the floor and the camera.',
+    },
     walk: 'Show me how to make someone walk',
     move: 'Show me how to move the camera',
-    open: 'Open a project',
-    // the row of the three steps under the heading (first run only), as on the step pills
-    steps: ['Build', 'Frame', 'Export'],
   },
 
   // The 3-step guide after the start screen: each step points at the real control and moves on once it is done.
@@ -65,6 +83,7 @@ export const TOUR_COPY = {
   menu: {
     demo: 'Car chase demo',
     how: 'How do I\u2026',
+    slides: 'What ShotRef does',
     quick: 'Take the quick tour',
     hands: 'Try it hands-on',
   },
@@ -72,6 +91,7 @@ export const TOUR_COPY = {
   // The Help window's Tour tab: the line above the tour buttons (the Quick start steps sit under them).
   helpPage: {
     lead: 'Want a guided walk round the screen first?',
+    slides: 'What ShotRef does',
     quick: 'Take the quick tour',
     hands: 'Try it hands-on',
   },

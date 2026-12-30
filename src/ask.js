@@ -278,7 +278,7 @@ function sceneNode(ctx) {
     node('length', 'Length…', { tok: 'lasts', words: 'duration long longer shorter shot seconds', length: true, lead: 'How long?', kids: () => [5, 8, 10, 15].map(len), dyn: k => { const m = /^s:(\d+(?:\.\d+)?)$/.exec(k); return m ? len(Math.max(1, Math.min(120, +m[1]))) : null; } }),
     ctx.sizes && node('resolution', 'Size…', { icon: 'size', tok: 'exports at', words: 'resolution dimensions', lead: 'How large?', kids: () =>
       ctx.sizes.map(([px, label]) => node('px' + px, label.split(' ')[0], { icon: 'size', words: label, done: () => ({ say: 'Export at ' + label, steps: [{ op: 'resolution', px }] }) })) }),
-    app('newshot', 'New shot', 'another second angle'), /* what has a button of its own on the screen is found by typing only */ app('play', 'Play', 'watch preview start', true), app('undo', 'Undo', 'back wrong mistake', true), app('redo', 'Redo', '', true), app('save', 'Save', 'project file', true), app('export', 'Export', 'render download mp4 video finish export for ai zip frame pack contact sheet', true),
+    app('newshot', 'New shot', 'another second angle'), /* what has a button of its own on the screen is found by typing only */ app('newtake', 'New take', 'another try version alternative duplicate', true), app('play', 'Play', 'watch preview start', true), app('undo', 'Undo', 'back wrong mistake', true), app('redo', 'Redo', '', true), app('save', 'Save', 'project file', true), app('export', 'Export', 'render download mp4 video finish export for ai zip frame pack contact sheet', true),
   ] });
 }
 const subjectNode = (ctx, o) => (o.locked ? item(o, { none: o.name + ' is locked. Unlock it first (Ctrl+L).' }) : o.person ? personNode(ctx, o) : thingNode(ctx, o));

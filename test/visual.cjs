@@ -152,12 +152,16 @@ const SCREENS = [
     await p.evaluate(() => { const S = window.__shotref; S.state.camera.natural = 1; S.changed(true, true); S.select('camera', 'single'); }); await p.waitForTimeout(400);
     await p.locator('#props button', { hasText: /^Lens$/ }).first().click();
   } },
+  ...[['build', 'Build the scene'], ['move', 'Move the camera'], ['ask', 'Ask the Assistant, with the key line'], ['export', 'Export for your AI video tool']].map(([id, note], i) => ({ name: '22-slide-' + (i + 1), note: 'first launch, slide ' + (i + 1) + ': ' + note, firstRun: true, run: async p => {
+    await p.waitForSelector('#mSlides:not(.hidden)', { timeout: 8000 }); await p.evaluate(() => window.__shotref.slides.finish()); await p.waitForFunction(() => window.__shotref.slides.all(), null, { timeout: 15000 });
+    for (let n = 0; n < i; n++) await p.click('#slNext'); await p.waitForSelector(`.slpic[data-slide=${id}]:not(.hidden)`); await p.evaluate(() => window.__shotref.slides.finish()); /* (each plays: its last frame) */
+  } })),
   { name: '22-first-run', note: 'first launch: only the start screen, "Make a reference clip for your AI video", with the step by step, example and Open links', firstRun: true, run: async p => {
-    await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
+    await p.click('#slSkip'); await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
     await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 6, null, { timeout: 15000 }).catch(() => {});
   } },
   { name: '31-guide', note: 'first launch, Empty stage picked: the guide, step 1 of 3 (only Skip)', firstRun: true, run: async p => {
-    await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
+    await p.click('#slSkip'); await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
     await p.click('#startGrid .card[data-kind=empty]'); await p.waitForTimeout(800);
   } },
   { name: '42-templates', note: 'File > New: the tabs on the left, the built-in cards', run: async p => {
@@ -168,7 +172,7 @@ const SCREENS = [
   { name: '42-templates-mine', note: 'File > New, My templates: two of the person\'s own, the strip about the picked one', run: async p => {
     await p.evaluate(async () => { const S = window.__shotref; await S.tpls.save('Kitchen two-shot', null, 'Two people talk across a table'); await S.tpls.save('A long name for the walk from the station to the harbour'); });
     await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="new"]'); await p.waitForSelector('#mStart:not(.hidden)');
-    await p.click('#tplSide [data-tv=mine]'); await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length === 2, null, { timeout: 15000 });
+    await p.click('#homeNav [data-tv=mine]'); await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length === 2, null, { timeout: 15000 });
   } },
   { name: '43-save-template', note: 'File > Save as template…: the picture, a name, what happens in it', run: async p => {
     await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="savetpl"]'); await p.waitForSelector('#mTpl:not(.hidden)'); await p.fill('#tsName', 'Kitchen two-shot');

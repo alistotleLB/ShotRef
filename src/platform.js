@@ -20,7 +20,7 @@
  *   setRecentMenu([{ id, name }])            File > Open recent: the page's recent projects; a click sends the menu command 'recent:<id>'
  *   pickFile(kind, filters)                  native Open dialog for imports ('import' has its own remembered folder) -> Promise<{ name, type, data: ArrayBuffer } | { tooBig, name, size } | null>
  *   setTitle(str)                            window title
- *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'save-template' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'tour-basic' | 'tour-hands' | 'demo' | 'close-request'
+ *   onMenu(cb)                               cb(cmd) for menu clicks: 'new' | 'open' | 'save' | 'save-as' | 'save-template' | 'recent' | 'recent:<id>' | 'export' | 'help' | 'about' | 'slides' | 'tour-basic' | 'tour-hands' | 'demo' | 'close-request'
  *   whatsNew(), checkUpdates()               the main process shows What's new (the web page has its own window) / runs a manual update check
  *   updates: { onState(fn), act(name) } | null   the update status in About (electron/updater.cjs; the hosted web page: src/web-updates.js)
  *   ai.status() -> { hasKey, canStore }; ai.setKey(key) -> { ok, error? }; ai.clearKey(); ai.send(id, { system, messages, tools })
@@ -40,7 +40,7 @@
  *   openProject below do the browser's side, and name, mtime and handle move together (docs, cur)
  *   onOpenFile(cb)                           cb({ text, name, path, asked | n }): a file passed on launch, double-clicked or picked from Recent.
  *                                            Before it reads one a person asked for in Windows or picked in the Open dialog: cb({ asked }), so the
- *                                            page knows the order they were asked for in (main.js askOpen)
+ *                                            page knows the order they were asked for in (main.js askOpen); cb({ asked, failed: true }) when it could not be read
  *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N), or they fire twice
  *   (registerAccelerator:false keeps the label). Send 'close-request' on every close attempt; do not latch a "closing" flag.
  *   Queue onOpenFile / menu events that arrive before the page registers its callbacks. Cancel the window's page-title-updated

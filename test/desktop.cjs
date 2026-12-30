@@ -26,7 +26,8 @@ async function launch(args = [], opts = {}) {
   await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 });
   page.setDefaultTimeout(8000);
   if (!opts.raw) { /* first launch opens the start screen: hide it (no guide follows) so clicks reach the page */
-    await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
+    const at = id => page.waitForFunction(id => !document.querySelector(id).classList.contains('hidden'), id, { timeout: 4000 }).catch(() => {});
+    await at('#mSlides'); await page.evaluate(() => { if (!document.querySelector('#mSlides').classList.contains('hidden')) document.querySelector('#slSkip').click(); }); await at('#mStart'); /* (the slides come first) */
     await page.evaluate(() => { document.querySelector('#mStart').classList.add('hidden'); });
   }
   await page.evaluate(() => { window.__edit = () => { window.__shotref.addObject('box'); window.__shotref.changed(true); }; });
@@ -244,7 +245,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const { app, page } = await launch();
     const labels = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.map(i => i.label));
     const qs = labels.indexOf('How do I…');
-    ok(qs >= 0 && labels[qs + 1] === 'Take the quick tour' && labels[qs + 2] === 'Try it hands-on', 'Help menu: ' + labels.join(' | '));
+    ok(qs >= 0 && labels[qs + 1] === 'What ShotRef does' && labels[qs + 2] === 'Take the quick tour' && labels[qs + 3] === 'Try it hands-on', 'Help menu: ' + labels.join(' | '));
     /* the hands-on tour is switched off for now: its item stays in the template but is hidden */
     const handsVisible = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.find(i => i.label === 'Try it hands-on').visible);
     ok(handsVisible === false, 'the switched-off hands-on item is visible in the Help menu');
@@ -867,7 +868,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     /* (UX review 28: the gear has no menu any more; the demo is in the Windows Help menu, after the tour) */
     await page.waitForSelector('#mSettings:not(.hidden)', { timeout: 5000 }); ok(!await page.isVisible('#ctxMenu'), 'the gear still opens a menu'); await page.keyboard.press('Escape'); await page.waitForSelector('#mSettings', { state: 'hidden' });
     const help = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.filter(i => i.visible && i.type !== 'separator').map(i => i.label));
-    ok(help.slice(0, 3).join('|') === 'How do I\u2026|Take the quick tour|Car chase demo', 'Help menu: ' + help.join(' | '));
+    ok(help.slice(0, 4).join('|') === 'How do I\u2026|What ShotRef does|Take the quick tour|Car chase demo', 'Help menu: ' + help.join(' | '));
     const g = await page.evaluate(() => { const b = document.querySelector('#bMenu'), st = window.__shotref.basicStops().find(x => x.id === 'b-gear'); return { label: b.getAttribute('aria-label'), tip: b.getAttribute('data-tip'), title: b.getAttribute('title'), stop: st && st.title }; });
     ok(g.label === 'Preferences' && (g.tip || g.title) === 'Preferences' && !(g.tip && g.title) && g.stop === 'Advanced and Preferences', 'gear wording: ' + JSON.stringify(g));
     /* the smallest window, the assistant in the top bar and its longest words: nothing meets the step buttons */
@@ -887,9 +888,9 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const sub = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'File').submenu.items.find(i => i.label === 'Open recent').submenu.items.map(i => i.label));
     ok(sub[sub.length - 1] === 'More…', 'Open recent does not end in More…: ' + sub.join(' | '));
     await fileCmd(app, 'recent');
-    await page.waitForSelector('#mRecent:not(.hidden)', { timeout: 5000 });
+    await page.waitForSelector('#pgProjects:not(.hidden)', { timeout: 5000 });
     ok(!/browser/.test(await page.textContent('#recNote')), 'the Recent projects note still says browser');
-    await page.evaluate(() => document.querySelector('#mRecent').classList.add('hidden'));
+    await page.evaluate(() => document.querySelector('#mStart').classList.add('hidden'));
     await fileCmd(app, 'export');
     await page.waitForFunction(() => window.__shotref.step === 'export', null, { timeout: 5000 });
     await kill(app);
@@ -923,13 +924,21 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await kill(app);
   });
 
-  await check('the first run shows only the start screen, and the end-of-tour words say "Help menu" on the Windows app', async () => {
+  await check('the first run shows the slides and then only the start screen, Help > What ShotRef does brings them back, and the end-of-tour words say "Help menu" on the Windows app', async () => {
     const { app, page } = await launch([], { raw: true });
+    await page.waitForFunction(() => !document.querySelector('#mSlides').classList.contains('hidden'), null, { timeout: 8000 });
+    ok(await page.evaluate(() => document.querySelectorAll('#slDots i').length === 4 && document.querySelectorAll('.modal:not(.hidden)').length === 1), 'not four slides on their own');
+    await fileCmd(app, 'new'); /* over them: they go, one window is open */
+    await page.waitForFunction(() => document.querySelector('#mSlides').classList.contains('hidden'), null, { timeout: 5000 });
     await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 8000 });
-    const t = await page.evaluate(() => ({ h: document.querySelector('#mStartT').textContent, links: [...document.querySelectorAll('#stFirst button')].map(b => b.textContent), open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), stops: JSON.stringify(window.__shotref.basicStops()) }));
-    /* the UX review of 1.21 (47): the first start has three links, and the demo is called an example */
-    ok(t.h === 'Make a reference clip for your AI video' && t.links.join('|') === 'Show me how, step by step|Look around in an example (car chase)|Open a project' && t.open.join() === 'mStart', 'start screen: ' + JSON.stringify(t));
+    const t = await page.evaluate(() => ({ h: document.querySelector('#mStartT').textContent, links: [...document.querySelectorAll('#homeNav button')].map(b => b.textContent.trim()), open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), stops: JSON.stringify(window.__shotref.basicStops()) }));
+    /* the start window's menu (30 December 2026) */
+    ok(t.h === 'Make a reference clip for your AI video' && t.links.join('|') === 'New shot|My projects|My templates|Show me how|Open a file' && t.open.join() === 'mStart', 'start screen: ' + JSON.stringify(t));
     ok(/Help menu/.test(t.stops) && !/gear button, top right, whenever/.test(t.stops), 'end of tour: ' + t.stops);
+    /* over the open start window, and back to it */
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.find(i => i.label === 'What ShotRef does').click());
+    await page.waitForFunction(() => !document.querySelector('#mSlides').classList.contains('hidden') && document.querySelector('#slSkip').textContent === 'Close', null, { timeout: 5000 });
+    await page.click('#slSkip'); ok(await page.evaluate(() => document.querySelector('#mSlides').classList.contains('hidden') && !document.querySelector('#mStart').classList.contains('hidden')), 'they do not go back to the start window');
     await kill(app);
   });
 
@@ -2013,9 +2022,9 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     const opened = await page.evaluate(() => ({ path: window.__shotref.docInfo().path, n: window.__shotref.state.objects.length }));
     ok(/big-one\.shotref$/.test(opened.path || '') && opened.n === n, 'the big row did not open its file: ' + JSON.stringify(opened));
     /* the Recent projects window: the card opens (not "Can't be opened here") */
-    await fileCmd(app, 'recent'); await page.waitForSelector('#mRecent:not(.hidden) .rcard', { timeout: 8000 });
+    await fileCmd(app, 'recent'); await page.waitForSelector('#pgProjects:not(.hidden) .rcard', { timeout: 8000 });
     ok(await page.evaluate(() => [...document.querySelectorAll('#recentGrid .rcard')].some(c => /big-one/.test(c.textContent) && !c.classList.contains('bad'))), 'the big card is marked unreadable');
-    await page.evaluate(() => document.querySelector('#mRecent').classList.add('hidden'));
+    await page.evaluate(() => document.querySelector('#mStart').classList.add('hidden'));
     /* Every shot, each video into its own folder */
     const dA = path.join(tmp, 'shots-a'), dB = path.join(tmp, 'shots-b'); fs.mkdirSync(dA, { recursive: true }); fs.mkdirSync(dB, { recursive: true });
     const one = path.join(dA, 'one.mp4'), two = path.join(dB, 'two.mp4');
@@ -3042,7 +3051,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     await fileCmd(app, 'savetpl'); await page.waitForSelector('#mTpl:not(.hidden)', { timeout: 8000 });
     await page.fill('#tsName', 'Desk scene'); await page.click('#tsSave'); await page.waitForSelector('#mTpl', { state: 'hidden', timeout: 8000 });
     await fileCmd(app, 'new'); await page.waitForSelector('#mStart:not(.hidden)');
-    await page.click('#tplSide [data-tv=mine]'); /* (UX review 48: New opens on the built-in ones; the person's own have a tab) */
+    await page.click('#homeNav [data-tv=mine]'); /* (UX review 48: New opens on the built-in ones; the person's own have a tab) */
     ok((await page.textContent('#startGrid .card >> nth=0')).includes('Desk scene'), 'it is not first in the Templates window');
     const out = path.join(tmp, 'Desk scene.shotref'); await stubDialogs(app, [out]);
     await page.click('#tplFile'); for (let i = 0; i < 40 && !fs.existsSync(out); i++) await sleep(100);
@@ -3050,7 +3059,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
     ok(!errors.length, 'page errors: ' + errors.slice(0, 2).join(' | '));
     await sleep(500); await page.reload(); await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 }); await sleep(600);
     await fileCmd(app, 'new'); await page.waitForSelector('#mStart:not(.hidden)');
-    await page.click('#tplSide [data-tv=mine]');
+    await page.click('#homeNav [data-tv=mine]');
     ok((await page.textContent('#startGrid .card >> nth=0')).includes('Desk scene'), 'it was gone after a reload');
     await kill(app);
   });

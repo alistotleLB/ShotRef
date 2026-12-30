@@ -111,7 +111,7 @@ async function main() {
       return ctx;
     };
     const ctx = await newContext(c.viewport);
-    const pageOf = async (cx, p, firstLaunch) => {
+    const pageOf = async (cx, p, firstLaunch, slides) => {
       const page = await cx.newPage();
       page.setDefaultTimeout(15000);
       page.__errors = []; page.__thrown = []; pages.push(page);
@@ -119,13 +119,15 @@ async function main() {
       page.on('console', m => { if (m.type() === 'error') page.__errors.push('console: ' + m.text()); });
       await page.goto(base + (p || 'ShotRef.html'));
       await page.waitForFunction(() => window.__shotref && window.__shotref.state);
+      /* a first launch starts with the slides: past them, unless the check is about them */
+      if (firstLaunch && !slides && await page.waitForFunction(() => { const q = id => !document.querySelector(id).classList.contains('hidden'); return q('#mSlides') || q('#mStart'); }, null, { timeout: 5000 }).then(() => true, () => false)) await page.evaluate(() => { if (!document.querySelector('#mSlides').classList.contains('hidden')) document.querySelector('#slSkip').click(); });
       return page;
     };
     const env = {
       ctx, fixtures: FIX, base,
-      open: (p, o = {}) => pageOf(o.ctx || ctx, p, o.firstLaunch),
-      /* isolated profile; opts {viewport, firstLaunch} */
-      freshContext: async (o = {}) => { const cx = await newContext(o.viewport, o.firstLaunch, o.keepFolds); return { ctx: cx, open: p => pageOf(cx, p, o.firstLaunch) }; },
+      open: (p, o = {}) => pageOf(o.ctx || ctx, p, o.firstLaunch, o.slides),
+      /* isolated profile; opts {viewport, firstLaunch, slides: leave the first-start slides open} */
+      freshContext: async (o = {}) => { const cx = await newContext(o.viewport, o.firstLaunch, o.keepFolds); return { ctx: cx, open: p => pageOf(cx, p, o.firstLaunch, o.slides) }; },
       /* captured downloads on a page: .wait('.png') resolves {name,size,bytes,text()} */
       downloads: page => ({
         async wait(ext, ms = 45000) {
@@ -1053,8 +1055,7 @@ check('first launch shows starter sets', async ({ freshContext }) => {
   ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.tour.current().stop.id === 'g-add'), 'the guide did not start after the starter set');
   await p.click('#tourEnd');
   await fileCmd(p, 'new');
-  /* UX2 48 links directly to the three-step guide from New scene. */
-  await p.locator('#mStart').getByRole('button', { name: 'Show me how', exact: true }).click();
+  await p.locator('#mStart').getByRole('button', { name: 'Show me how', exact: true }).click(); await p.click('#stGuide');
   await p.waitForSelector('#tourEnd');
   const guide = await tourBits(p);
   ok(guide.id === 'g-add' && guide.count === '1 of 3' && guide.endText === 'Skip', 'Show me how did not start the guide');
@@ -1405,7 +1406,7 @@ check('first launch focuses a starter set, not the close button', async ({ fresh
   await skipTour(p);
   await p.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 });
   const a = await p.evaluate(() => { const e = document.activeElement; return e ? e.className + ':' + e.textContent.slice(0, 20) : 'none'; });
-  ok(/^card:/.test(a), 'focus is on "' + a + '"');
+  ok(/^card\b/.test(a), 'focus is on "' + a + '"');
 });
 
 /* ---- final review fixes ---- */
@@ -1557,7 +1558,7 @@ check('branding: tab icon, top-bar mark and welcome header', async ({ open, fres
   const q = await fc.open();
   await skipTour(q);
   await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 });
-  const w = await q.evaluate(() => ({ head: getComputedStyle(document.querySelector('#startHead')).display, h: document.querySelector('#mStartT').textContent }));
+  const w = await q.evaluate(() => ({ head: document.querySelector('#homeNav .starthead').offsetWidth ? 'shown' : 'none', h: document.querySelector('#mStartT').textContent }));
   ok(w.head !== 'none' && w.h === 'Make a reference clip for your AI video', 'welcome header ' + JSON.stringify(w));
 }, { serial: true });
 
@@ -1584,9 +1585,9 @@ const FAKE_DESKTOP = `(() => {
 })();`;
 /* the page as claude.ai shows it: window.claude is there, and a visitor may not save (downloads refused) */
 const FAKE_CLAUDE = `window.claude = { use: async () => null };`;
-const desktopPage = async (freshContext) => {
-  const fc = await freshContext();
-  await fc.ctx.addInitScript(FAKE_DESKTOP);
+const desktopPage = async (freshContext, o = {}, atStart = null) => {
+  const fc = await freshContext(o);
+  await fc.ctx.addInitScript(FAKE_DESKTOP); if (atStart) await fc.ctx.addInitScript(atStart);
   return fc.open();
 };
 const dirtyEdit = p => p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
@@ -4982,16 +4983,16 @@ check('recent projects: File > Open shows the recent grid; Open a file and start
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await waitRecent(p);
   await fileCmd(p, 'open');
-  await p.waitForSelector('#mRecent:not(.hidden)');
+  await p.waitForSelector('#pgProjects:not(.hidden)');
   await p.waitForSelector('#recentGrid .rcard');
   const cards = await p.evaluate(() => [...document.querySelectorAll('#recentGrid .rcard')].map(c => ({ t: c.textContent, cur: c.classList.contains('cur'), img: !!c.querySelector('img[src^="data:image/jpeg"]') })));
   ok(cards.some(c => /Grid test/.test(c.t) && c.cur && /Open now/.test(c.t) && c.img), 'cards: ' + JSON.stringify(cards));
   ok(await p.isVisible('#recFile') && await p.isVisible('#recNew'), 'buttons missing');
   const fcP = p.waitForEvent('filechooser');
   await p.click('#recFile'); await fcP;
-  ok(await p.evaluate(() => document.querySelector('#mRecent').classList.contains('hidden')), 'dialog should close');
+  ok(await p.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden')), 'the window should wait for the file (Cancel comes back to it)'); await p.keyboard.press('Escape'); await settle(p, 200);
   await p.keyboard.press('Control+O');
-  await p.waitForSelector('#mRecent:not(.hidden)');
+  await p.waitForSelector('#pgProjects:not(.hidden)');
   await p.click('#recNew');
   await p.waitForSelector('#mStart:not(.hidden)');
   noErrors(p);
@@ -5048,7 +5049,7 @@ check('recent projects: older entries are pruned to the number to keep, and an e
   await p.click('#recentGrid .rcard:has-text("Damaged one")'); await settle(p, 300);
   ok(/can.t be opened|damaged/i.test(await p.textContent('#toast')), 'no plain message: ' + await p.textContent('#toast'));
   ok((await idbRows(p)).rows.some(r => r.id === 'bad1'), 'the damaged entry was dropped by clicking it');
-  ok(await p.isVisible('#mRecent:not(.hidden)'), 'dialog should stay open after a failed open');
+  ok(await p.isVisible('#pgProjects:not(.hidden)'), 'dialog should stay open after a failed open');
   await p.click('#recentGrid .rcard:has-text("From the artifact")'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 1 && window.__shotref.state.objects[0].id === 'q1');
   await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard');
@@ -5082,7 +5083,7 @@ check('recent projects: without IndexedDB (claude.ai window) the list says so, a
   const p = await fc.open(); await settle(p, 400);
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await settle(p, 3500);
-  await fileCmd(p, 'open'); await p.waitForSelector('#mRecent:not(.hidden)');
+  await fileCmd(p, 'open'); await p.waitForSelector('#pgProjects:not(.hidden)');
   ok(/not available|isn.t available|can.t be used/i.test(await p.textContent('#recNote')), 'no plain note: ' + await p.textContent('#recNote'));
   ok(await p.isVisible('#recFile') && await p.isVisible('#recNew'), 'Open a file and starter sets should still be offered');
   noPageErrors(p);
@@ -5091,9 +5092,9 @@ check('recent projects: on the desktop Ctrl+O keeps the native dialog, and File 
   const p = await desktopPage(freshContext); await settle(p, 300);
   await p.evaluate(() => { window.__dsk.nextOpen = null; });
   await p.keyboard.press('Control+O'); await settle(p, 400);
-  ok(await p.evaluate(() => document.querySelector('#mRecent').classList.contains('hidden')), 'Ctrl+O should use the native dialog on the desktop');
+  ok(await p.evaluate(() => document.querySelector('#mStart').classList.contains('hidden')), 'Ctrl+O should use the native dialog on the desktop');
   await fileCmd(p, 'recent');
-  await p.waitForSelector('#mRecent:not(.hidden)');
+  await p.waitForSelector('#pgProjects:not(.hidden)');
   noErrors(p);
 });
 
@@ -5208,7 +5209,7 @@ check('File menu on the web: Open shows the Recent grid with Open a file, and th
   const cmds = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd));
   ok(!cmds.includes('recent'), 'the web File menu still has Recent projects: ' + cmds);
   await p.click('#ctxMenu [data-cmd="open"]');
-  await p.waitForSelector('#mRecent:not(.hidden)');
+  await p.waitForSelector('#pgProjects:not(.hidden)');
   ok(await p.$('#recFile') !== null, 'no Open a file button in the Recent dialog');
   noErrors(p);
 });
@@ -5448,6 +5449,8 @@ check('tour engine: reduced motion jumps the corners, otherwise they travel in 3
 /* ---------------- basic tour, first-run question, Help menu items ---------------- */
 const TOUR_TARGET = `(() => { const t = window.__shotref.tour.current(); if (!t) return null; const s = t.stop; let e = null; try { e = typeof s.target === 'function' ? s.target() : s.target ? document.querySelector(s.target) : null; } catch (x) { } return { id: s.id, hasTarget: !!s.target, rect: e && e.getClientRects().length ? (r => ({ l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }))(e.getBoundingClientRect()) : null, vw: innerWidth, vh: innerHeight }; })()`;
 const tourWarns = p => { p.__warns = []; p.on('console', m => { if (m.type() === 'warning' && /tour/i.test(m.text())) p.__warns.push(m.text()); }); };
+/* the start window: the example and the guide are on its page Show me how */
+const stDemo = async p => { await p.click('#homeNav [data-tv=how]'); await p.click('#stDemo'); };
 const waitOpen = (p, id, ms = 3000) => p.waitForFunction(id => { const m = document.getElementById(id); return !!m && !m.classList.contains('hidden'); }, id, { timeout: ms });
 
 for (const vp of [{ width: 1600, height: 900 }, { width: 1280, height: 720 }]) {
@@ -5514,7 +5517,7 @@ check('the ? menu starts both tours; Quick start page has both buttons', async (
   await p.click('#bHelp');
   const m = await p.evaluate(() => ({ head: [...document.querySelectorAll('#ctxMenu .head')].map(e => e.textContent), cmds: [...document.querySelectorAll('#ctxMenu [data-cmd]')].map(e => e.dataset.cmd), role: document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('role') }));
   ok(!m.head.length, 'a heading that says what the button says: ' + m.head); /* (UX2 fix B look: no Help over Help) */
-  ok(m.cmds.join() === 'help,tour-basic,demo,about', 'items (hands-on tour switched off): ' + m.cmds.join());
+  ok(m.cmds.join() === 'help,slides,tour-basic,demo,about', 'items (hands-on tour switched off): ' + m.cmds.join());
   ok(m.role === 'menuitemcheckbox', 'the tour item has no tick slot');
   await p.click('#ctxMenu [data-cmd="tour-basic"]');
   ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu item did not start the basic tour');
@@ -5683,7 +5686,7 @@ check('practice: Open, New, Save, Save as, Recent and dropping a file end the to
       await modalOpen(p, 'mConfirm'); await backAtOnce(p, before, how);
       await p.click('#mConfirm [data-close]');
     } else if (how === 'new') { await fileCmd(p, 'new'); await modalOpen(p, 'mStart'); await backAtOnce(p, before, how); }
-    else if (how === 'open') { await fileCmd(p, 'open'); await modalOpen(p, 'mRecent'); await backAtOnce(p, before, how); }
+    else if (how === 'open') { await fileCmd(p, 'open'); await modalOpen(p, 'mStart'); await backAtOnce(p, before, how); }
     else { await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="' + how + '"]'); await settle(p, 400); await backAtOnce(p, before, how); }
     noErrors(p, how);
     await p.close();
@@ -7208,15 +7211,15 @@ check('guidance: an empty stage leads with Nothing selected, Scene look and Gett
   ok(!(await p.innerText('#props')).includes('Getting started'), 'Getting started is still there with an item in the scene');
   noErrors(p);
 });
-check('guidance: the Start window lists the templates, then the plain layouts, then Empty stage, each with its picture within 3 s', async ({ open }) => {
+check('guidance: the Start window lists every template in its row, Empty stage last, each with its picture within 3 s', async ({ open }) => {
   const p = await open(); await settle(p, 400);
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
   const names = await p.evaluate(() => [...document.querySelectorAll('#startGrid .card b')].map(b => b.textContent));
-  ok(JSON.stringify(names) === JSON.stringify(STARTER_ORDER), 'the cards are ' + JSON.stringify(names));
+  ok(JSON.stringify(names) === JSON.stringify(['Walk to camera', 'Follow behind', 'Side by side', 'Slow push in', 'Orbit', 'Rise and reveal', 'Enter and sit', 'Conversation', 'Walk and talk', 'Car drive', 'Get out of the car', 'Product', 'Café table', 'Street', 'Blocking practice', 'Empty stage']) && JSON.stringify([...names].sort()) === JSON.stringify([...STARTER_ORDER].sort()), 'the cards are ' + JSON.stringify(names));
   ok(await p.evaluate(() => [...document.querySelectorAll('#startGrid .card')].every(c => c.firstElementChild.classList.contains('pic'))), 'a card has no picture block on top');
-  await p.waitForFunction(() => [...document.querySelectorAll('#startGrid .pic')].filter(x => x.dataset.kind !== 'empty').every(x => { const i = x.querySelector('img'); return i && i.src.startsWith('data:image/jpeg') && i.naturalWidth === 320 && i.naturalHeight === 180; }), null, { timeout: 3000 }).catch(() => { throw new Error('the pictures were not all ready within 3 s'); });
+  await p.waitForFunction(() => [...document.querySelectorAll('#startGrid .pic')].filter(x => x.dataset.kind !== 'empty').every(x => { const i = x.querySelector('img'); return i && i.src.startsWith('data:image/jpeg') && i.naturalWidth === 400 && i.naturalHeight === 226; }), null, { timeout: 3000 }).catch(() => { throw new Error('the pictures were not all ready within 3 s'); });
   const em = await p.evaluate(() => { const x = document.querySelector('#startGrid .pic[data-kind=empty]'); return { img: !!x.querySelector('img'), svg: !!x.querySelector('svg'), bg: getComputedStyle(x).backgroundColor }; });
-  ok(!em.img && em.svg && em.bg === 'rgb(14, 15, 18)', 'Empty stage should show the plain block with a +: ' + JSON.stringify(em));
+  ok(!em.img && em.svg, 'Empty stage should show its floor with a +: ' + JSON.stringify(em));
   const urls = await p.evaluate(() => Object.values(window.__shotref.starterPics()));
   ok(urls.length === 15 && new Set(urls).size === 15, 'expected 15 different pictures, got ' + urls.length);
   /* the second time the window opens the pictures are there at once */
@@ -12878,7 +12881,7 @@ check('first run: Look around in an example opens the car chase, with no guide',
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
   await waitOpen(p, 'mStart');
-  await p.click('#stDemo');
+  await stDemo(p);
   ok(!(await isOpen(p, 'mStart')), 'the window stayed open');
   ok(await p.evaluate(() => !window.__shotref.tour.active()), 'the guide started over the demo');
   ok(!(await isOpen(p, 'mConfirm')), 'the first run asked before replacing its own scene');
@@ -12931,7 +12934,7 @@ check('first run: Look around in an example asks first when the scene is no long
   const p = await fc.open();
   await waitOpen(p, 'mStart');
   await mkObj(p, 'person', [0, 0, 0]); await settle(p, 200);
-  await p.click('#stDemo');
+  await stDemo(p);
   await waitOpen(p, 'mConfirm', 1500).catch(() => { throw new Error('the first run replaced an edited scene without asking'); });
   await p.click('#mConfirm [data-close]'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length < 150 && !window.__shotref.demoWatching()), 'Cancel still opened the demo');
@@ -19641,18 +19644,18 @@ check('UX 1.13 desktop: after a crash ShotRef asks Recover unsaved changes? (Kee
   ok(await p.textContent('#toast') === "Couldn't open the saved Cafe meeting, so nothing was discarded. Your changes are still here.", 'message: ' + await p.textContent('#toast'));
   noErrors(p);
 });
-check('UX 1.13: one recent list: cards say "Saved file" or "Not saved to a file"; the desktop File > Open recent gets the same list', async ({ open, freshContext }) => {
+check('UX 1.13: one recent list: a card says when its project is not saved to a file; the desktop File > Open recent gets the same list', async ({ open, freshContext }) => {
   const p = await open(); await settle(p, 300);
   await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
   await fileCmd(p, 'save'); await p.waitForFunction(() => window.__dl.length >= 1);
   await p.evaluate(() => window.__shotref.saveRecentNow());
   await p.evaluate(() => { const S = window.__shotref; S.newProject(true); S.addObject('box'); S.changed(true); return S.saveRecentNow(); });
   await p.evaluate(() => window.__shotref.saveRecentNow());
-  await menuCmd(p, '#bFile', 'open'); await p.waitForSelector('#mRecent:not(.hidden) .rcard');
-  const cards = await p.$$eval('#recentGrid .rcard', l => l.map(c => c.querySelector('b').textContent + ' | ' + c.querySelector('small').textContent));
+  await menuCmd(p, '#bFile', 'open'); await p.waitForSelector('#pgProjects:not(.hidden) .rcard');
+  const cards = await p.$$eval('#recentGrid .rcard', l => l.map(c => [c.querySelector('b').textContent, c.querySelector('.tags').textContent, c.querySelector('small').textContent].join(' | ')));
   const note = await p.textContent('#recNote');
-  ok(cards.some(c => /^Cafe meeting \| Saved file · (just now|1 min ago)$/.test(c)) && cards.some(c => /^Untitled scene \| Not saved to a file · Open now$/.test(c)), 'cards: ' + JSON.stringify(cards));
-  ok(note === 'Scenes marked "Not saved to a file" are kept only in this browser. Save them to keep a copy.', 'note: ' + note);
+  ok(cards.some(c => /^Cafe meeting \|  \| \d shots?, [\d.]+ s · (Just now|1 min ago)$/.test(c)) && cards.some(c => /^Untitled scene \| Open nowNot saved to a file \| 1 shot, 5 s$/.test(c)), 'cards: ' + JSON.stringify(cards));
+  ok(note === 'Projects marked "Not saved to a file" are kept only in this browser. Save them to keep a copy.', 'note: ' + note);
   /* desktop: the page sends the list for File > Open recent, newest first; a click opens that project */
   const q = await desktopPage(freshContext);
   await q.fill('#projName', 'Rooftop'); await q.press('#projName', 'Enter');
@@ -19841,12 +19844,12 @@ check('UX 1.13: the first run shows only the start screen; picking a set starts 
   await waitOpen(p, 'mStart'); await settle(p, 1200);
   const t = await p.evaluate(() => ({
     open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), tourBox: !!document.querySelector('#mTour'),
-    h: document.querySelector('#mStartT').textContent, line: document.querySelector('#mStartP').textContent, pick: document.querySelector('#startPick').textContent, pickShown: !document.querySelector('#startPick').hidden,
-    links: [...document.querySelectorAll('#stFirst button')].filter(b => b.offsetWidth).map(b => b.textContent), later: document.querySelector('#stHelp').offsetWidth + document.querySelector('#tplStrip').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
+    h: document.querySelector('#mStartT').textContent, steps: document.querySelectorAll('#mStart .startsteps').length,
+    nav: [...document.querySelectorAll('#homeNav button')].filter(b => b.offsetWidth).map(b => b.textContent.trim() + (b.getAttribute('aria-current') ? ' *' : '')), later: document.querySelector('#tplStrip').offsetWidth + document.querySelector('#tplAdd').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
     cards: document.querySelectorAll('#startGrid .card').length, tour: window.__shotref.tour.active() }));
   ok(t.open.join() === 'mStart' && !t.tourBox && !t.tour, 'something else showed on the first run: ' + JSON.stringify(t));
-  ok(t.h === 'Make a reference clip for your AI video' && t.line === 'Block the shot. Move the camera. Guide the AI.' && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
-  ok(t.links.join() === 'Show me how, step by step,Look around in an example (car chase),Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
+  ok(t.h === 'Make a reference clip for your AI video' && t.steps === 0 /* (Ali, 2026-12-30: the 1 2 3 looked like buttons) */, 'start screen words: ' + JSON.stringify(t));
+  ok(t.nav.join() === 'New shot *,My projects,My templates,Show me how,Open a file' && t.later === 0 && t.x && t.cards === 16, 'the menu, × and cards: ' + JSON.stringify(t));
   await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400);
   const g = await tourBits(p);
   ok(g.id === 'g-add' && g.text === 'Add people and props: click one on the left, then click the floor.' && g.count === '1 of 3', 'the guide did not start at step 1: ' + JSON.stringify(g));
@@ -19870,9 +19873,10 @@ check('UX 1.13: closing the first-run start screen with × starts the guide; Ski
   const q = await (await freshContext({ firstLaunch: true })).open();
   await waitOpen(q, 'mStart');
   await q.evaluate(() => { window.showOpenFilePicker = undefined; document.querySelector('#fOpen').click = () => { window.__picked = true; }; });
-  await q.click('#stOpen'); await settle(q, 300);
+  await q.click('#recFile'); await settle(q, 300);
   ok(await q.evaluate(() => window.__picked === true), 'Open a project did not ask for a file');
-  ok(!(await isOpen(q, 'mStart')) && await q.evaluate(() => !window.__shotref.tour.active()), 'Open a project left the start screen or started the guide');
+  ok(await isOpen(q, 'mStart'), 'Cancel in the file picker loses the start window');
+  await q.setInputFiles('#fOpen', path.join(__dirname, '..', 'samples', 'street-chase.shotref')); await q.waitForSelector('#mStart', { state: 'hidden' }); await settle(q, 400); ok(await q.evaluate(() => !window.__shotref.tour.active()), 'opening a project started the guide');
   noPageErrors(p); noPageErrors(q);
 }, { serial: true });
 
@@ -19912,7 +19916,7 @@ check('UX 1.13: the guide moves on as you do each step, through the real control
   await p.waitForFunction(() => !window.__shotref.tour.active(), null, { timeout: 3000 }).catch(() => { throw new Error('the guide did not finish after the export'); });
   await p.waitForFunction(() => /That's your first reference clip\. The full tour is in Help\./.test(document.querySelector('#toast').textContent), null, { timeout: 3000 }).catch(() => { throw new Error('no closing message'); });
   noErrors(p);
-}, { timeout: 90000 });
+}, { timeout: 90000, serial: true }); /* it looks where the travelling corners stand after a fixed wait: too early on a busy computer (full run of 30 Dec 2026) */
 
 check('UX 1.13: Follow a person in Camera moves sets Keep in frame and Move with them; Static stops it; the info line says Following', async ({ open }) => {
   const p = await open(); await settle(p, 300);
@@ -20278,15 +20282,6 @@ check('UX 1.13 batch 3b follow-ups: the ? menu says How do I; How do I… has it
   ok(items.includes('help=How do I…') /* (UX2 fix B look: named for what it opens) */ && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
   await gearCmd(p, 'help'); await settle(p, 200);
   ok(await p.evaluate(() => { const n = document.querySelector('#howNote'); return n.textContent === 'Show me points at the control on screen.' && n.getClientRects().length > 0 && n.previousElementSibling.id === 'howList'; }), 'How do I note');
-  /* a later start screen (File > New) has no step row */
-  await p.keyboard.press('Escape');
-  await menuCmd(p, '#bFile', 'new'); await settle(p, 300);
-  ok(await p.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden') && document.querySelector('#startSteps').hidden), 'File > New shows the step row');
-  const fc = await freshContext({ firstLaunch: true });
-  const q = await fc.open();
-  await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 });
-  const st = await q.evaluate(() => { const r = document.querySelector('#startSteps'); return { shown: !r.hidden && r.getClientRects().length > 0, text: [...r.children].map(c => c.textContent), afterLine: r.previousElementSibling && r.previousElementSibling.id }; });
-  ok(st.shown && JSON.stringify(st.text) === JSON.stringify(['1Build', '2Frame', '3Export']) && st.afterLine === 'mStartP', 'step row: ' + JSON.stringify(st));
   noErrors(p);
 });
 
@@ -22493,9 +22488,13 @@ check('templates: at the Café table both people sit, each on their own chair, f
   const p = await open(); const r = await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setT(1); S.applyAll(1); const chairs = S.state.objects.filter(o => o.type === 'chair'); return S.state.objects.filter(o => o.type === 'person').map(o => { const c = chairs.find(c => c.id === o.opts.seated), m = S.midOf(o.id); return { pose: S.poseAt(o, 1), chair: c && c.id, off: c && Math.hypot(m[0] - c.base.p[0], m[2] - c.base.p[2]), y: m[1], free: !!o.opts.free, looks: o.opts.lookAt, id: o.id }; }); });
   ok(r.length === 2 && r.every(q => q.pose === 'sit' && q.chair && q.off < 0.3 && q.y < 1.1 && !q.free) && r[0].chair !== r[1].chair && r[0].looks === r[1].id && r[1].looks === r[0].id, 'the two at the table: ' + JSON.stringify(r)); noErrors(p);
 });
-check('templates: the Start window shows every card without scrolling, down to a 1100 x 700 window, first run too', async ({ freshContext }) => {
-  for (const firstLaunch of [true, false]) { const fc = await freshContext({ viewport: { width: 1100, height: 700 }, firstLaunch }), p = await fc.open(); if (!firstLaunch) await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await settle(p, 300);
-    const r = await p.evaluate(() => { const d = document.querySelector('#mStart .dlg'), g = document.querySelector('#startGrid'); return { over: Math.max(d.scrollHeight - d.clientHeight, g.scrollHeight - g.clientHeight), cut: [...document.querySelectorAll('#startGrid .card b')].filter(b => b.offsetHeight > 24 || b.scrollWidth > b.clientWidth).map(b => b.textContent), n: document.querySelectorAll('#startGrid .card').length }; }); ok(r.over <= 0 && !r.cut.length && r.n === 16, (firstLaunch ? 'first run' : 'File > New') + ': ' + JSON.stringify(r)); noErrors(p); }
+check('Start window: every shot is there without scrolling sideways, in big and small windows; arrow keys go from card to card and row to row; one card says what happens', async ({ freshContext }) => {
+  for (const [firstLaunch, width, height, cols] of [[true, 1424, 835, 5], [false, 1366, 768, 5], [false, 1280, 720, 5], [false, 1100, 600, 4], [false, 640, 480, 2]]) { const fc = await freshContext({ viewport: { width, height }, firstLaunch }), p = await fc.open(), at = width + ' px: '; if (!firstLaunch) await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await settle(p, 300);
+    const r = await p.evaluate(() => { const g = document.querySelector('#startGrid'), d = document.querySelector('#mStart .dlg').getBoundingClientRect(), all = [...document.querySelectorAll('#startGrid .card')]; return { over: g.scrollHeight - g.clientHeight, side: [...document.querySelectorAll('#mStart, #mStart *')].filter(e => e.clientWidth && e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)).map(e => e.id || e.className), out: all.filter(c => { const q = c.getBoundingClientRect(); return q.left < d.left || q.right > d.right; }).length, cut: all.map(c => c.querySelector('b')).filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.textContent), rows: [...document.querySelectorAll('#startGrid .hrow')].map(l => l.querySelectorAll('.card').length).join(), cols: new Set(all.map(c => Math.round(c.getBoundingClientRect().left))).size }; });
+    ok((height < 700 || r.over <= 0) && !r.side.length && !r.out && !r.cut.length && r.rows === '7,5,4' && r.cols === cols, at + JSON.stringify(r)); if (cols !== 5) { noErrors(p); continue; }
+    await p.mouse.move(2, 2); await p.focus('#startGrid .card'); const f = async k => { await p.keyboard.press(k); return p.evaluate(() => document.activeElement.dataset.kind); }, way = []; for (const k of ['ArrowRight', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowUp']) way.push(await f(k));
+    ok(way.join() === 't-behind,t-sit,walktalk,street,street,cafe,t-talk', at + 'arrow keys: ' + way);
+    const live = await p.evaluate(() => ({ cards: [...document.querySelectorAll('#startGrid .live')].map(c => c.dataset.kind).join(), says: [...document.querySelectorAll('#startGrid h3 span')].map(x => x.textContent) })); ok(live.cards === 't-talk' && live.says.filter(Boolean).length === 1 && live.says[1], at + 'one card at a time says what happens: ' + JSON.stringify(live)); noErrors(p); }
 });
 check('templates: another person keeps the framing (a tall man, a child), and the undo takes the template away again', async ({ open }) => {
   const p = await open(); for (const k of ['t-walk', 't-behind', 't-side', 't-orbit', 't-sit', 't-out']) for (const b of [{ body: 'man', height: 1.95 }, { body: 'child', height: 1.2 }]) { const r = await templateLook(p, k, b), bad = r.out.filter(q => Math.abs(q.x) > 0.95 || Math.abs(q.y) > 1.02); ok(!bad.length, k + ' with a ' + b.body + ': ' + JSON.stringify(bad.slice(0, 2))); }
@@ -22930,16 +22929,17 @@ check('only test/edge.cjs starts a browser (offline switches: test browsers neve
   ok(require('./edge.cjs').OFFLINE.some(a => a.startsWith('--host-resolver-rules=MAP * ~NOTFOUND')), 'every other host goes nowhere');
 });
 
-check('templates: a card plays its shot while the pointer rests on it, from the moment its picture shows; leaving or closing stops it, and the scene is untouched', async ({ open }) => {
+check('templates: a card plays its shot while the pointer rests on it, from its first frame; leaving or closing stops it, and the scene is untouched', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const before = await p.evaluate(() => JSON.stringify(window.__shotref.state)), kids = await p.evaluate(() => window.__shotref.clips().sceneKids);
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await p.mouse.move(2, 2);
   await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 12, null, { timeout: 20000 });
   const card = p.locator('#startGrid .card[data-kind="t-orbit"]'), pix = () => p.evaluate(() => { const c = document.querySelector('#startGrid .card[data-kind="t-orbit"] canvas.clip'); if (!c) return null; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 97) h = (h * 31 + d[i]) >>> 0; return h; });
+  await p.evaluate(() => { const S = window.__shotref; window.__fr = []; const see = () => { const c = S.clips(); if (c.canvas && c.playing === 't-orbit') window.__fr.push(c.shown); if (window.__fr.length < 200) requestAnimationFrame(see); }; see(); });
   await card.hover(); await settle(p, 900);
   const a = await p.evaluate(() => window.__shotref.clips()), pa = await pix(); await settle(p, 700); const pb = await pix();
   ok(a.playing === 't-orbit' && a.canvas === 1 && pa !== null && pb !== null && pa !== pb, 'it does not play: ' + JSON.stringify([a, pa, pb]));
-  ok(a.shown >= 12 * 2.2 && a.shown < 12 * 4, 'it starts where its picture is (about 2.5 s in), frame ' + a.shown);
+  const fr = await p.evaluate(() => window.__fr); ok(fr[0] <= 1 && a.shown < 12 * 1.5, 'it starts at the first frame: ' + JSON.stringify([fr.slice(0, 5), a.shown]));
   await p.mouse.move(2, 2); await settle(p, 250);
   ok(await p.evaluate(() => window.__shotref.clips().canvas === 0 && !window.__shotref.clips().playing), 'leaving the card leaves it playing');
   for (const k of ['t-walk', 't-side', 't-car', 't-sit']) { await p.locator(`#startGrid .card[data-kind="${k}"]`).hover(); await settle(p, 450); }
@@ -23040,7 +23040,7 @@ check('my templates: File > Save as template keeps the project under a name; it 
   await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
   const built = await tplCards(p);
-  ok(built.length === 16 && built[0] === 'Walk to camera *' && /3 shots · /.test(await p.getAttribute('#startGrid .card:has-text("Conversation")', 'title')), 'built-in cards and facts: ' + JSON.stringify([built.slice(0, 2), await p.getAttribute('#startGrid .card:has-text("Conversation")', 'title')]));
+  { const facts = await p.getAttribute('#startGrid .card[data-kind=t-talk]', 'aria-description'); ok(built.length === 16 && built[0] === 'Walk to camera' && /3 shots · /.test(facts), 'built-in cards and facts: ' + JSON.stringify([built.slice(0, 2), facts])); }
   await p.click('[data-tv=mine]'); const c = await tplCards(p);
   ok(c.length === 1 && c[0] === 'cube <i>and</i> BALL *', 'my cards: ' + JSON.stringify(c));
   const s = await tplStripOf(p); ok(s.name === 'cube <i>and</i> BALL' && s.title === null && s.note === '3 s · A ball waits by a cube' && s.file && s.del === 'Delete' && s.go === 'Start from this', 'the strip: ' + JSON.stringify(s));
@@ -23051,18 +23051,18 @@ check('my templates: File > Save as template keeps the project under a name; it 
 
 check('my templates: the list shows all, the built-in or the person\'s own; one can be renamed, deleted and added from a file there', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await fileCmd(p, 'new'); await p.click('#tplSide [data-tv=mine]'); ok(/No templates of your own yet/.test(await p.textContent('#startGrid')) && (await tplStripOf(p)).go === null, 'an empty list does not say what to do');
+  await fileCmd(p, 'new'); await p.click('#homeNav [data-tv=mine]'); ok(/No templates of your own yet/.test(await p.textContent('#startGrid')) && (await tplStripOf(p)).go === null, 'an empty list does not say what to do');
   await p.setInputFiles('#fTpl', { name: 'Rooftop walk.shotref', mimeType: 'application/json', buffer: Buffer.from(tplProject()) }); await p.waitForSelector('#startGrid .card'); await settle(p, 200);
   ok(JSON.stringify(await tplCards(p)) === '["Rooftop walk *"]' && await p.evaluate(() => !!document.querySelector('#startGrid .card img') && !!document.querySelector('#tplPic img')), 'added from a file: ' + JSON.stringify(await tplCards(p)));
   await p.setInputFiles('#fTpl', { name: 'bad.shotref', mimeType: 'application/json', buffer: Buffer.from('nonsense') }); await settle(p, 200); ok(/isn't a ShotRef project/.test(await tplToast(p)) && (await tplCards(p)).length === 1, 'a damaged file: ' + await tplToast(p));
-  await p.evaluate(() => window.__shotref.tpls.save('Kitchen')); await p.click('#tplSide [data-tv=mine]'); await p.click('#startGrid .card:has-text("Rooftop")');
+  await p.evaluate(() => window.__shotref.tpls.save('Kitchen')); await p.click('#homeNav [data-tv=mine]'); await p.click('#startGrid .card:has-text("Rooftop")');
   await p.fill('#tplName', 'Roof'); await p.keyboard.press('Enter'); await settle(p, 200); ok((await tplCards(p)).sort().join() === 'Kitchen,Roof *', 'renamed: ' + JSON.stringify(await tplCards(p)));
   await p.fill('#tplName', 'kitchen'); await p.keyboard.press('Enter'); await settle(p, 200); ok(/already have a template called "Kitchen"/.test(await tplToast(p)) && (await tplStripOf(p)).name === 'Roof', 'two with one name');
   await p.fill('#tplName', 'Half'); await p.keyboard.press('Escape'); ok(await p.isVisible('#mStart') && (await tplStripOf(p)).name === 'Roof', 'Escape in the name does not only put the name back');
   /* a name still being typed is kept when Delete's question is opened and closed */
   await p.click('#tplDel'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.keyboard.press('Escape'); ok(await p.isVisible('#mStart') && !(await p.isVisible('#mConfirm')) && (await tplCards(p)).length === 2 && await p.evaluate(() => document.activeElement.id) === 'tplDel', 'Escape on the question closes more than the question');
   await p.click('#tplDel'); await p.click('#cfOk'); await settle(p, 200); ok(JSON.stringify(await tplCards(p)) === '["Kitchen *"]' && await p.evaluate(() => document.activeElement.classList.contains('card')), 'deleted: ' + JSON.stringify(await tplCards(p)));
-  await p.click('#tplSide [data-tv=built]'); const c0 = await tplCards(p); ok(c0.length === 16 && c0[0] === 'Walk to camera *', 'built-in: ' + JSON.stringify(c0.slice(0, 2)));
+  await p.click('#homeNav [data-tv=built]'); const c0 = await tplCards(p); ok(c0.length === 16 && c0[0] === 'Walk to camera', 'built-in: ' + JSON.stringify(c0.slice(0, 2)));
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500); await fileCmd(p, 'new'); await p.click('[data-tv=mine]'); ok((await tplCards(p))[0] === 'Kitchen *', 'after a reload');
   noPageErrors(p, 'after a damaged file');
 });
@@ -23121,14 +23121,14 @@ check('recent projects: Rename on a card renames the kept project and the open o
   await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard');
   await recMenu(p, 'Alpha', 'rename'); ok(await p.inputValue('#recentGrid .rname') === 'Alpha', 'the field does not hold the name');
   await p.fill('#recentGrid .rname', 'Nope'); await p.keyboard.press('Escape'); await settle(p, 300);
-  ok(await p.isVisible('#mRecent') && await p.isVisible('#recentGrid .rcard:has-text("Alpha")'), 'Esc closed the window or kept the new name');
+  ok(await p.isVisible('#pgProjects') && await p.isVisible('#recentGrid .rcard:has-text("Alpha")'), 'Esc closed the window or kept the new name');
   await recMenu(p, 'Alpha', 'rename'); await p.fill('#recentGrid .rname', '   '); await p.keyboard.press('Enter'); await settle(p, 300);
   ok(await p.isVisible('#recentGrid .rcard:has-text("Alpha")'), 'an empty name was taken');
   /* a click on another card ends the rename and opens nothing; so does the click that closes a menu */
   await recMenu(p, 'Alpha', 'rename'); await p.fill('#recentGrid .rname', 'Gamma <b>'); await p.click('#recentGrid .rcard:has-text("Beta") img'); await settle(p, 500);
-  ok(await p.isVisible('#mRecent') && (await stateOf(p)).meta.name === 'Beta', 'ending the rename opened something');
+  ok(await p.isVisible('#pgProjects') && (await stateOf(p)).meta.name === 'Beta', 'ending the rename opened something');
   await p.click('#recentGrid .rcard:has-text("Gamma") .more'); await p.click('#recentGrid .rcard:has-text("Gamma") img'); await settle(p, 300);
-  ok(await p.isVisible('#mRecent') && !(await p.isVisible('#ctxMenu')), 'closing the menu opened a project');
+  ok(await p.isVisible('#pgProjects') && !(await p.isVisible('#ctxMenu')), 'closing the menu opened a project');
   const row = (await idbRows(p)).rows.find(x => x.name === 'Gamma <b>'); ok(row && JSON.parse(row.data).state.meta.name === 'Gamma <b>', 'the kept copy has its old name');
   await recMenu(p, 'Beta', 'rename'); await p.fill('#recentGrid .rname', 'Delta'); await p.keyboard.press('Enter'); await settle(p, 700);
   ok((await stateOf(p)).meta.name === 'Delta' && await p.inputValue('#projName') === 'Delta' && await p.isVisible('#recentGrid .rcard.cur:has-text("Delta")'), 'the open project was not renamed everywhere');
@@ -23144,7 +23144,7 @@ check('recent projects: Delete lists the custom models; the ticked ones go to My
   ok(JSON.stringify(await dpRows(p)) === JSON.stringify([['Park bench', false, 'Will be deleted'], ['texcube', false, 'Will be deleted']]) && await p.textContent('#dpGo') === 'Delete project and 2 models', 'rows: ' + JSON.stringify(await dpRows(p)) + await p.textContent('#dpGo'));
   await p.waitForFunction(() => document.querySelectorAll('#dpList .dppic img').length === 2);
   /* Esc closes only the question */
-  await p.keyboard.press('Escape'); ok(await p.isVisible('#mRecent') && !(await p.isVisible('#mDelProj')) && (await idbRows(p)).rows.length === 2, 'Esc');
+  await p.keyboard.press('Escape'); ok(await p.isVisible('#pgProjects') && !(await p.isVisible('#mDelProj')) && (await idbRows(p)).rows.length === 2, 'Esc');
   await recMenu(p, 'Park', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)');
   await p.click('#dpAll'); ok(await p.textContent('#dpGo') === 'Delete project' && await p.textContent('#dpAll') === 'Keep none', 'Keep all'); await p.click('#dpList .dprow >> nth=0');
   ok(JSON.stringify(await dpRows(p)) === JSON.stringify([['Park bench', false, 'Will be deleted'], ['texcube', true, 'Goes to My models']]) && await p.textContent('#dpGo') === 'Delete project and 1 model', 'after ticking: ' + JSON.stringify(await dpRows(p)));
@@ -26871,7 +26871,7 @@ check('audit A2: in a project with nothing unsaved an edit still under way (a he
 check('audit A4: an entry this tab wrote, that another tab has written since, is not taken over by a file, also after its card was looked at here', async ({ freshContext }) => {
   const { p: a, fc } = await fsPage(freshContext); await dirtyEdit(a); await saveTo(a, 'F é.shotref'); await settle(a, 900); const n = await nObj(a), id = await a.evaluate(() => window.__shotref.recentId()); await loadEmptyStarter(a); await settle(a, 900);
   const b = await fc.open(); await settle(b, 900); await loadEmptyStarter(b); await settle(b, 600); await openDisk(b, 'F é.shotref'); await dirtyEdit(b); await recentNow(b); await slowToAnswer(b, 1e8); ok(rowCount((await rowsOf(b))[id]) === n + 1, 'set-up: ' + await cards(b));
-  await dirtyEdit(a); await fileCmd(a, 'open'); await settle(a, 200); await a.click('#recentGrid .rcard[data-id="' + id + '"]'); await settle(a, 500); ok(await isOpen(a, 'mConfirm'), 'set-up: it asks'); await a.click('#mConfirm [data-close]');
+  await dirtyEdit(a); await fileCmd(a, 'open'); await settle(a, 200); await a.click('#recentGrid .rcard[data-id="' + id + '"]'); await settle(a, 500); ok(await isOpen(a, 'mConfirm'), 'set-up: it asks'); await a.click('#mConfirm [data-close]'); ok(await isOpen(a, 'mStart'), 'Cancel does not come back to My projects'); await a.keyboard.press('Escape'); await a.waitForSelector('#mStart', { state: 'hidden' });
   await openDisk(a, 'F é.shotref'); await dirtyEdit(a); await dirtyEdit(a); await recentNow(a); const got = (await cards(a)).split(',').filter(x => x[0] !== '-').join(); ok(got === `F é.shotref:${n + 1}*,F é.shotref:${n + 2}*`, 'the entries: ' + got); noErrors(a); noErrors(b);
 }, { timeout: 60000 });
 /* page c keeps the store busy: what the others ask of it waits in line */
@@ -28443,17 +28443,17 @@ check('UX2 start 47: looking around the example never replaces an autosave, even
     await q.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(q, 900); ok(JSON.stringify(await storedScene(q)) === JSON.stringify(kept), 'undo and redo replaced it'); await q.close();
     const r = await fc.open(); await settle(r, 500); ok(await r.evaluate(() => { const l = window.__shotref.state.objects; return l.length === 1 && l[0].name === 'مسودة 🎬' && l[0].base.p[0] === 1.25; }), 'the draft did not open again'); noPageErrors(r); }
   const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart');
-  await p.click('#stDemo'); await demoPlaying(p); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(p, 900);
+  await stDemo(p); await demoPlaying(p); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(p, 900);
   ok(await p.evaluate(() => !window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'example was autosaved');
   await recentNow(p); ok(!(await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'example became a Recent project');
-  await p.click('#backStart'); await waitOpen(p, 'mStart'); await p.click('#stGuide'); await settle(p, 300);
+  await p.click('#backStart'); await waitOpen(p, 'mStart'); await p.click('[data-tv=how]'); await p.click('#stGuide'); await settle(p, 300);
   ok((await tourBits(p)).id === 'g-add', 'step by step did not start'); noPageErrors(p);
 });
 check('UX2 start 48: one grid on New, My templates empty, Show me how', async ({ open }) => {
   const p = await open(); await fileCmd(p, 'new');
-  ok(await p.textContent('#mStartT') === 'New scene' && await p.locator('#startGrid .card').count() === 16 && await p.isVisible('#tplOpen'), 'New layout');
+  ok(await p.textContent('#mStartT') === 'Make a reference clip for your AI video' && await p.locator('#startGrid .card').count() === 16 && await p.isVisible('#recFile'), 'New layout');
   await p.click('[data-tv=mine]'); ok(/No templates/.test(await p.textContent('#startGrid')), 'empty library');
-  await p.click('#stHelp'); await settle(p, 250); ok((await tourBits(p)).id === 'g-add', 'guide'); noErrors(p);
+  await p.click('[data-tv=how]'); await p.click('#stGuide'); await settle(p, 250); ok((await tourBits(p)).id === 'g-add', 'guide'); noErrors(p);
 });
 check('UX2 start 49: saved scene, double click, Go back protects new edits and restores the file', async ({ open }) => {
   const p = await open(), name = 'مشهد 🎥 ' + 'Long '.repeat(8) + '.shotref';
@@ -28729,7 +28729,7 @@ check('UX2 review start 1: Ctrl+S, Ctrl+O and Ctrl+Z work in Only the picture; D
   noErrors(p);
 });
 check('UX2 review start 2: saving the untouched example puts it in Recent projects and the autosave', async ({ freshContext }) => {
-  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await stDemo(p); await demoPlaying(p);
   await p.evaluate(() => window.__shotref.saveProject(false)); await recentNow(p); await settle(p, 900);
   ok((await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'the saved example is not a Recent project');
   ok(await p.evaluate(() => window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'the saved example is not autosaved');
@@ -28777,19 +28777,19 @@ check('UX2 review start 6 and 7: shots made apart with one name are compared tog
   noErrors(p);
 }, { timeout: 60000 });
 check('UX2 review start 8: Back to start and out again leaves the example as it was, and picking it again asks nothing', async ({ freshContext }) => {
-  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await stDemo(p); await demoPlaying(p);
   for (const out of ['Escape', '×']) {
     await p.click('#backStart'); await waitOpen(p, 'mStart'); if (out === 'Escape') await p.keyboard.press('Escape'); else await p.click('#mStart .x'); await settle(p, 400);
     ok(!await isOpen(p, 'mStart') && !await p.evaluate(() => window.__shotref.tour.active()) && await nObj(p) >= 150, out + ' started the guide over the example');
   }
-  await p.click('#backStart'); await p.click('#stDemo'); await settle(p, 300); ok(!await isOpen(p, 'mConfirm'), 'asked about an untouched example'); await demoPlaying(p);
+  await p.click('#backStart'); await stDemo(p); await settle(p, 300); ok(!await isOpen(p, 'mConfirm'), 'asked about an untouched example'); await demoPlaying(p);
   ok(await p.inputValue('#projName') === 'Car chase example', 'its name: ' + await p.inputValue('#projName'));
   /* changed: it asks, and calls it what the button said */
-  await dirtyEdit(p); await p.click('#backStart'); await p.click('#stDemo'); await waitOpen(p, 'mConfirm'); ok(/example/.test(await p.textContent('#cfText')), await p.textContent('#cfText')); await p.keyboard.press('Escape'); ok(await nObj(p) > 150, 'lost the change');
+  await dirtyEdit(p); await p.click('#backStart'); await stDemo(p); await waitOpen(p, 'mConfirm'); ok(/example/.test(await p.textContent('#cfText')), await p.textContent('#cfText')); await p.keyboard.press('Escape'); ok(await nObj(p) > 150, 'lost the change');
   noPageErrors(p);
 });
 check('UX2 review start 9: words typed in the untouched example are autosaved while they are typed', async ({ freshContext }) => {
-  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p); await p.click('#bPlay');
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await stDemo(p); await demoPlaying(p); await p.click('#bPlay');
   await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'person').id); }); await settle(p, 300);
   const url = p.url();
   await p.locator('.lookbox').first().fill('محقق متعب 🕵️'); await settle(p, 900);
@@ -30241,7 +30241,7 @@ check('UX2 fix B look: very long names are cut in the message after something tw
 const fixMenu = p => p.$$eval('#ctxMenu > *', l => l.map(e => e.className === 'sep' ? '-' : e.className === 'head' ? '#' + e.textContent : e.querySelector('span').textContent.trim()));
 const fixLeft = p => p.$$eval('#ctxMenu button', l => l.map(b => { const s = b.querySelector('span'), r = document.createRange(), n = document.createTreeWalker(s, NodeFilter.SHOW_TEXT).nextNode(); r.selectNodeContents(n); return Math.round(r.getBoundingClientRect().left); }));
 check('UX2 fix B look: the ? menu: How do I, the tour, the demo, a line, About, all flush left', async ({ open }) => {
-  const p = await open(); await settle(p, 300); await p.evaluate(() => window.__shotref.setPref('tourBasicDone', true)); await p.click('#bHelp'); ok((await fixMenu(p)).join('|') === 'How do I…|Take the quick tour|Car chase demo|-|About ShotRef', 'items: ' + await fixMenu(p)); ok(new Set(await fixLeft(p)).size === 1, 'left: ' + await fixLeft(p));
+  const p = await open(); await settle(p, 300); await p.evaluate(() => window.__shotref.setPref('tourBasicDone', true)); await p.click('#bHelp'); ok((await fixMenu(p)).join('|') === 'How do I…|What ShotRef does|Take the quick tour|Car chase demo|-|About ShotRef', 'items: ' + await fixMenu(p)); ok(new Set(await fixLeft(p)).size === 1, 'left: ' + await fixLeft(p));
   ok(await p.getAttribute('#ctxMenu [data-cmd=tour-basic]', 'aria-checked') === 'true', 'the tour that was taken keeps its tick'); await p.click('#ctxMenu [data-cmd=help]'); await settle(p, 250); ok(await p.isVisible('#helpHow'), 'How do I opens'); noErrors(p);
 });
 check('UX2 fix B look: the View menu\u2019s words start in one line, with the tick of Snap to the grid on the right', async ({ open }) => {
@@ -30658,4 +30658,203 @@ check('UX2 fix E9: the strip says the seat and what they do in it, also from the
     for (const [row, name, seat] of [[0, 'Man 1', 'Chair 1'], [1, 'Woman 1', 'Chair 2']]) { const x = l.filter(b => b.row === row).map(b => b.text).join(' | '); ok(x.startsWith(name) && /sits/.test(x) && x.includes(seat) && /waves/i.test(x), t + ': ' + x); } ok(l.filter(b => b.on).length === 2, t + ': what is new: ' + JSON.stringify(l)); await askEsc(p); }
   /* refused: what is there stays on the strip */
   await fcLoad(p, (s, O, P) => { s.settings.duration = 8; s.objects.push(P('m', -1, 0, { keys: [askKey(0, -1, 0), askKey(6, -1, 5)], opts: { pose: 'walk' } }), P('w', 1, 0, { acts: [{ t: 4, pose: 'wave' }] })); }, ['m', 'w'], 2); await askPick(p, 'Same pose…', 'Crouch'); if (!await fcOff(p)) await askTime(p, 2); const l = await bars(); ok(await fcOff(p), 'refused: ' + await askSay(p)); ok(l.some(b => b.row === 0 && /walks/.test(b.text)) && l.some(b => b.row === 1 && /waves/i.test(b.text)) && !l.some(b => b.on), 'still there: ' + JSON.stringify(l)); noErrors(p);
+});
+check('UX2 takes: + New looks like a button that opens a menu, and typing "new take" in the box makes one', async ({ open }) => {
+  const p = await fixCafe(open, [0]);
+  const b = await p.$eval('#shotBar .shotchip.add', e => { const c = getComputedStyle(e), i = getComputedStyle(document.querySelector('#shotBar .shotchip.on')); return { bg: c.backgroundColor, ink: c.color, same: i.color, mark: getComputedStyle(e, '::after').content }; });
+  ok(b.bg !== 'rgba(0, 0, 0, 0)' && b.ink === b.same && /\u25BE/.test(b.mark), 'the button (Ali could not find New take, 2026-12-30): ' + JSON.stringify(b));
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200);
+  await p.click('#askIn'); await p.keyboard.type('new take'); await settle(p, 300); await p.keyboard.press('Enter'); await settle(p, 400);
+  if (await p.evaluate(() => window.__shotref.state.takes.length) < 2) { await p.keyboard.press('Enter'); await settle(p, 400); }
+  const r = await p.evaluate(() => ({ n: window.__shotref.state.takes.length, shown: document.querySelector('#bTake').offsetWidth > 0, t: document.querySelector('#bTake').textContent }));
+  ok(r.n === 2 && r.shown && r.t === 'Take 2', 'after typing it: ' + JSON.stringify(r)); noErrors(p);
+});
+/* ==== the start window, option C (30 December 2026) ==== */
+check('Start window: My projects by day, with shots and length also for one an older ShotRef kept; Find a project; deleting the open one keeps the list', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => new Promise((res, rej) => { const S = window.__shotref; S.loadStarter('t-talk'); const text = S.projectText(), q = indexedDB.open('shotref'), n = Date.now(), D = 864e5; q.onerror = () => rej(q.error); q.onsuccess = () => { const d = q.result, t = d.transaction('projects', 'readwrite'), s = t.objectStore('projects'); s.clear();
+    [['a', 'مشهد 🎬 é', 1, D], ['b', 'Harbour <b>', 1, 3 * D], ['c', 'Taxi', 1, 8 * D], ['d', 'Old taxi', 1, 400 * D], ['e', '', 0, 6e4]].forEach(([id, name, saved, ago]) => s.put({ id, name, updated: n - ago, thumb: '', dirty: false, data: text, file: saved ? { name: name + '.shotref' } : null })); t.oncomplete = () => { d.close(); res(); }; }; }));
+  await fileCmd(p, 'open'); await p.waitForFunction(() => [...document.querySelectorAll('#recentGrid .rcard small')].length >= 5 && [...document.querySelectorAll('#recentGrid .rcard small')].every(x => /shots?, /.test(x.textContent)), null, { timeout: 5000 });
+  const list = () => p.evaluate(() => [...document.querySelectorAll('#recentGrid .rday')].filter(d => d.offsetHeight).map(d => d.querySelector('h3').textContent + ': ' + [...d.querySelectorAll('.rcard')].filter(c => c.offsetHeight && /^[a-e]$/.test(c.dataset.id)).map(c => c.dataset.id + ' ' + c.querySelector('small').textContent.replace(/^3 shots, 24 s · /, '')).join(', ')));
+  const l = await list(); ok(l.length === 3 && /^Today: e 1 min ago$/.test(l[0]) && l[1] === 'This week: a Yesterday, b 3 days ago' && /^Earlier: c Last week, d \d+ \w+ \d{4}$/.test(l[2]), 'the days: ' + JSON.stringify(l));
+  await p.fill('#recFind', 'TAXI'); ok(/^Earlier: c .*, d /.test((await list()).join('|')), 'find: ' + JSON.stringify(await list()));
+  await p.fill('#recFind', 'مشهد'); ok((await list()).join('|') === 'This week: a Yesterday', 'find in Arabic'); await p.fill('#recFind', 'zzz'); ok(!(await list()).length && /No project with that name/.test(await p.textContent('#recentGrid')), 'nothing found');
+  await p.press('#recFind', 'Escape'); ok(await isOpen(p, 'mStart') && await p.inputValue('#recFind') === '' && (await list()).length === 3, 'Esc clears the field first');
+  await p.keyboard.press('Escape'); ok(!(await isOpen(p, 'mStart')), 'Esc closes the window'); await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); return S.saveRecentNow(); });
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard.cur'); await p.click('#recentGrid .rcard.cur .more'); await p.click('#ctxMenu [data-cmd=delete]'); await p.waitForSelector('#dpGo:not(:disabled)'); await p.click('#dpGo'); await p.waitForSelector('#mDelProj', { state: 'hidden' }); await settle(p, 400);
+  ok(await p.isVisible('#pgProjects') && await p.locator('#recentGrid .rcard').count() === 5, 'the list closed with the deleted project'); noErrors(p);
+});
+check('Start window: with no projects it says so; New project goes to New shot; Show me how has the guide and the example, each with its picture', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('[data-tv=projects]'); await settle(p, 400); ok(/No projects yet/.test(await p.textContent('#recentGrid')), 'an empty list');
+  await p.click('#recNew'); ok(await p.isVisible('#pgShots') && !(await p.isVisible('#pgProjects')) && await p.textContent('#homeNav [aria-current]').then(t => t.trim()) === 'New shot', 'New project');
+  await p.click('[data-tv=how]'); await p.waitForFunction(() => document.querySelectorAll('#howCards .pic img').length === 2, null, { timeout: 8000 }); ok((await p.locator('#howCards .card b').allTextContents()).join('|') === 'Your first shot, step by step|Look around in an example', 'its two cards'); noPageErrors(p);
+});
+/* ---- the first-start slides (30 December 2026) ---- */
+const slideNow = p => p.evaluate(() => ({ title: document.querySelector('#mSlidesT').textContent, text: document.querySelector('#slText').textContent, note: document.querySelector('#slNote').textContent, dots: [...document.querySelectorAll('#slDots i')].map(i => i.className ? 1 : 0).join(''), shown: [...document.querySelectorAll('.slpic:not(.hidden)')].map(x => x.dataset.slide).join(), next: document.querySelector('#slNext').textContent, back: getComputedStyle(document.querySelector('#slBack')).visibility, skip: document.querySelector('#slSkip').textContent }));
+/* the slide on screen at its last frame, and every other one ready */
+const slidesDrawn = async p => { await p.evaluate(() => window.__shotref.slides.finish()); await p.waitForFunction(() => window.__shotref.slides.all(), null, { timeout: 15000 }); };
+check('Start window: a fresh install shows four slides first, each with its picture; the last button leads to New shot; never again', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true, slides: true }), p = await fc.open(); await waitOpen(p, 'mSlides'); await slidesDrawn(p);
+  const seen = []; for (let i = 0; i < 4; i++) { const s = await slideNow(p); seen.push(s.title); ok(s.dots === '0'.repeat(i) + '1' + '0'.repeat(3 - i) && s.back === (i ? 'visible' : 'hidden') && s.skip === 'Skip' && s.next === (i < 3 ? 'Next' : 'Choose a shot') && !!s.note === (i === 2) && s.text && s.shown && !s.shown.includes(','), 'slide ' + (i + 1) + ': ' + JSON.stringify(s));
+    await p.evaluate(() => window.__shotref.slides.finish()); const flat = await p.evaluate(() => [...document.querySelectorAll('.slpic:not(.hidden) canvas')].filter(c => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, k = new Set(); for (let j = 0; j < d.length; j += 4 * 997) k.add(d[j] >> 4 << 8 | d[j + 1] >> 4 << 4 | d[j + 2] >> 4); return k.size < 12; }).length); ok(!flat, 'an empty picture on slide ' + (i + 1)); await p.click('#slNext'); }
+  ok(seen.join('|') === 'Build the scene|Move the camera|Ask the Assistant|Export for your AI video tool', 'the slides: ' + seen); await waitOpen(p, 'mStart'); ok(!(await isOpen(p, 'mSlides')) && await p.isVisible('#pgShots') && await p.evaluate(() => !!document.activeElement.closest('#startGrid')), 'New shot does not follow with the keyboard on it');
+  await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1200); ok(!(await isOpen(p, 'mSlides')), 'the slides came back at the second start'); noErrors(p);
+});
+check('Start window: the slides by keyboard, and Skip or Esc on any of them goes on to New shot; Help shows them again and then only closes', async ({ freshContext }) => {
+  for (const how of ['Skip', 'Escape']) { const p = await (await freshContext({ firstLaunch: true, slides: true })).open(); await waitOpen(p, 'mSlides'); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); ok((await slideNow(p)).title === 'Move the camera', 'arrow keys'); await p.keyboard.press('Enter'); ok((await slideNow(p)).title === 'Ask the Assistant', 'Enter is Next');
+    if (how === 'Skip') await p.click('#slSkip'); else await p.keyboard.press('Escape'); await waitOpen(p, 'mStart'); ok(!(await isOpen(p, 'mSlides')), how + ' leaves the slides open'); noErrors(p);
+    if (how === 'Escape') continue; await p.keyboard.press('Escape'); await settle(p, 300); if (await p.isVisible('#tourEnd')) await p.click('#tourEnd'); await settle(p, 300); await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); let s = await slideNow(p); ok(s.skip === 'Close' && s.title === 'Build the scene', 'from Help: ' + JSON.stringify(s)); for (let i = 0; i < 3; i++) await p.click('#slNext'); s = await slideNow(p); ok(s.next === 'Close', 'its last button: ' + s.next); await p.click('#slNext'); await settle(p, 300); ok(!(await isOpen(p, 'mSlides')) && !(await isOpen(p, 'mStart')), 'from Help something opens after them'); }
+});
+check('Start window: no slides after an update; on claude.ai three of them, without the Assistant', async ({ freshContext }) => {
+  const fc = await freshContext(), p = await fc.open(); await settle(p, 1200); ok(!(await isOpen(p, 'mSlides')), 'slides for somebody who already used ShotRef');
+  const cl = await freshContext({ firstLaunch: true, slides: true }); await cl.ctx.addInitScript(FAKE_CLAUDE); const q = await cl.open('app.html'); await waitOpen(q, 'mSlides'); await slidesDrawn(q); const t = []; for (let i = 0; i < 3; i++) { t.push((await slideNow(q)).title); await q.click('#slNext'); } ok(t.join('|') === 'Build the scene|Move the camera|Export for your AI video tool', 'on claude.ai: ' + t); await waitOpen(q, 'mStart'); noErrors(q);
+});
+check('Start window: a project that comes in over the slides closes them and no start window follows; a slide that cannot be drawn still says it in words', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true, slides: true })).open(); await waitOpen(p, 'mSlides'); await p.evaluate(() => window.__shotref.loadStarter('cafe')); await settle(p, 700); ok(!(await isOpen(p, 'mSlides')) && !(await isOpen(p, 'mStart')), 'the slides or the start window stand over the project'); noErrors(p);
+  const fc = await freshContext({ firstLaunch: true, slides: true }); await fc.ctx.addInitScript(() => { const o = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (k) { if (k === '2d' && this.width === 1600) throw new Error('no canvas'); return o.apply(this, arguments); }; });
+  const q = await fc.open(); await waitOpen(q, 'mSlides'); await settle(q, 1500); ok((await slideNow(q)).text && await q.isVisible('#slNext'), 'the words are gone'); for (let i = 0; i < 4; i++) await q.click('#slNext'); await waitOpen(q, 'mStart'); noPageErrors(q);
+});
+check('Start window: the slides fit a small window and big text, with every button in view', async ({ freshContext }) => {
+  for (const [width, height, zoom] of [[1920, 1080, 1], [1100, 600, 1], [640, 480, 1], [1424, 835, 2], [360, 640, 1], [320, 568, 1]]) { const p = await (await freshContext({ firstLaunch: true, slides: true, viewport: { width: width / zoom, height: Math.round(height / zoom) } })).open(); await waitOpen(p, 'mSlides'); for (let i = 0; i < 4; i++) { const r = await p.evaluate(() => { const d = document.querySelector('#mSlides .dlg'), q = d.getBoundingClientRect(); return { side: d.scrollWidth - d.clientWidth, down: d.scrollHeight - d.clientHeight, out: q.left < 0 || q.right > innerWidth || q.top < 0 || q.bottom > innerHeight, next: [...document.querySelectorAll('.slrow button:not(.off)')].every((b, i, l) => { const r = b.getBoundingClientRect(), z = l[i + 1] && l[i + 1].getBoundingClientRect(); return r.bottom <= q.bottom + 1 && r.left >= q.left - 1 && r.right <= q.right + 1 && b.scrollWidth <= b.clientWidth + 1 && !(z && z.left < r.right - 1 && z.top < r.bottom - 1 && z.bottom > r.top + 1 && z.right > r.left + 1); }) }; }); ok(r.side <= 0 && r.down <= 1 && !r.out && r.next, [width, height, zoom, i + 1].join(' ') + ': ' + JSON.stringify(r)); if (i < 3) await p.click('#slNext'); } noErrors(p); }
+});
+check('Start window: an Arabic project name that is too long keeps its beginning', async ({ freshContext }) => {
+  const p = await (await freshContext({ viewport: { width: 1000, height: 700 } })).open(); await p.evaluate(async () => { const S = window.__shotref; S.state.meta = { id: 'ar', name: 'مشهد المطبخ مع شخصين يتحدثان عن الرحلة إلى بيروت في الصباح الباكر' }; S.addObject('box'); S.changed(true); await S.saveRecentNow(); });
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard b'); const r = await p.evaluate(() => { const b = document.querySelector('#recentGrid .rcard b'), q = b.getBoundingClientRect(), g = document.createRange(); g.setStart(b.firstChild, 0); g.setEnd(b.firstChild, 3); const f = g.getBoundingClientRect(); return { cut: b.scrollWidth > b.clientWidth, seen: f.left >= q.left - 1 && f.right <= q.right + 1 }; }); ok(r.cut && r.seen, JSON.stringify(r)); noErrors(p);
+});
+check('Start window: drawing the slides changes nothing in the open project (items, camera, time, undo, unsaved mark, recent projects), also while the camera is being flown', async ({ open }) => {
+  const p = await open(); await settle(p, 400); await p.evaluate(() => { const S = window.__shotref; S.loadStarter('t-side'); S.addObject('box'); S.changed(true); S.setT(1.5); }); await settle(p, 600);
+  const now = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state, S.T, S.history && S.history.length, S.recentStats, S.clips().sceneKids, S.ai.isDirty(), S.evalCam(S.T).p]); }), before = await now(); ok(/true,\[[^\]]*\]\]$/.test(before), 'setup: unsaved: ' + before.slice(-80));
+  await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); ok(await now() === before, 'while they are open'); for (let i = 0; i < 4; i++) { await p.evaluate(() => { for (const s of [0, 1.3, 2.9, 3.7, 4.4, 5.5, 7]) window.__shotref.slides.seek(s); }); ok(await now() === before, 'moments of slide ' + (i + 1)); if (i < 3) { await p.click('#slNext'); await settle(p, 900); ok(await now() === before, 'while slide ' + (i + 2) + ' plays'); } } await p.click('#slNext'); await settle(p, 300); ok(await now() === before && !(await isOpen(p, 'mStart')), 'after them');
+  const fly = () => p.evaluate(() => window.__shotref.ai.flight()), was = await p.evaluate(() => { const S = window.__shotref.ai; S.setPilot(true, [4, 2, 5], [0, 1, 0]); return S.flight(); }); ok(was.on && was.p[0] === 4, 'setup: flying: ' + JSON.stringify(was));
+  await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); ok(JSON.stringify(await fly()) === JSON.stringify(was), 'the flown camera was moved: ' + JSON.stringify(await fly())); const pic = await p.evaluate(() => { const c = document.querySelector('.slpic[data-slide=build] canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4000) n = (n * 31 + d[i]) >>> 0; return n; }); await p.click('#slSkip'); await p.evaluate(() => window.__shotref.ai.setPilot(false));
+  await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); ok(pic === await p.evaluate(() => { const c = document.querySelector('.slpic[data-slide=build] canvas'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4000) n = (n * 31 + d[i]) >>> 0; return n; }), 'the picture was drawn from the flown camera'); noErrors(p);
+});
+check('Start window: What ShotRef does over it goes back to the page it was on, and Tab goes round on the last slide', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true, slides: true })).open(); await waitOpen(p, 'mSlides'); await p.click('#slSkip'); await waitOpen(p, 'mStart');
+  await p.click('[data-tv=how]'); await p.evaluate(() => document.querySelector('#helpSlides').click()); await waitOpen(p, 'mSlides'); ok(await p.evaluate(() => { const b = document.querySelector('#slNext').getBoundingClientRect(); return document.elementFromPoint(b.left + 20, b.top + 10).id === 'slNext'; }), 'the slides are behind the start window'); for (let i = 0; i < 3; i++) await p.click('#slNext');
+  const on = () => p.evaluate(() => document.activeElement.id); await p.keyboard.press('Tab'); const one = await on(); await p.keyboard.press('Tab'); const two = await on(); ok([one, two].sort().join() === 'slBack,slNext', 'Tab does not go round the two buttons: ' + one + ' ' + two); await p.keyboard.press('Escape'); ok(!(await isOpen(p, 'mSlides')) && await p.isVisible('#pgHow') && await p.evaluate(() => !!document.activeElement.closest('#mStart')), 'Esc does not go back to the page it was on'); noErrors(p);
+});
+check('Start window: My projects keeps what another tab wrote since, also of the open project: Delete says so; a name left as it was renames nothing; the keyboard stays on something; an empty list keeps its words while searching', async ({ freshContext }) => {
+  const fc = await freshContext(), p = await fc.open(); await settle(p, 400); await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .none'); await p.fill('#recFind', 'x'); ok(/No projects yet/.test(await p.textContent('#recentGrid')), 'the empty list lost its words'); await p.keyboard.press('Escape'); await p.keyboard.press('Escape');
+  for (const n of ['Alpha  two  spaces', 'Beta', 'Gamma']) { await p.evaluate(async n => { const S = window.__shotref; S.loadStarter('marks'); S.state.meta = { id: 'id' + n[0], name: n }; S.changed(true); await S.saveRecentNow(); }, n); }
+  const bump = id => p.evaluate(id => new Promise(ok => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const db = q.result, tx = db.transaction('projects', 'readwrite'), st = tx.objectStore('projects'); st.get(id).onsuccess = e => { st.put({ ...e.target.result, updated: Date.now() + 5 }); }; tx.oncomplete = () => { db.close(); ok(); }; }; }), id), names = async () => (await idbRows(p)).rows.map(r => r.name).sort().join('|');
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard'); await bump('idB'); await p.click('#recentGrid .rcard:has-text("Beta") .more'); await p.click('#ctxMenu [data-cmd=delete]'); await p.waitForSelector('#dpGo:not(:disabled)'); await p.click('#dpGo'); await settle(p, 500); ok(/Beta/.test(await names()) && /changed in another window/.test(await p.textContent('#toast')), 'deleted what another tab had changed: ' + await names()); await p.click('#mDelProj .btns [data-close]');
+  await settle(p, 300); await p.click('#recentGrid .rcard:has-text("Beta") .more'); await p.click('#ctxMenu [data-cmd=delete]'); await p.waitForSelector('#dpGo:not(:disabled)'); await p.click('#dpGo'); await p.waitForSelector('#mDelProj', { state: 'hidden' }); await settle(p, 400); ok(!/Beta/.test(await names()) && await p.evaluate(() => document.activeElement.className === 'ropen'), 'the second time it goes, and the keyboard is on a card: ' + await names());
+  await p.click('#recentGrid .rcard:has-text("Alpha") .more'); await p.click('#ctxMenu [data-cmd=rename]'); await p.keyboard.press('Enter'); await settle(p, 400); ok((await names()).includes('Alpha  two  spaces'), 'a name left as it was changed: ' + await names());
+  const fam = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'; await p.click('#recentGrid .rcard:has-text("Alpha") .more'); await p.click('#ctxMenu [data-cmd=rename]'); await p.fill('#recentGrid .rname', 'x'.repeat(78) + fam + fam + fam); await p.keyboard.press('Enter'); await settle(p, 400); ok((await names()).includes('x'.repeat(78) + fam + fam) && !(await names()).includes(fam + fam + fam), 'a long name is cut inside an emoji: ' + await names());
+  await p.fill('#recFind', 'gam'); await p.click('#recentGrid .rcard:has-text("Gamma") .more'); await p.click('#ctxMenu [data-cmd=rename]'); await p.fill('#recentGrid .rname', 'Cafe\u0301 🎬'); await p.keyboard.press('Enter'); await settle(p, 500); ok(await p.evaluate(() => document.activeElement.id === 'recFind'), 'renamed out of the search, the keyboard is nowhere'); await p.fill('#recFind', 'caf\u00e9'); ok(await p.locator('#recentGrid .rcard:visible').count() === 1, 'an e with a separate accent is not found');
+  await p.click('#recentGrid .rcard:has-text("Caf") .more'); await p.click('#ctxMenu [data-cmd=delete]'); await p.waitForSelector('#dpGo:not(:disabled)'); await bump('idG'); await p.click('#dpGo'); await settle(p, 500); ok(/Caf/.test(await names()) && await isOpen(p, 'mDelProj'), 'the open project: deleted what another tab had written: ' + await names()); await p.click('#mDelProj .btns [data-close]'); ok(await p.evaluate(() => document.activeElement.className === 'ropen' && /Caf/.test(document.activeElement.closest('.rcard').textContent)), 'after a Delete that was refused the keyboard is nowhere');
+  await p.keyboard.press('Escape'); await p.keyboard.press('Escape'); ok(await p.evaluate(() => !document.querySelector('#recentGrid').children.length), 'the closed window still holds every project'); noErrors(p);
+});
+check('Start window: in a narrow window the menu keeps its names for a screen reader and the buttons of My templates stay inside', async ({ freshContext }) => {
+  const p = await (await freshContext({ viewport: { width: 560, height: 640 } })).open(); await p.evaluate(() => window.__shotref.tpls.save('A long name for the walk from the station to the harbour')); await fileCmd(p, 'new'); await waitOpen(p, 'mStart'); await p.click('#homeNav [data-tv=mine]'); await p.waitForSelector('#startGrid .card'); await settle(p, 300);
+  const r = await p.evaluate(() => { const d = document.querySelector('#mStart .dlg').getBoundingClientRect(); return { field: document.querySelector('.tplstrip .what input').getBoundingClientRect().width < 150, names: [...document.querySelectorAll('#homeNav button')].filter(b => !b.innerText.trim() || getComputedStyle(b.querySelector('span')).display === 'none').length, out: [...document.querySelectorAll('.tplstrip button, .tplstrip input')].filter(b => b.getClientRects().length).filter(b => { const q = b.getBoundingClientRect(); return q.right > d.right || q.left < d.left || q.bottom > d.bottom; }).map(b => b.textContent) }; }); ok(!r.names && !r.out.length && !r.field, JSON.stringify(r)); noErrors(p);
+});
+check('Start window: the guide from a Still project gives Still back when it is skipped, and the kept copy says Still meanwhile', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.click('#modeSeg [data-mode=still], #bStill'); await settle(p, 300); await fileCmd(p, 'new'); await waitOpen(p, 'mStart'); await p.click('[data-tv=how]'); await p.click('#stGuide'); await p.waitForSelector('#tourEnd'); ok(await p.evaluate(() => !window.__shotref.state.still), 'the guide runs in Still'); const kept = async () => (await idbRows(p)).rows.map(r => r.name + ':' + !!JSON.parse(r.data).state.still); await p.evaluate(async () => { const S = window.__shotref; S.state.meta = { id: 'st', name: 'Still one' }; S.addObject('box'); S.changed(true); await S.saveRecentNow(); }); ok((await kept()).includes('Still one:true'), 'the kept copy says Video: ' + await kept()); await p.click('#tourEnd'); await settle(p, 400); ok(await p.evaluate(() => window.__shotref.state.still === true), 'skipping leaves the project in Video');
+  await fileCmd(p, 'new'); await waitOpen(p, 'mStart'); await p.click('[data-tv=how]'); await p.click('#stGuide'); await p.waitForSelector('#tourEnd'); await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); S.loadStarter('cafe'); }); await settle(p, 900); ok((await kept()).includes('Still one:true') && await p.evaluate(() => !window.__shotref.state.still), 'something opened in the middle of the guide keeps the Still project as Video: ' + await kept()); noErrors(p);
+});
+check('Start window: a window that a Windows menu opens over the slides or the start window is the one in front, with the keyboard and Esc; the slides go, and nothing is typed into what is hidden', async ({ freshContext }) => {
+  const front = p => p.evaluate(() => { const e = document.elementFromPoint(innerWidth / 2, innerHeight / 2), m = e && e.closest('.modal'), a = document.activeElement.closest('.modal'); return (m && m.id) + ' ' + (a && a.id); });
+  const p = await desktopPage(freshContext, { firstLaunch: true, slides: true }); await waitOpen(p, 'mSlides'); await fileCmd(p, 'savetpl'); await waitOpen(p, 'mTpl'); await settle(p, 200); ok(await front(p) === 'mTpl mTpl' && !(await isOpen(p, 'mSlides')), 'Save as template over the slides: ' + await front(p)); await p.keyboard.press('Escape'); await settle(p, 200); ok(!(await isOpen(p, 'mTpl')), 'Esc leaves it open');
+  await fileCmd(p, 'new'); await waitOpen(p, 'mStart'); await fileCmd(p, 'help'); await waitOpen(p, 'mHelp'); ok(await front(p) === 'mHelp mHelp', 'Help over the start window: ' + await front(p)); await p.keyboard.press('Escape'); await settle(p, 200); ok(!(await isOpen(p, 'mHelp')) && await isOpen(p, 'mStart') && await front(p) === 'mStart mStart', 'and back: ' + await front(p));
+  await fileCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await fileCmd(p, 'about'); await settle(p, 200); ok(await front(p) === 'mAbout mAbout' && !(await isOpen(p, 'mSlides')), 'About over the slides: ' + await front(p)); await p.keyboard.press('Escape'); await settle(p, 200); ok(await front(p) === 'mStart mStart', 'back to the start window: ' + await front(p)); noErrors(p);
+});
+check('Start window: a file from Windows at a first start: the slides wait for every one being read, come after one that failed or was damaged, and never over one that opened', async ({ freshContext }) => {
+  const good = tplProject(), at = (...m) => `(() => { const t = setInterval(() => { if (!window.__dsk || !window.__dsk.openCb) return; clearInterval(t); for (const m of ${JSON.stringify(m)}) window.__dsk.openCb(m); }, 5); })();`, o = { firstLaunch: true, slides: true }, send = (p, m) => p.evaluate(m => window.__dsk.openCb(m), m), quiet = p => p.evaluate(() => !document.querySelectorAll('.modal:not(.hidden)').length);
+  const p = await desktopPage(freshContext, o, at({ asked: 1 }, { asked: 2 }, { asked: 2, failed: true })); await settle(p, 1200); ok(await quiet(p), 'one failed, and the slides come while the other is still being read'); await send(p, { asked: 1, text: good, name: 'a.shotref', path: 'C:/a.shotref', mtime: 1 }); await settle(p, 1200); ok(await quiet(p), 'the slides or the start window stand over the file that opened'); noErrors(p);
+  const q = await desktopPage(freshContext, o, at({ asked: 1 }, { asked: 1, text: '{"no":1}', name: 'b.shotref', path: 'C:/b.shotref', mtime: 1 })); await waitOpen(q, 'mSlides', 4000); await q.click('#slSkip'); await waitOpen(q, 'mStart'); await q.keyboard.press('Escape'); await q.waitForSelector('#tourEnd', { timeout: 4000 }); noPageErrors(q);
+  const r = await desktopPage(freshContext, o, at({ asked: 1 }, { asked: 1, failed: true })); await waitOpen(r, 'mSlides', 4000); noErrors(r);
+});
+check('Start window: Cancel in "Open this file?" comes back to My projects with what was typed in Find; What ShotRef does over My templates leaves their files alone', async ({ freshContext }) => {
+  const p = await (await freshContext()).open(); await settle(p, 400); for (const n of ['Alpha', 'Beta']) await p.evaluate(async n => { const S = window.__shotref; S.loadStarter('marks'); S.state.meta = { id: 'id' + n[0], name: n }; S.changed(true); await S.saveRecentNow(); }, n); await dirtyEdit(p);
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard'); await p.fill('#recFind', 'alp'); await p.click('#recentGrid .rcard:has-text("Alpha")'); await waitOpen(p, 'mConfirm'); await p.click('#mConfirm .btns [data-close]'); await settle(p, 200); ok(await p.isVisible('#pgProjects') && await p.inputValue('#recFind') === 'alp' && !(await isOpen(p, 'mConfirm')), 'Cancel loses My projects or the search'); await p.keyboard.press('Escape'); await p.keyboard.press('Escape');
+  ok(await p.evaluate(t => window.__shotref.tpls.add(t, 'With a photo.shotref').then(r => r.ok), tplProject()), 'setup: a template');
+  await fileCmd(p, 'new'); await waitOpen(p, 'mStart'); await p.click('#homeNav [data-tv=mine]'); await p.hover('#startGrid .card'); await p.waitForFunction(() => window.__shotref.clips().playing, null, { timeout: 5000 }); await settle(p, 300); const had = await p.evaluate(() => window.__shotref.tpls.aside()); ok(had > 0, 'setup: the template has a file'); await p.evaluate(() => document.querySelector('#helpSlides').click()); await waitOpen(p, 'mSlides'); await slidesDrawn(p); await p.keyboard.press('Escape'); ok(await p.evaluate(() => window.__shotref.tpls.aside()) === had, 'the photo of a template was let go while My templates is open'); await p.keyboard.press('Escape'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.tpls.aside()) === 0, 'and stays after the window closed'); noErrors(p);
+});
+/* the same picture drawn twice can differ in a few dots by 1 or 2 of 255 (the graphics card's own rounding): slideKeep() keeps the one on screen, slideFar() says how far the one there now is from it */
+const slideKeep = p => p.evaluate(() => { window.__kept = [...document.querySelectorAll('.slpic:not(.hidden) canvas')].map(c => c.getContext('2d').getImageData(0, 0, c.width, c.height).data); });
+const slideFar = p => p.evaluate(() => { let far = 0; [...document.querySelectorAll('.slpic:not(.hidden) canvas')].forEach((c, k) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, a = window.__kept[k]; if (!a || a.length !== d.length) far = 999; else for (let i = 0; i < d.length; i++) far = Math.max(far, Math.abs(d[i] - a[i])); }); return far; });
+const slideHash = p => p.evaluate(() => [...document.querySelectorAll('.slpic:not(.hidden) canvas')].map(c => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = c.width; for (let i = 0; i < d.length; i += 404) n = (n * 31 + d[i]) >>> 0; return n; }).join());
+check('Start window: each slide plays once from its first frame; the first two then hold their last one, sharp; Next, Back and Skip work while it plays, and only the slide on screen plays', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true, slides: true })).open(); await waitOpen(p, 'mSlides'); const now = () => p.evaluate(() => window.__shotref.slides.now());
+  for (const [i, id] of ['build', 'move', 'ask', 'export'].entries()) {
+    const a = await now(); ok(a.id === id && a.playing && a.s < 1, id + ' does not start at its beginning: ' + JSON.stringify(a)); await settle(p, 1100); const b = await now(), h1 = await slideHash(p); ok(b.s > 0.3 && b.s < 3 && b.playing, id + ' does not move on: ' + JSON.stringify(b)); await settle(p, 400); if (id !== 'ask') ok(await slideHash(p) !== h1, id + ': its picture stands still');
+    if (id === 'ask') { const t = () => p.evaluate(() => { const q = document.querySelector('.slchat .typing'); return q.hidden ? null : q.textContent; }), x = await t(); await settle(p, 250); const y = await t(); ok(x && y && y.length > x.length && y.startsWith(x.slice(0, -1)), 'the request does not type itself: ' + x + ' / ' + y); }
+    if (i < 3) { await p.waitForFunction(() => !window.__shotref.slides.now().playing, null, { timeout: 15000 }); const z = await now(); ok(z.s === z.len && z.raining === (id === 'ask') && (z.wide === 1600 || z.raining) && await p.evaluate(() => !!document.querySelector('.slpic:not(.hidden) canvas')), id + ' does not end by itself: ' + JSON.stringify(z)); await p.click('#slNext'); }
+  }
+  await p.click('#slBack'); let s = await now(); ok(s.id === 'ask' && s.playing && s.s < 1, 'Back does not play it again: ' + JSON.stringify(s)); await p.click('#slBack'); await p.click('#slBack'); s = await now(); ok(s.id === 'build' && s.playing && s.s < 1, 'Back twice: ' + JSON.stringify(s));
+  await p.waitForFunction(() => !window.__shotref.slides.now().playing, null, { timeout: 15000 }); s = await now(); const held = await slideHash(p); await settle(p, 700); ok(s.wide === 1600 && await slideHash(p) === held && !(await now()).playing, 'it does not hold a sharp last frame: ' + JSON.stringify(s));
+  await p.click('#slNext'); await settle(p, 600); await p.click('#slSkip'); await waitOpen(p, 'mStart'); await settle(p, 300); ok(await p.evaluate(() => !document.querySelector('#slPics').children.length), 'something of the slides is left after Skip'); noErrors(p);
+}, { timeout: 90000 });
+check('Start window: the Assistant slide starts on an empty floor; the things drop in and end where they stand in the set, and each tick comes when its thing is there', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); await p.click('#slNext'); await p.click('#slNext');
+  const at = s => p.evaluate(s => { const S = window.__shotref.slides; S.seek(s); return { d: S.drawn('slides-ask'), ticks: [...document.querySelectorAll('.slchat .did')].filter(x => !x.classList.contains('wait')).length, said: !document.querySelector('.slchat .said').classList.contains('wait') }; }, s), n = r => r.d.filter(x => x.drawn).length;
+  const a = await at(0); ok(!n(a) && !a.ticks && !a.said, 'it does not start empty: ' + n(a) + ' ' + a.ticks); const b = await at(3.4), c = await at(4.3); ok(n(b) > 2 && n(b) < n(c) && n(c) < b.d.length + 1 && !c.ticks && b.said, 'they do not come one after the other: ' + [n(b), n(c), b.d.length]); ok(b.d.concat(c.d).some(x => x.at && x.drawn && x.drawn[1] > x.at[1] + 0.05), 'nothing falls');
+  const e = await at(99); ok(n(e) === e.d.length && e.ticks === 3, 'not everything is there at the end: ' + n(e) + ' of ' + e.d.length + ', ticks ' + e.ticks); const off = e.d.filter(x => x.at && Math.hypot(...x.at.map((v, i) => v - x.drawn[i])) > 0.01); ok(!off.length, 'not on their places: ' + JSON.stringify(off.slice(0, 3)));
+  const again = await at(0); ok(!n(again) && !again.ticks, 'going back leaves things standing'); noErrors(p);
+});
+check('Start window: with reduced motion the slides show their last frame at once and nothing moves', async ({ open }) => {
+  const p = await open(); await p.emulateMedia({ reducedMotion: 'reduce' }); await settle(p, 300); await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides');
+  for (let i = 0; i < 4; i++) { await p.waitForFunction(() => { const n = window.__shotref.slides.now(); return n.ready && !n.playing; }, null, { timeout: 8000 }); const h = await slideHash(p); await settle(p, 500); ok(await slideHash(p) === h, 'slide ' + (i + 1) + ' moves'); if (i === 2) ok(await p.evaluate(() => document.querySelectorAll('.slchat .wait').length === 0 && document.querySelector('.slchat .typing').hidden), 'the Assistant is not finished'); await slideKeep(p); await p.evaluate(() => window.__shotref.slides.finish()); const far = await slideFar(p); ok(far <= 3, 'slide ' + (i + 1) + ' is not at its last frame: ' + far); await p.evaluate(() => window.__shotref.slides.seek(window.__shotref.slides.now().len - 0.5)); ok(await slideFar(p) > 40, 'setup: half a second earlier looks the same'); await p.click('#slNext'); } noErrors(p);
+});
+check('Start window: the slides look the same whatever the open project and the settings for new projects are (an upright shape, a night scene with street lamps)', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  const pics = async () => { const out = []; await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); for (let i = 0; i < 4; i++) { await p.evaluate(() => window.__shotref.slides.finish()); out.push(await slideHash(p)); if (i < 3) await p.click('#slNext'); } await p.keyboard.press('Escape'); await p.waitForSelector('#mSlides', { state: 'hidden' }); return out; };
+  await pics(); const day = await pics(), same = await pics(); ok(day.join() === same.join(), 'setup: twice the same: ' + day + ' / ' + same);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('street'); S.state.settings.env = 'night'; S.changed(true); }); await settle(p, 400); const night = await pics(); ok(night.join() === day.join(), 'a night project changes them: ' + night.map((x, i) => x === day[i]));
+  await openSettings(p); await setPrefUI(p, 'newAspect', '9:16'); await p.keyboard.press('Escape'); await settle(p, 200); const tall = await pics(); ok(tall.join() === day.join(), 'an upright shape for new projects changes them: ' + tall.map((x, i) => x === day[i])); noErrors(p);
+}, { timeout: 90000 });
+check('Start window: Esc in the name of a new template closes only that window; New over Help brings the start window to the front; About waits for an export', async ({ freshContext }) => {
+  const front = p => p.evaluate(() => { const e = document.elementFromPoint(innerWidth / 2, innerHeight / 2), m = e && e.closest('.modal'), a = document.activeElement.closest('.modal'); return (m && m.id) + ' ' + (a && a.id); });
+  const p = await desktopPage(freshContext); await settle(p, 500); await fileCmd(p, 'new'); await waitOpen(p, 'mStart'); await fileCmd(p, 'savetpl'); await waitOpen(p, 'mTpl'); await p.focus('#tsName'); await p.keyboard.press('Escape'); await settle(p, 200); ok(!(await isOpen(p, 'mTpl')) && await isOpen(p, 'mStart'), 'one Esc closed both: ' + await front(p));
+  await fileCmd(p, 'help'); await waitOpen(p, 'mHelp'); await fileCmd(p, 'new'); await settle(p, 200); ok(await front(p) === 'mStart mStart', 'New over Help: ' + await front(p)); await fileCmd(p, 'help'); await settle(p, 200); ok(await front(p) === 'mHelp mHelp', 'Help again: ' + await front(p)); await p.keyboard.press('Escape'); await settle(p, 150); ok(await front(p) === 'mStart mStart', 'and back: ' + await front(p)); await p.keyboard.press('Escape'); await settle(p, 200);
+  const r = await p.evaluate(() => { const S = window.__shotref, t = S.state.settings; t.size = 640; t.duration = 1; S.changed(true); S.exportVideo(); window.__dsk.menu('about'); return [!document.querySelector('#mAbout').classList.contains('hidden'), document.querySelector('#toast').textContent]; }); ok(!r[0] && /Wait for the export/.test(r[1]), 'About over an export: ' + r); noErrors(p);
+});
+check('Start window: reduced motion that is switched on while a slide plays shows its last frame, also after going on and back; in a very low, narrow window the whole picture is inside', async ({ freshContext }) => {
+  const p = await (await freshContext({ viewport: { width: 375, height: 480 } })).open(); await settle(p, 300); await p.evaluate(() => document.querySelector('#helpSlides').click()); await waitOpen(p, 'mSlides');
+  const r = await p.evaluate(() => { const a = document.querySelector('.slpic:not(.hidden) canvas').getBoundingClientRect(), b = document.querySelector('#slPics').getBoundingClientRect(); return [a.left - b.left, b.right - a.right, a.top - b.top, b.bottom - a.bottom, a.width / a.height].map(x => Math.round(x * 100) / 100); }); ok(r.slice(0, 4).every(x => x >= -1.5) && Math.abs(r[4] - 16 / 9) < 0.03, 'the picture is cut off: ' + r);
+  await settle(p, 900); await p.click('#slNext'); await settle(p, 900); await p.emulateMedia({ reducedMotion: 'reduce' }); await p.waitForFunction(() => { const n = window.__shotref.slides.now(); return !n.playing && n.s === n.len; }, null, { timeout: 2000 }); const last = await slideHash(p);
+  await p.evaluate(() => window.__shotref.slides.finish()); ok(await slideHash(p) === last, 'it stopped somewhere in the middle'); await p.click('#slBack'); await settle(p, 500); const back = await slideHash(p); await p.evaluate(() => window.__shotref.slides.finish()); ok(await slideHash(p) === back, 'the slide left in the middle still shows that moment');
+  ok(await p.evaluate(() => { const e = document.querySelector('.slpic[data-slide=ask]'); return e.getAttribute('role') === 'img' && /rainy street/.test(e.getAttribute('aria-label')) && !e.hasAttribute('aria-hidden'); }), 'a screen reader hears nothing of the example'); noErrors(p);
+});
+check('Start window: after a graphics reset the slides are drawn again; one picture that fails leaves the others', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); const want = await slideHash(p);
+  await p.evaluate(() => { const c = window.__shotref._exportCanvas(); (c.getContext('webgl2') || c.getContext('webgl')).getExtension('WEBGL_lose_context').loseContext(); }); await p.evaluate(() => window.__shotref.slides.finish()); await settle(p, 300); await p.evaluate(() => window.__shotref.slides.finish()); ok(await slideHash(p) === want, 'it stays empty after the reset'); await p.keyboard.press('Escape');
+  await p.evaluate(() => { const C = CanvasRenderingContext2D.prototype, was = C.drawImage; let n = 0; C.drawImage = function (...a) { if (!n && a[0] instanceof HTMLCanvasElement && document.querySelector('.slpic[data-slide=build] canvas') === this.canvas) { n = 1; throw new Error('test'); } return was.apply(this, a); }; }); await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); await p.evaluate(() => window.__shotref.slides.finish());
+  ok(await p.evaluate(() => { const has = k => !!document.querySelector('.slpic[data-slide=' + k + '] canvas'); return !has('build') && has('move') && has('ask') && has('export'); }), 'one failure takes the pictures of other slides with it');
+}, { throws: 'a picture is made to fail' });
+check('Start window: Delete of the open project also lists the models that only another tab\'s newer copy has', async ({ freshContext, fixtures }) => {
+  const p = await (await freshContext()).open(); await settle(p, 300); await withModels(p, fixtures, 'Park'); await waitRecent(p); await loadEmptyStarter(p); await renameProject(p, 'Solo'); await waitRecent(p, 2);
+  await p.evaluate(() => new Promise(on => { const q = indexedDB.open('shotref'); q.onsuccess = () => { const db = q.result, tx = db.transaction('projects', 'readwrite'), st = tx.objectStore('projects'); st.getAll().onsuccess = e => { const [a, b] = ['Park', 'Solo'].map(n => e.target.result.find(r => r.name === n)); st.put({ ...b, data: a.data, updated: Date.now() + 5 }); }; tx.oncomplete = () => { db.close(); on(); }; }; }));
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard'); await recMenu(p, 'Solo', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)'); const l = (await dpRows(p)).map(r => r[0]).join(); ok(l === 'Park bench,texcube', 'the models: ' + l); noErrors(p);
+});
+/* ---- Ali on the slides, 30 December 2026: "There is a building in the middle of the road ... Keep the rain animated till the user clicks next ... fix the placement of the cars" ---- */
+const openSlide = async (p, id) => { await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); for (let i = 0; i < 4 && (await p.evaluate(() => window.__shotref.slides.now().id)) !== id; i++) await p.click('#slNext'); };
+check('Start window: on the street of the Assistant slide nothing but the two police cars and the man stands on the road, the cars touch nothing, there are trees on both pavements, and the camera has room all the way round', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await openSlide(p, 'ask'); await p.evaluate(() => window.__shotref.slides.finish());
+  const all = await p.evaluate(() => window.__shotref.slides.stands('slides-ask')), of = t => all.filter(x => x.type === t), road = of('road')[0].box;
+  /* two convex shapes on the ground: the widest gap between them (below 0: they overlap) */
+  const gap = (a, b) => { let best = -1e9; for (const s of [a, b]) for (let i = 0; i < s.length; i++) { const [x, z] = s[i], [u, w] = s[(i + 1) % s.length], l = Math.hypot(u - x, w - z) || 1, n = [(w - z) / l, (x - u) / l], on = q => q.map(c => c[0] * n[0] + c[1] * n[1]), A = on(a), B = on(b); best = Math.max(best, Math.min(...A) - Math.max(...B), Math.min(...B) - Math.max(...A)); } return best; };
+  const flat = ['road', 'plane'], things = all.filter(x => !flat.includes(x.type)), bad = things.filter(x => !['car', 'person'].includes(x.type) && gap(x.box, road) < 0.05); ok(!bad.length, 'on the road: ' + bad.map(x => x.type + ' ' + x.box[0].map(v => v.toFixed(1))));
+  const cars = of('car'), xs = road.map(q => q[0]), zs = road.map(q => q[1]); ok(cars.length === 2, 'two cars'); ok(cars.every(c => c.box.every(([x, z]) => x > Math.min(...xs) + 0.1 && x < Math.max(...xs) - 0.1 && z > Math.min(...zs))), 'a car is not whole on the road: ' + JSON.stringify(cars.map(c => c.box.map(q => q.map(v => +v.toFixed(2))))));
+  ok(gap(cars[0].box, cars[1].box) > 0.5, 'the cars are ' + gap(cars[0].box, cars[1].box).toFixed(2) + ' m apart'); for (const c of cars) for (const x of things) if (x !== c) ok(gap(c.box, x.box) > 0.3, 'a car touches a ' + x.type + ': ' + gap(c.box, x.box).toFixed(2));
+  const side = s => of('tree').filter(t => t.box[0][0] * s > 0).length; ok(side(1) >= 3 && side(-1) >= 3, 'trees: ' + side(-1) + ' and ' + side(1));
+  const way = []; for (let i = 0; i <= 20; i++) way.push(await p.evaluate(k => { const S = window.__shotref.slides, L = S.now().len; S.seek(L - 5 * (1 - k)); return S.saw('slides-ask')[0].film; }, i / 20));
+  for (const c of way) for (const x of things) if (x.type !== 'person') { const d = gap([[c[0], c[2]], [c[0], c[2]]], x.box); ok(d > 0.5, 'the camera passes ' + d.toFixed(2) + ' m from a ' + x.type); } noErrors(p);
+});
+check('Start window: on the Assistant and the Export slide the rain goes on after the move, while the man and the camera stand; it stops when the slide is left or the page is hidden', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); await slidesDrawn(p); await p.click('#slNext'); await p.click('#slNext');
+  const now = () => p.evaluate(() => { const S = window.__shotref.slides, n = S.now(), w = S.saw('slides-ask')[0]; return { ...n, at: JSON.stringify(n.id === 'ask' ? w.film : w.cam), man: JSON.stringify(S.drawn('slides-ask').find(o => o.type === 'person').drawn), n: n.drawn }; });
+  for (const id of ['ask', 'export']) {
+    await p.waitForFunction(() => !window.__shotref.slides.now().playing, null, { timeout: 25000 }); await settle(p, 2500); const a = await now(), h = await slideHash(p); await settle(p, 700); const b = await now(); ok(a.id === id && a.raining && b.raining && await slideHash(p) !== h, id + ': the rain stands still: ' + JSON.stringify(b)); ok(a.at === b.at && a.man === b.man && a.at !== 'null', id + ': the camera or the man goes on: ' + JSON.stringify([a, b]));
+    if (id === 'ask') { await p.click('#slNext'); const e = await p.evaluate(() => { const c = document.querySelector('.slpic[data-slide=ask] canvas'), g = c.getContext('2d'); window.__was = () => g.getImageData(0, 0, c.width, c.height).data.reduce((n, v, i) => i % 101 ? n : (n * 31 + v) >>> 0, 7); return window.__was(); }); await settle(p, 800); ok(e === await p.evaluate(() => window.__was()), 'the slide that was left goes on'); }
+  }
+  const hide = v => p.evaluate(v => Object.defineProperty(document, 'hidden', { configurable: true, get: () => v }), v); await hide(true); await settle(p, 200); const c = await slideHash(p); await settle(p, 700); ok(await slideHash(p) === c, 'it goes on in a hidden page'); await hide(false); await settle(p, 500); ok(await slideHash(p) !== c, 'it does not go on when the page is back');
+  await p.keyboard.press('Escape'); await settle(p, 300); const n = await p.evaluate(() => window.__shotref.slides.now().drawn); await settle(p, 500); ok(await p.evaluate(() => window.__shotref.slides.now().drawn) === n, 'it draws after the slides are closed'); noErrors(p);
+}, { timeout: 90000 });
+check('Start window: the Export slide plays the very move of the Assistant slide: the same scene, man and camera at the same moment; its first and last frame are that move\'s', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await openSlide(p, 'ask'); const at = u => p.evaluate(u => { const S = window.__shotref.slides, n = S.now(); S.seek(n.len - 5 + u); const w = S.saw('slides-ask'); return { t: w[0].t, cam: n.id === 'ask' ? w[0].film : w[0].cam, man: S.drawn('slides-ask').find(o => o.type === 'person').drawn }; }, u), us = [0, 0.7, 1.9, 2.5, 3.6, 5];
+  const a = []; for (const u of us) a.push(await at(u)); await p.click('#slNext'); const b = []; for (const u of us) b.push(await at(u)); us.forEach((u, i) => { const far = Math.max(...['cam', 'man'].map(k => Math.hypot(...a[i][k].map((v, j) => v - b[i][k][j])))); ok(far < 0.001 && Math.abs(a[i].t - b[i].t) < 1e-6, 'at ' + u + ' s: ' + JSON.stringify([a[i], b[i]])); });
+  ok(Math.hypot(...a[0].cam.map((v, j) => v - a[5].cam[j])) > 3 && a[1].man[2] < a[0].man[2], 'setup: nothing moves'); ok(/rainy street/i.test(await p.textContent('.slout .cards')) && /police/.test(await p.textContent('.slout .cards')) && !/table/.test(await p.textContent('.slout .cards')), 'the prompt is about another scene'); noErrors(p);
 });
