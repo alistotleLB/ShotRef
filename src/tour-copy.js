@@ -14,12 +14,20 @@ export const TOUR_COPY = {
   // The start screen on a fresh install (UX 1.13 item 10): only this, no welcome box or Quick start page.
   start: {
     title: 'Make a reference clip for your AI video',
-    pick: 'Pick a starting point:',
-    demo: 'Look around in an example (car chase)',
-    guide: 'Show me how, step by step',
+    // the page Show me how
+    guide: 'Your first shot, step by step',
+    guideText: 'Three small steps on the real screen: add someone, move the camera, export.',
+    demo: 'Look around in an example',
+    demoText: 'A car chase in one 30-second shot. Play it, then move anything in it.',
+    // on a shot while it plays: two short lines at most, so the picture stays in view (the full sentence is in src/templates.js)
+    shots: {
+      't-walk': 'They walk to us. The camera moves back.', 't-behind': 'They walk off. The camera follows.', 't-side': 'They run. The camera tracks alongside.',
+      't-push': 'They turn to us. The camera moves in.', 't-orbit': 'The camera circles someone standing.', 't-reveal': 'The camera rises behind them over a city.', 't-sit': 'They enter and sit. The camera slides along.',
+      't-talk': 'A two-shot, then over each shoulder.', walktalk: 'Two people walk. The camera leads them.', 't-car': 'The camera runs beside it, then ahead.', 't-out': 'They open the door, get out and walk off.', 't-product': 'A slow, close circle round an object.',
+      cafe: 'Two people seated at a small table.', street: 'Buildings, lamps and a car driving by.', marks: 'One person, and floor marks A, B and C.', empty: 'Just the floor and the camera.',
+    },
     walk: 'Show me how to make someone walk',
     move: 'Show me how to move the camera',
-    open: 'Open a project',
   },
 
   // The 3-step guide after the start screen: each step points at the real control and moves on once it is done.

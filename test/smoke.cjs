@@ -1053,8 +1053,7 @@ check('first launch shows starter sets', async ({ freshContext }) => {
   ok(await p.evaluate(() => window.__shotref.tour.active() && window.__shotref.tour.current().stop.id === 'g-add'), 'the guide did not start after the starter set');
   await p.click('#tourEnd');
   await fileCmd(p, 'new');
-  /* UX2 48 links directly to the three-step guide from New scene. */
-  await p.locator('#mStart').getByRole('button', { name: 'Show me how', exact: true }).click();
+  await p.locator('#mStart').getByRole('button', { name: 'Show me how', exact: true }).click(); await p.click('#stGuide');
   await p.waitForSelector('#tourEnd');
   const guide = await tourBits(p);
   ok(guide.id === 'g-add' && guide.count === '1 of 3' && guide.endText === 'Skip', 'Show me how did not start the guide');
@@ -1405,7 +1404,7 @@ check('first launch focuses a starter set, not the close button', async ({ fresh
   await skipTour(p);
   await p.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 });
   const a = await p.evaluate(() => { const e = document.activeElement; return e ? e.className + ':' + e.textContent.slice(0, 20) : 'none'; });
-  ok(/^card:/.test(a), 'focus is on "' + a + '"');
+  ok(/^card\b/.test(a), 'focus is on "' + a + '"');
 });
 
 /* ---- final review fixes ---- */
@@ -1557,7 +1556,7 @@ check('branding: tab icon, top-bar mark and welcome header', async ({ open, fres
   const q = await fc.open();
   await skipTour(q);
   await q.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 3000 });
-  const w = await q.evaluate(() => ({ head: getComputedStyle(document.querySelector('#startHead')).display, h: document.querySelector('#mStartT').textContent }));
+  const w = await q.evaluate(() => ({ head: document.querySelector('#homeNav .starthead').offsetWidth ? 'shown' : 'none', h: document.querySelector('#mStartT').textContent }));
   ok(w.head !== 'none' && w.h === 'Make a reference clip for your AI video', 'welcome header ' + JSON.stringify(w));
 }, { serial: true });
 
@@ -4982,16 +4981,16 @@ check('recent projects: File > Open shows the recent grid; Open a file and start
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await waitRecent(p);
   await fileCmd(p, 'open');
-  await p.waitForSelector('#mRecent:not(.hidden)');
+  await p.waitForSelector('#pgProjects:not(.hidden)');
   await p.waitForSelector('#recentGrid .rcard');
   const cards = await p.evaluate(() => [...document.querySelectorAll('#recentGrid .rcard')].map(c => ({ t: c.textContent, cur: c.classList.contains('cur'), img: !!c.querySelector('img[src^="data:image/jpeg"]') })));
   ok(cards.some(c => /Grid test/.test(c.t) && c.cur && /Open now/.test(c.t) && c.img), 'cards: ' + JSON.stringify(cards));
   ok(await p.isVisible('#recFile') && await p.isVisible('#recNew'), 'buttons missing');
   const fcP = p.waitForEvent('filechooser');
   await p.click('#recFile'); await fcP;
-  ok(await p.evaluate(() => document.querySelector('#mRecent').classList.contains('hidden')), 'dialog should close');
+  ok(await p.evaluate(() => document.querySelector('#mStart').classList.contains('hidden')), 'dialog should close');
   await p.keyboard.press('Control+O');
-  await p.waitForSelector('#mRecent:not(.hidden)');
+  await p.waitForSelector('#pgProjects:not(.hidden)');
   await p.click('#recNew');
   await p.waitForSelector('#mStart:not(.hidden)');
   noErrors(p);
@@ -5048,7 +5047,7 @@ check('recent projects: older entries are pruned to the number to keep, and an e
   await p.click('#recentGrid .rcard:has-text("Damaged one")'); await settle(p, 300);
   ok(/can.t be opened|damaged/i.test(await p.textContent('#toast')), 'no plain message: ' + await p.textContent('#toast'));
   ok((await idbRows(p)).rows.some(r => r.id === 'bad1'), 'the damaged entry was dropped by clicking it');
-  ok(await p.isVisible('#mRecent:not(.hidden)'), 'dialog should stay open after a failed open');
+  ok(await p.isVisible('#pgProjects:not(.hidden)'), 'dialog should stay open after a failed open');
   await p.click('#recentGrid .rcard:has-text("From the artifact")'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.click('#cfOk');
   await p.waitForFunction(() => window.__shotref.state.objects.length === 1 && window.__shotref.state.objects[0].id === 'q1');
   await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard');
@@ -5082,7 +5081,7 @@ check('recent projects: without IndexedDB (claude.ai window) the list says so, a
   const p = await fc.open(); await settle(p, 400);
   await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); });
   await settle(p, 3500);
-  await fileCmd(p, 'open'); await p.waitForSelector('#mRecent:not(.hidden)');
+  await fileCmd(p, 'open'); await p.waitForSelector('#pgProjects:not(.hidden)');
   ok(/not available|isn.t available|can.t be used/i.test(await p.textContent('#recNote')), 'no plain note: ' + await p.textContent('#recNote'));
   ok(await p.isVisible('#recFile') && await p.isVisible('#recNew'), 'Open a file and starter sets should still be offered');
   noPageErrors(p);
@@ -5091,9 +5090,9 @@ check('recent projects: on the desktop Ctrl+O keeps the native dialog, and File 
   const p = await desktopPage(freshContext); await settle(p, 300);
   await p.evaluate(() => { window.__dsk.nextOpen = null; });
   await p.keyboard.press('Control+O'); await settle(p, 400);
-  ok(await p.evaluate(() => document.querySelector('#mRecent').classList.contains('hidden')), 'Ctrl+O should use the native dialog on the desktop');
+  ok(await p.evaluate(() => document.querySelector('#mStart').classList.contains('hidden')), 'Ctrl+O should use the native dialog on the desktop');
   await fileCmd(p, 'recent');
-  await p.waitForSelector('#mRecent:not(.hidden)');
+  await p.waitForSelector('#pgProjects:not(.hidden)');
   noErrors(p);
 });
 
@@ -5208,7 +5207,7 @@ check('File menu on the web: Open shows the Recent grid with Open a file, and th
   const cmds = await p.evaluate(() => [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd));
   ok(!cmds.includes('recent'), 'the web File menu still has Recent projects: ' + cmds);
   await p.click('#ctxMenu [data-cmd="open"]');
-  await p.waitForSelector('#mRecent:not(.hidden)');
+  await p.waitForSelector('#pgProjects:not(.hidden)');
   ok(await p.$('#recFile') !== null, 'no Open a file button in the Recent dialog');
   noErrors(p);
 });
@@ -5448,6 +5447,8 @@ check('tour engine: reduced motion jumps the corners, otherwise they travel in 3
 /* ---------------- basic tour, first-run question, Help menu items ---------------- */
 const TOUR_TARGET = `(() => { const t = window.__shotref.tour.current(); if (!t) return null; const s = t.stop; let e = null; try { e = typeof s.target === 'function' ? s.target() : s.target ? document.querySelector(s.target) : null; } catch (x) { } return { id: s.id, hasTarget: !!s.target, rect: e && e.getClientRects().length ? (r => ({ l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }))(e.getBoundingClientRect()) : null, vw: innerWidth, vh: innerHeight }; })()`;
 const tourWarns = p => { p.__warns = []; p.on('console', m => { if (m.type() === 'warning' && /tour/i.test(m.text())) p.__warns.push(m.text()); }); };
+/* the start window: the example and the guide are on its page Show me how */
+const stDemo = async p => { await p.click('#homeNav [data-tv=how]'); await p.click('#stDemo'); };
 const waitOpen = (p, id, ms = 3000) => p.waitForFunction(id => { const m = document.getElementById(id); return !!m && !m.classList.contains('hidden'); }, id, { timeout: ms });
 
 for (const vp of [{ width: 1600, height: 900 }, { width: 1280, height: 720 }]) {
@@ -5683,7 +5684,7 @@ check('practice: Open, New, Save, Save as, Recent and dropping a file end the to
       await modalOpen(p, 'mConfirm'); await backAtOnce(p, before, how);
       await p.click('#mConfirm [data-close]');
     } else if (how === 'new') { await fileCmd(p, 'new'); await modalOpen(p, 'mStart'); await backAtOnce(p, before, how); }
-    else if (how === 'open') { await fileCmd(p, 'open'); await modalOpen(p, 'mRecent'); await backAtOnce(p, before, how); }
+    else if (how === 'open') { await fileCmd(p, 'open'); await modalOpen(p, 'mStart'); await backAtOnce(p, before, how); }
     else { await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="' + how + '"]'); await settle(p, 400); await backAtOnce(p, before, how); }
     noErrors(p, how);
     await p.close();
@@ -7208,15 +7209,15 @@ check('guidance: an empty stage leads with Nothing selected, Scene look and Gett
   ok(!(await p.innerText('#props')).includes('Getting started'), 'Getting started is still there with an item in the scene');
   noErrors(p);
 });
-check('guidance: the Start window lists the templates, then the plain layouts, then Empty stage, each with its picture within 3 s', async ({ open }) => {
+check('guidance: the Start window lists every template in its row, Empty stage last, each with its picture within 3 s', async ({ open }) => {
   const p = await open(); await settle(p, 400);
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
   const names = await p.evaluate(() => [...document.querySelectorAll('#startGrid .card b')].map(b => b.textContent));
-  ok(JSON.stringify(names) === JSON.stringify(STARTER_ORDER), 'the cards are ' + JSON.stringify(names));
+  ok(JSON.stringify(names) === JSON.stringify(['Walk to camera', 'Follow behind', 'Side by side', 'Slow push in', 'Orbit', 'Rise and reveal', 'Enter and sit', 'Conversation', 'Walk and talk', 'Car drive', 'Get out of the car', 'Product', 'Café table', 'Street', 'Blocking practice', 'Empty stage']) && JSON.stringify([...names].sort()) === JSON.stringify([...STARTER_ORDER].sort()), 'the cards are ' + JSON.stringify(names));
   ok(await p.evaluate(() => [...document.querySelectorAll('#startGrid .card')].every(c => c.firstElementChild.classList.contains('pic'))), 'a card has no picture block on top');
-  await p.waitForFunction(() => [...document.querySelectorAll('#startGrid .pic')].filter(x => x.dataset.kind !== 'empty').every(x => { const i = x.querySelector('img'); return i && i.src.startsWith('data:image/jpeg') && i.naturalWidth === 320 && i.naturalHeight === 180; }), null, { timeout: 3000 }).catch(() => { throw new Error('the pictures were not all ready within 3 s'); });
+  await p.waitForFunction(() => [...document.querySelectorAll('#startGrid .pic')].filter(x => x.dataset.kind !== 'empty').every(x => { const i = x.querySelector('img'); return i && i.src.startsWith('data:image/jpeg') && i.naturalWidth === 400 && i.naturalHeight === 226; }), null, { timeout: 3000 }).catch(() => { throw new Error('the pictures were not all ready within 3 s'); });
   const em = await p.evaluate(() => { const x = document.querySelector('#startGrid .pic[data-kind=empty]'); return { img: !!x.querySelector('img'), svg: !!x.querySelector('svg'), bg: getComputedStyle(x).backgroundColor }; });
-  ok(!em.img && em.svg && em.bg === 'rgb(14, 15, 18)', 'Empty stage should show the plain block with a +: ' + JSON.stringify(em));
+  ok(!em.img && em.svg, 'Empty stage should show its floor with a +: ' + JSON.stringify(em));
   const urls = await p.evaluate(() => Object.values(window.__shotref.starterPics()));
   ok(urls.length === 15 && new Set(urls).size === 15, 'expected 15 different pictures, got ' + urls.length);
   /* the second time the window opens the pictures are there at once */
@@ -12878,7 +12879,7 @@ check('first run: Look around in an example opens the car chase, with no guide',
   const fc = await freshContext({ firstLaunch: true });
   const p = await fc.open();
   await waitOpen(p, 'mStart');
-  await p.click('#stDemo');
+  await stDemo(p);
   ok(!(await isOpen(p, 'mStart')), 'the window stayed open');
   ok(await p.evaluate(() => !window.__shotref.tour.active()), 'the guide started over the demo');
   ok(!(await isOpen(p, 'mConfirm')), 'the first run asked before replacing its own scene');
@@ -12931,7 +12932,7 @@ check('first run: Look around in an example asks first when the scene is no long
   const p = await fc.open();
   await waitOpen(p, 'mStart');
   await mkObj(p, 'person', [0, 0, 0]); await settle(p, 200);
-  await p.click('#stDemo');
+  await stDemo(p);
   await waitOpen(p, 'mConfirm', 1500).catch(() => { throw new Error('the first run replaced an edited scene without asking'); });
   await p.click('#mConfirm [data-close]'); await settle(p, 400);
   ok(await p.evaluate(() => window.__shotref.state.objects.length < 150 && !window.__shotref.demoWatching()), 'Cancel still opened the demo');
@@ -19641,18 +19642,18 @@ check('UX 1.13 desktop: after a crash ShotRef asks Recover unsaved changes? (Kee
   ok(await p.textContent('#toast') === "Couldn't open the saved Cafe meeting, so nothing was discarded. Your changes are still here.", 'message: ' + await p.textContent('#toast'));
   noErrors(p);
 });
-check('UX 1.13: one recent list: cards say "Saved file" or "Not saved to a file"; the desktop File > Open recent gets the same list', async ({ open, freshContext }) => {
+check('UX 1.13: one recent list: a card says when its project is not saved to a file; the desktop File > Open recent gets the same list', async ({ open, freshContext }) => {
   const p = await open(); await settle(p, 300);
   await p.fill('#projName', 'Cafe meeting'); await p.press('#projName', 'Enter');
   await fileCmd(p, 'save'); await p.waitForFunction(() => window.__dl.length >= 1);
   await p.evaluate(() => window.__shotref.saveRecentNow());
   await p.evaluate(() => { const S = window.__shotref; S.newProject(true); S.addObject('box'); S.changed(true); return S.saveRecentNow(); });
   await p.evaluate(() => window.__shotref.saveRecentNow());
-  await menuCmd(p, '#bFile', 'open'); await p.waitForSelector('#mRecent:not(.hidden) .rcard');
-  const cards = await p.$$eval('#recentGrid .rcard', l => l.map(c => c.querySelector('b').textContent + ' | ' + c.querySelector('small').textContent));
+  await menuCmd(p, '#bFile', 'open'); await p.waitForSelector('#pgProjects:not(.hidden) .rcard');
+  const cards = await p.$$eval('#recentGrid .rcard', l => l.map(c => [c.querySelector('b').textContent, c.querySelector('.tags').textContent, c.querySelector('small').textContent].join(' | ')));
   const note = await p.textContent('#recNote');
-  ok(cards.some(c => /^Cafe meeting \| Saved file · (just now|1 min ago)$/.test(c)) && cards.some(c => /^Untitled scene \| Not saved to a file · Open now$/.test(c)), 'cards: ' + JSON.stringify(cards));
-  ok(note === 'Scenes marked "Not saved to a file" are kept only in this browser. Save them to keep a copy.', 'note: ' + note);
+  ok(cards.some(c => /^Cafe meeting \|  \| \d shots?, [\d.]+ s · (Just now|1 min ago)$/.test(c)) && cards.some(c => /^Untitled scene \| Open nowNot saved to a file \| 1 shot, 5 s$/.test(c)), 'cards: ' + JSON.stringify(cards));
+  ok(note === 'Projects marked "Not saved to a file" are kept only in this browser. Save them to keep a copy.', 'note: ' + note);
   /* desktop: the page sends the list for File > Open recent, newest first; a click opens that project */
   const q = await desktopPage(freshContext);
   await q.fill('#projName', 'Rooftop'); await q.press('#projName', 'Enter');
@@ -19841,12 +19842,12 @@ check('UX 1.13: the first run shows only the start screen; picking a set starts 
   await waitOpen(p, 'mStart'); await settle(p, 1200);
   const t = await p.evaluate(() => ({
     open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), tourBox: !!document.querySelector('#mTour'),
-    h: document.querySelector('#mStartT').textContent, line: document.querySelector('#mStartP').offsetWidth, steps: document.querySelectorAll('#mStart .startsteps').length, pick: document.querySelector('#startPick').textContent, pickShown: !document.querySelector('#startPick').hidden,
-    links: [...document.querySelectorAll('#stFirst button')].filter(b => b.offsetWidth).map(b => b.textContent), later: document.querySelector('#stHelp').offsetWidth + document.querySelector('#tplStrip').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
+    h: document.querySelector('#mStartT').textContent, steps: document.querySelectorAll('#mStart .startsteps').length,
+    nav: [...document.querySelectorAll('#homeNav button')].filter(b => b.offsetWidth).map(b => b.textContent.trim() + (b.getAttribute('aria-current') ? ' *' : '')), later: document.querySelector('#tplStrip').offsetWidth + document.querySelector('#tplAdd').offsetWidth, x: !!document.querySelector('#mStart .x').offsetWidth,
     cards: document.querySelectorAll('#startGrid .card').length, tour: window.__shotref.tour.active() }));
   ok(t.open.join() === 'mStart' && !t.tourBox && !t.tour, 'something else showed on the first run: ' + JSON.stringify(t));
-  ok(t.h === 'Make a reference clip for your AI video' && t.line === 0 && t.steps === 0 /* (Ali, 2026-12-30: the 1 2 3 looked like buttons) */ && t.pick === 'Pick a starting point:' && t.pickShown, 'start screen words: ' + JSON.stringify(t));
-  ok(t.links.join() === 'Show me how, step by step,Look around in an example (car chase),Open a project' && t.later === 0 && t.x && t.cards >= 6, 'links, × and cards: ' + JSON.stringify(t));
+  ok(t.h === 'Make a reference clip for your AI video' && t.steps === 0 /* (Ali, 2026-12-30: the 1 2 3 looked like buttons) */, 'start screen words: ' + JSON.stringify(t));
+  ok(t.nav.join() === 'New shot *,My projects,My templates,Show me how,Open a file' && t.later === 0 && t.x && t.cards === 16, 'the menu, × and cards: ' + JSON.stringify(t));
   await p.click('#startGrid .card[data-kind=empty]'); await settle(p, 400);
   const g = await tourBits(p);
   ok(g.id === 'g-add' && g.text === 'Add people and props: click one on the left, then click the floor.' && g.count === '1 of 3', 'the guide did not start at step 1: ' + JSON.stringify(g));
@@ -19870,7 +19871,7 @@ check('UX 1.13: closing the first-run start screen with × starts the guide; Ski
   const q = await (await freshContext({ firstLaunch: true })).open();
   await waitOpen(q, 'mStart');
   await q.evaluate(() => { window.showOpenFilePicker = undefined; document.querySelector('#fOpen').click = () => { window.__picked = true; }; });
-  await q.click('#stOpen'); await settle(q, 300);
+  await q.click('#recFile'); await settle(q, 300);
   ok(await q.evaluate(() => window.__picked === true), 'Open a project did not ask for a file');
   ok(!(await isOpen(q, 'mStart')) && await q.evaluate(() => !window.__shotref.tour.active()), 'Open a project left the start screen or started the guide');
   noPageErrors(p); noPageErrors(q);
@@ -20278,10 +20279,6 @@ check('UX 1.13 batch 3b follow-ups: the ? menu says How do I; How do I… has it
   ok(items.includes('help=How do I…') /* (UX2 fix B look: named for what it opens) */ && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
   await gearCmd(p, 'help'); await settle(p, 200);
   ok(await p.evaluate(() => { const n = document.querySelector('#howNote'); return n.textContent === 'Show me points at the control on screen.' && n.getClientRects().length > 0 && n.previousElementSibling.id === 'howList'; }), 'How do I note');
-  /* a later start screen (File > New) says that everything can be changed */
-  await p.keyboard.press('Escape');
-  await menuCmd(p, '#bFile', 'new'); await settle(p, 300);
-  ok(await p.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden') && document.querySelector('#mStartP').offsetWidth > 0), 'File > New lost its line');
   noErrors(p);
 });
 
@@ -22488,9 +22485,15 @@ check('templates: at the Café table both people sit, each on their own chair, f
   const p = await open(); const r = await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setT(1); S.applyAll(1); const chairs = S.state.objects.filter(o => o.type === 'chair'); return S.state.objects.filter(o => o.type === 'person').map(o => { const c = chairs.find(c => c.id === o.opts.seated), m = S.midOf(o.id); return { pose: S.poseAt(o, 1), chair: c && c.id, off: c && Math.hypot(m[0] - c.base.p[0], m[2] - c.base.p[2]), y: m[1], free: !!o.opts.free, looks: o.opts.lookAt, id: o.id }; }); });
   ok(r.length === 2 && r.every(q => q.pose === 'sit' && q.chair && q.off < 0.3 && q.y < 1.1 && !q.free) && r[0].chair !== r[1].chair && r[0].looks === r[1].id && r[1].looks === r[0].id, 'the two at the table: ' + JSON.stringify(r)); noErrors(p);
 });
-check('templates: the Start window shows every card without scrolling, down to a 1100 x 700 window, first run too', async ({ freshContext }) => {
-  for (const firstLaunch of [true, false]) { const fc = await freshContext({ viewport: { width: 1100, height: 700 }, firstLaunch }), p = await fc.open(); if (!firstLaunch) await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await settle(p, 300);
-    const r = await p.evaluate(() => { const d = document.querySelector('#mStart .dlg'), g = document.querySelector('#startGrid'); return { over: Math.max(d.scrollHeight - d.clientHeight, g.scrollHeight - g.clientHeight), cut: [...document.querySelectorAll('#startGrid .card b')].filter(b => b.offsetHeight > 24 || b.scrollWidth > b.clientWidth).map(b => b.textContent), n: document.querySelectorAll('#startGrid .card').length }; }); ok(r.over <= 0 && !r.cut.length && r.n === 16, (firstLaunch ? 'first run' : 'File > New') + ': ' + JSON.stringify(r)); noErrors(p); }
+check('templates: the Start window shows its three rows at 1424 x 835; a long row runs on with an arrow and arrow keys, also in a 1100 x 600 window, first run too', async ({ freshContext }) => {
+  for (const [firstLaunch, width, height] of [[true, 1424, 835], [false, 1100, 600]]) { const fc = await freshContext({ viewport: { width, height }, firstLaunch }), p = await fc.open(), at = width + ' px: '; if (!firstLaunch) await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await settle(p, 300);
+    const r = await p.evaluate(() => { const g = document.querySelector('#startGrid'); return { over: g.scrollHeight - g.clientHeight, side: g.scrollWidth - g.clientWidth, cut: [...document.querySelectorAll('#startGrid .card b')].filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.textContent), rows: [...document.querySelectorAll('#startGrid .hrow')].map(l => l.querySelectorAll('.card').length).join() }; });
+    ok((height < 700 || r.over <= 0) && r.side <= 0 && !r.cut.length && r.rows === '7,5,4', at + JSON.stringify(r));
+    const row = p.locator('#startGrid .hrow').first(), inView = k => p.evaluate(k => { const c = document.querySelector('#startGrid [data-kind="' + k + '"].card').getBoundingClientRect(), d = document.querySelector('#mStart .dlg').getBoundingClientRect(); return c.left >= d.left && c.right <= d.right; }, k);
+    ok(!(await inView('t-sit')) && await row.locator('.hgo.back').isHidden(), at + 'the row starts at its first shot'); for (let i = 0; i < 3 && !(await inView('t-sit')); i++) { await row.locator('.hgo:not(.back)').click(); await settle(p, 700); }
+    ok(await inView('t-sit') && await row.locator('.hgo:not(.back)').isHidden() && await row.locator('.hgo.back').isVisible(), at + 'the arrow does not reach the last shot');
+    await p.mouse.move(2, 2); await p.focus('#startGrid .card'); const f = async k => { await p.keyboard.press(k); return p.evaluate(() => document.activeElement.dataset.kind); }; ok(await f('ArrowRight') === 't-behind' && await f('ArrowDown') === 'walktalk' && await f('ArrowDown') === 'street' && await f('ArrowDown') === 'street' && await f('ArrowLeft') === 'cafe', at + 'arrow keys');
+    const live = await p.evaluate(() => [...document.querySelectorAll('#startGrid .live')].map(c => c.dataset.kind + ':' + c.querySelector('.about').textContent)); ok(live.join() === 'cafe:Two people seated at a small table.Start', at + 'one card at a time says what happens: ' + live); noErrors(p); }
 });
 check('templates: another person keeps the framing (a tall man, a child), and the undo takes the template away again', async ({ open }) => {
   const p = await open(); for (const k of ['t-walk', 't-behind', 't-side', 't-orbit', 't-sit', 't-out']) for (const b of [{ body: 'man', height: 1.95 }, { body: 'child', height: 1.2 }]) { const r = await templateLook(p, k, b), bad = r.out.filter(q => Math.abs(q.x) > 0.95 || Math.abs(q.y) > 1.02); ok(!bad.length, k + ' with a ' + b.body + ': ' + JSON.stringify(bad.slice(0, 2))); }
@@ -23035,7 +23038,7 @@ check('my templates: File > Save as template keeps the project under a name; it 
   await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 300);
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)');
   const built = await tplCards(p);
-  ok(built.length === 16 && built[0] === 'Walk to camera *' && /3 shots · /.test(await p.getAttribute('#startGrid .card:has-text("Conversation")', 'title')), 'built-in cards and facts: ' + JSON.stringify([built.slice(0, 2), await p.getAttribute('#startGrid .card:has-text("Conversation")', 'title')]));
+  { const facts = await p.getAttribute('#startGrid .card[data-kind=t-talk]', 'aria-description'); ok(built.length === 16 && built[0] === 'Walk to camera' && /3 shots · /.test(facts), 'built-in cards and facts: ' + JSON.stringify([built.slice(0, 2), facts])); }
   await p.click('[data-tv=mine]'); const c = await tplCards(p);
   ok(c.length === 1 && c[0] === 'cube <i>and</i> BALL *', 'my cards: ' + JSON.stringify(c));
   const s = await tplStripOf(p); ok(s.name === 'cube <i>and</i> BALL' && s.title === null && s.note === '3 s · A ball waits by a cube' && s.file && s.del === 'Delete' && s.go === 'Start from this', 'the strip: ' + JSON.stringify(s));
@@ -23046,18 +23049,18 @@ check('my templates: File > Save as template keeps the project under a name; it 
 
 check('my templates: the list shows all, the built-in or the person\'s own; one can be renamed, deleted and added from a file there', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await fileCmd(p, 'new'); await p.click('#tplSide [data-tv=mine]'); ok(/No templates of your own yet/.test(await p.textContent('#startGrid')) && (await tplStripOf(p)).go === null, 'an empty list does not say what to do');
+  await fileCmd(p, 'new'); await p.click('#homeNav [data-tv=mine]'); ok(/No templates of your own yet/.test(await p.textContent('#startGrid')) && (await tplStripOf(p)).go === null, 'an empty list does not say what to do');
   await p.setInputFiles('#fTpl', { name: 'Rooftop walk.shotref', mimeType: 'application/json', buffer: Buffer.from(tplProject()) }); await p.waitForSelector('#startGrid .card'); await settle(p, 200);
   ok(JSON.stringify(await tplCards(p)) === '["Rooftop walk *"]' && await p.evaluate(() => !!document.querySelector('#startGrid .card img') && !!document.querySelector('#tplPic img')), 'added from a file: ' + JSON.stringify(await tplCards(p)));
   await p.setInputFiles('#fTpl', { name: 'bad.shotref', mimeType: 'application/json', buffer: Buffer.from('nonsense') }); await settle(p, 200); ok(/isn't a ShotRef project/.test(await tplToast(p)) && (await tplCards(p)).length === 1, 'a damaged file: ' + await tplToast(p));
-  await p.evaluate(() => window.__shotref.tpls.save('Kitchen')); await p.click('#tplSide [data-tv=mine]'); await p.click('#startGrid .card:has-text("Rooftop")');
+  await p.evaluate(() => window.__shotref.tpls.save('Kitchen')); await p.click('#homeNav [data-tv=mine]'); await p.click('#startGrid .card:has-text("Rooftop")');
   await p.fill('#tplName', 'Roof'); await p.keyboard.press('Enter'); await settle(p, 200); ok((await tplCards(p)).sort().join() === 'Kitchen,Roof *', 'renamed: ' + JSON.stringify(await tplCards(p)));
   await p.fill('#tplName', 'kitchen'); await p.keyboard.press('Enter'); await settle(p, 200); ok(/already have a template called "Kitchen"/.test(await tplToast(p)) && (await tplStripOf(p)).name === 'Roof', 'two with one name');
   await p.fill('#tplName', 'Half'); await p.keyboard.press('Escape'); ok(await p.isVisible('#mStart') && (await tplStripOf(p)).name === 'Roof', 'Escape in the name does not only put the name back');
   /* a name still being typed is kept when Delete's question is opened and closed */
   await p.click('#tplDel'); await p.waitForSelector('#mConfirm:not(.hidden)'); await p.keyboard.press('Escape'); ok(await p.isVisible('#mStart') && !(await p.isVisible('#mConfirm')) && (await tplCards(p)).length === 2 && await p.evaluate(() => document.activeElement.id) === 'tplDel', 'Escape on the question closes more than the question');
   await p.click('#tplDel'); await p.click('#cfOk'); await settle(p, 200); ok(JSON.stringify(await tplCards(p)) === '["Kitchen *"]' && await p.evaluate(() => document.activeElement.classList.contains('card')), 'deleted: ' + JSON.stringify(await tplCards(p)));
-  await p.click('#tplSide [data-tv=built]'); const c0 = await tplCards(p); ok(c0.length === 16 && c0[0] === 'Walk to camera *', 'built-in: ' + JSON.stringify(c0.slice(0, 2)));
+  await p.click('#homeNav [data-tv=built]'); const c0 = await tplCards(p); ok(c0.length === 16 && c0[0] === 'Walk to camera', 'built-in: ' + JSON.stringify(c0.slice(0, 2)));
   await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 500); await fileCmd(p, 'new'); await p.click('[data-tv=mine]'); ok((await tplCards(p))[0] === 'Kitchen *', 'after a reload');
   noPageErrors(p, 'after a damaged file');
 });
@@ -23116,14 +23119,14 @@ check('recent projects: Rename on a card renames the kept project and the open o
   await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard');
   await recMenu(p, 'Alpha', 'rename'); ok(await p.inputValue('#recentGrid .rname') === 'Alpha', 'the field does not hold the name');
   await p.fill('#recentGrid .rname', 'Nope'); await p.keyboard.press('Escape'); await settle(p, 300);
-  ok(await p.isVisible('#mRecent') && await p.isVisible('#recentGrid .rcard:has-text("Alpha")'), 'Esc closed the window or kept the new name');
+  ok(await p.isVisible('#pgProjects') && await p.isVisible('#recentGrid .rcard:has-text("Alpha")'), 'Esc closed the window or kept the new name');
   await recMenu(p, 'Alpha', 'rename'); await p.fill('#recentGrid .rname', '   '); await p.keyboard.press('Enter'); await settle(p, 300);
   ok(await p.isVisible('#recentGrid .rcard:has-text("Alpha")'), 'an empty name was taken');
   /* a click on another card ends the rename and opens nothing; so does the click that closes a menu */
   await recMenu(p, 'Alpha', 'rename'); await p.fill('#recentGrid .rname', 'Gamma <b>'); await p.click('#recentGrid .rcard:has-text("Beta") img'); await settle(p, 500);
-  ok(await p.isVisible('#mRecent') && (await stateOf(p)).meta.name === 'Beta', 'ending the rename opened something');
+  ok(await p.isVisible('#pgProjects') && (await stateOf(p)).meta.name === 'Beta', 'ending the rename opened something');
   await p.click('#recentGrid .rcard:has-text("Gamma") .more'); await p.click('#recentGrid .rcard:has-text("Gamma") img'); await settle(p, 300);
-  ok(await p.isVisible('#mRecent') && !(await p.isVisible('#ctxMenu')), 'closing the menu opened a project');
+  ok(await p.isVisible('#pgProjects') && !(await p.isVisible('#ctxMenu')), 'closing the menu opened a project');
   const row = (await idbRows(p)).rows.find(x => x.name === 'Gamma <b>'); ok(row && JSON.parse(row.data).state.meta.name === 'Gamma <b>', 'the kept copy has its old name');
   await recMenu(p, 'Beta', 'rename'); await p.fill('#recentGrid .rname', 'Delta'); await p.keyboard.press('Enter'); await settle(p, 700);
   ok((await stateOf(p)).meta.name === 'Delta' && await p.inputValue('#projName') === 'Delta' && await p.isVisible('#recentGrid .rcard.cur:has-text("Delta")'), 'the open project was not renamed everywhere');
@@ -23139,7 +23142,7 @@ check('recent projects: Delete lists the custom models; the ticked ones go to My
   ok(JSON.stringify(await dpRows(p)) === JSON.stringify([['Park bench', false, 'Will be deleted'], ['texcube', false, 'Will be deleted']]) && await p.textContent('#dpGo') === 'Delete project and 2 models', 'rows: ' + JSON.stringify(await dpRows(p)) + await p.textContent('#dpGo'));
   await p.waitForFunction(() => document.querySelectorAll('#dpList .dppic img').length === 2);
   /* Esc closes only the question */
-  await p.keyboard.press('Escape'); ok(await p.isVisible('#mRecent') && !(await p.isVisible('#mDelProj')) && (await idbRows(p)).rows.length === 2, 'Esc');
+  await p.keyboard.press('Escape'); ok(await p.isVisible('#pgProjects') && !(await p.isVisible('#mDelProj')) && (await idbRows(p)).rows.length === 2, 'Esc');
   await recMenu(p, 'Park', 'delete'); await p.waitForSelector('#dpGo:not(:disabled)');
   await p.click('#dpAll'); ok(await p.textContent('#dpGo') === 'Delete project' && await p.textContent('#dpAll') === 'Keep none', 'Keep all'); await p.click('#dpList .dprow >> nth=0');
   ok(JSON.stringify(await dpRows(p)) === JSON.stringify([['Park bench', false, 'Will be deleted'], ['texcube', true, 'Goes to My models']]) && await p.textContent('#dpGo') === 'Delete project and 1 model', 'after ticking: ' + JSON.stringify(await dpRows(p)));
@@ -28438,17 +28441,17 @@ check('UX2 start 47: looking around the example never replaces an autosave, even
     await q.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(q, 900); ok(JSON.stringify(await storedScene(q)) === JSON.stringify(kept), 'undo and redo replaced it'); await q.close();
     const r = await fc.open(); await settle(r, 500); ok(await r.evaluate(() => { const l = window.__shotref.state.objects; return l.length === 1 && l[0].name === 'مسودة 🎬' && l[0].base.p[0] === 1.25; }), 'the draft did not open again'); noPageErrors(r); }
   const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart');
-  await p.click('#stDemo'); await demoPlaying(p); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(p, 900);
+  await stDemo(p); await demoPlaying(p); await p.evaluate(() => { const S = window.__shotref; S.undo(); S.redo(); }); await settle(p, 900);
   ok(await p.evaluate(() => !window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'example was autosaved');
   await recentNow(p); ok(!(await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'example became a Recent project');
-  await p.click('#backStart'); await waitOpen(p, 'mStart'); await p.click('#stGuide'); await settle(p, 300);
+  await p.click('#backStart'); await waitOpen(p, 'mStart'); await p.click('[data-tv=how]'); await p.click('#stGuide'); await settle(p, 300);
   ok((await tourBits(p)).id === 'g-add', 'step by step did not start'); noPageErrors(p);
 });
 check('UX2 start 48: one grid on New, My templates empty, Show me how', async ({ open }) => {
   const p = await open(); await fileCmd(p, 'new');
-  ok(await p.textContent('#mStartT') === 'New scene' && await p.locator('#startGrid .card').count() === 16 && await p.isVisible('#tplOpen'), 'New layout');
+  ok(await p.textContent('#mStartT') === 'Make a reference clip for your AI video' && await p.locator('#startGrid .card').count() === 16 && await p.isVisible('#recFile'), 'New layout');
   await p.click('[data-tv=mine]'); ok(/No templates/.test(await p.textContent('#startGrid')), 'empty library');
-  await p.click('#stHelp'); await settle(p, 250); ok((await tourBits(p)).id === 'g-add', 'guide'); noErrors(p);
+  await p.click('[data-tv=how]'); await p.click('#stGuide'); await settle(p, 250); ok((await tourBits(p)).id === 'g-add', 'guide'); noErrors(p);
 });
 check('UX2 start 49: saved scene, double click, Go back protects new edits and restores the file', async ({ open }) => {
   const p = await open(), name = 'مشهد 🎥 ' + 'Long '.repeat(8) + '.shotref';
@@ -28724,7 +28727,7 @@ check('UX2 review start 1: Ctrl+S, Ctrl+O and Ctrl+Z work in Only the picture; D
   noErrors(p);
 });
 check('UX2 review start 2: saving the untouched example puts it in Recent projects and the autosave', async ({ freshContext }) => {
-  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await stDemo(p); await demoPlaying(p);
   await p.evaluate(() => window.__shotref.saveProject(false)); await recentNow(p); await settle(p, 900);
   ok((await idbRows(p)).rows.some(r => rowCount(r) >= 150), 'the saved example is not a Recent project');
   ok(await p.evaluate(() => window.__shotref.autosaveWrites.some(([, n]) => n >= 150)), 'the saved example is not autosaved');
@@ -28772,19 +28775,19 @@ check('UX2 review start 6 and 7: shots made apart with one name are compared tog
   noErrors(p);
 }, { timeout: 60000 });
 check('UX2 review start 8: Back to start and out again leaves the example as it was, and picking it again asks nothing', async ({ freshContext }) => {
-  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p);
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await stDemo(p); await demoPlaying(p);
   for (const out of ['Escape', '×']) {
     await p.click('#backStart'); await waitOpen(p, 'mStart'); if (out === 'Escape') await p.keyboard.press('Escape'); else await p.click('#mStart .x'); await settle(p, 400);
     ok(!await isOpen(p, 'mStart') && !await p.evaluate(() => window.__shotref.tour.active()) && await nObj(p) >= 150, out + ' started the guide over the example');
   }
-  await p.click('#backStart'); await p.click('#stDemo'); await settle(p, 300); ok(!await isOpen(p, 'mConfirm'), 'asked about an untouched example'); await demoPlaying(p);
+  await p.click('#backStart'); await stDemo(p); await settle(p, 300); ok(!await isOpen(p, 'mConfirm'), 'asked about an untouched example'); await demoPlaying(p);
   ok(await p.inputValue('#projName') === 'Car chase example', 'its name: ' + await p.inputValue('#projName'));
   /* changed: it asks, and calls it what the button said */
-  await dirtyEdit(p); await p.click('#backStart'); await p.click('#stDemo'); await waitOpen(p, 'mConfirm'); ok(/example/.test(await p.textContent('#cfText')), await p.textContent('#cfText')); await p.keyboard.press('Escape'); ok(await nObj(p) > 150, 'lost the change');
+  await dirtyEdit(p); await p.click('#backStart'); await stDemo(p); await waitOpen(p, 'mConfirm'); ok(/example/.test(await p.textContent('#cfText')), await p.textContent('#cfText')); await p.keyboard.press('Escape'); ok(await nObj(p) > 150, 'lost the change');
   noPageErrors(p);
 });
 check('UX2 review start 9: words typed in the untouched example are autosaved while they are typed', async ({ freshContext }) => {
-  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('#stDemo'); await demoPlaying(p); await p.click('#bPlay');
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await stDemo(p); await demoPlaying(p); await p.click('#bPlay');
   await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.find(o => o.type === 'person').id); }); await settle(p, 300);
   const url = p.url();
   await p.locator('.lookbox').first().fill('محقق متعب 🕵️'); await settle(p, 900);
@@ -30663,4 +30666,24 @@ check('UX2 takes: + New looks like a button that opens a menu, and typing "new t
   if (await p.evaluate(() => window.__shotref.state.takes.length) < 2) { await p.keyboard.press('Enter'); await settle(p, 400); }
   const r = await p.evaluate(() => ({ n: window.__shotref.state.takes.length, shown: document.querySelector('#bTake').offsetWidth > 0, t: document.querySelector('#bTake').textContent }));
   ok(r.n === 2 && r.shown && r.t === 'Take 2', 'after typing it: ' + JSON.stringify(r)); noErrors(p);
+});
+/* ==== the start window, option C (30 December 2026) ==== */
+check('Start window: My projects by day, with shots and length also for one an older ShotRef kept; Find a project; deleting the open one keeps the list', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => new Promise((res, rej) => { const S = window.__shotref; S.loadStarter('t-talk'); const text = S.projectText(), q = indexedDB.open('shotref'), n = Date.now(), D = 864e5; q.onerror = () => rej(q.error); q.onsuccess = () => { const d = q.result, t = d.transaction('projects', 'readwrite'), s = t.objectStore('projects'); s.clear();
+    [['a', 'مشهد 🎬 é', 1, D], ['b', 'Harbour <b>', 1, 3 * D], ['c', 'Taxi', 1, 8 * D], ['d', 'Old taxi', 1, 400 * D], ['e', '', 0, 6e4]].forEach(([id, name, saved, ago]) => s.put({ id, name, updated: n - ago, thumb: '', dirty: false, data: text, file: saved ? { name: name + '.shotref' } : null })); t.oncomplete = () => { d.close(); res(); }; }; }));
+  await fileCmd(p, 'open'); await p.waitForFunction(() => [...document.querySelectorAll('#recentGrid .rcard small')].length >= 5 && [...document.querySelectorAll('#recentGrid .rcard small')].every(x => /shots?, /.test(x.textContent)), null, { timeout: 5000 });
+  const list = () => p.evaluate(() => [...document.querySelectorAll('#recentGrid .rday')].filter(d => d.offsetHeight).map(d => d.querySelector('h3').textContent + ': ' + [...d.querySelectorAll('.rcard')].filter(c => c.offsetHeight && /^[a-e]$/.test(c.dataset.id)).map(c => c.dataset.id + ' ' + c.querySelector('small').textContent.replace(/^3 shots, 24 s · /, '')).join(', ')));
+  const l = await list(); ok(l.length === 3 && /^Today: e 1 min ago$/.test(l[0]) && l[1] === 'This week: a Yesterday, b 3 days ago' && /^Earlier: c Last week, d \d+ \w+ \d{4}$/.test(l[2]), 'the days: ' + JSON.stringify(l));
+  await p.fill('#recFind', 'TAXI'); ok(/^Earlier: c .*, d /.test((await list()).join('|')), 'find: ' + JSON.stringify(await list()));
+  await p.fill('#recFind', 'مشهد'); ok((await list()).join('|') === 'This week: a Yesterday', 'find in Arabic'); await p.fill('#recFind', 'zzz'); ok(!(await list()).length && /No project with that name/.test(await p.textContent('#recentGrid')), 'nothing found');
+  await p.press('#recFind', 'Escape'); ok(await isOpen(p, 'mStart') && await p.inputValue('#recFind') === '' && (await list()).length === 3, 'Esc clears the field first');
+  await p.keyboard.press('Escape'); ok(!(await isOpen(p, 'mStart')), 'Esc closes the window'); await p.evaluate(() => { const S = window.__shotref; S.addObject('box'); S.changed(true); return S.saveRecentNow(); });
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard.cur'); await p.click('#recentGrid .rcard.cur .more'); await p.click('#ctxMenu [data-cmd=delete]'); await p.waitForSelector('#dpGo:not(:disabled)'); await p.click('#dpGo'); await p.waitForSelector('#mDelProj', { state: 'hidden' }); await settle(p, 400);
+  ok(await p.isVisible('#pgProjects') && await p.locator('#recentGrid .rcard').count() === 5, 'the list closed with the deleted project'); noErrors(p);
+});
+check('Start window: with no projects it says so; New project goes to New shot; Show me how has the guide and the example, each with its picture', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('[data-tv=projects]'); await settle(p, 400); ok(/No projects yet/.test(await p.textContent('#recentGrid')), 'an empty list');
+  await p.click('#recNew'); ok(await p.isVisible('#pgShots') && !(await p.isVisible('#pgProjects')) && await p.textContent('#homeNav [aria-current]').then(t => t.trim()) === 'New shot', 'New project');
+  await p.click('[data-tv=how]'); await p.waitForFunction(() => document.querySelectorAll('#howCards .pic img').length === 2, null, { timeout: 8000 }); ok((await p.locator('#howCards .card b').allTextContents()).join('|') === 'Your first shot, step by step|Look around in an example', 'its two cards'); noPageErrors(p);
 });

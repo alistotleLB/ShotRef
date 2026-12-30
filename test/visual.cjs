@@ -168,7 +168,7 @@ const SCREENS = [
   { name: '42-templates-mine', note: 'File > New, My templates: two of the person\'s own, the strip about the picked one', run: async p => {
     await p.evaluate(async () => { const S = window.__shotref; await S.tpls.save('Kitchen two-shot', null, 'Two people talk across a table'); await S.tpls.save('A long name for the walk from the station to the harbour'); });
     await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="new"]'); await p.waitForSelector('#mStart:not(.hidden)');
-    await p.click('#tplSide [data-tv=mine]'); await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length === 2, null, { timeout: 15000 });
+    await p.click('#homeNav [data-tv=mine]'); await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length === 2, null, { timeout: 15000 });
   } },
   { name: '43-save-template', note: 'File > Save as template…: the picture, a name, what happens in it', run: async p => {
     await p.click('#bFile'); await p.click('#ctxMenu [data-cmd="savetpl"]'); await p.waitForSelector('#mTpl:not(.hidden)'); await p.fill('#tsName', 'Kitchen two-shot');
