@@ -19938,11 +19938,11 @@ check('UX 1.13: Follow a person in Camera moves sets Keep in frame and Move with
   const k1 = await p.evaluate(() => ({ keys: JSON.stringify(window.__shotref.state.camera.keys), undo: window.__shotref.history.length, at: window.__shotref.history.at }));
   ok(k1.keys === k0.keys && k1.undo === k0.undo && k1.at === k0.at, 'a second Follow click changed the move or made an undo step');
   /* the Shot tab says the same in its words */
-  await p.locator('#right .tabs button', { hasText: 'Shot' }).click(); await settle(p, 300);
+  await p.locator('#props .tabs button', { hasText: 'Shot' }).click(); /* (the camera panel's own tabs: the right panel has a tab with the word shot too since UX review B) */ await settle(p, 300);
   const labels = await p.evaluate(() => [...document.querySelectorAll('#props label')].map(l => l.textContent));
   ok(labels.includes('Keep in frame') && labels.includes('Move with them') && !labels.includes('Look at') && !labels.includes('Follow subject'), 'Shot tab labels: ' + labels.join(' | '));
   ok(await p.evaluate(() => ![...document.querySelectorAll('#props button')].some(b => b.textContent === 'Back to editor')), 'Back to editor is still in the Shot camera card');
-  await p.locator('#right .tabs button', { hasText: 'Move' }).click(); await settle(p, 300);
+  await p.locator('#props .tabs button', { hasText: 'Move' }).click(); await settle(p, 300);
   await p.evaluate(() => window.__shotref.setT(0.4)); await settle(p, 100);
   const at = await p.evaluate(() => window.__shotref.evalCam(window.__shotref.T).p);
   await p.locator('#right .movegrid button', { hasText: 'Static' }).click(); await settle(p, 300); await askDoIt(p);
