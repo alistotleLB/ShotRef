@@ -19,6 +19,13 @@ export function fitPull(t, d, { fps, end, lo = 0, hi = end, snap = true }) {
   const f1 = 1 / fps, on = v => (snap ? Math.round(v * fps) / fps : v); t = on(Math.max(lo, Math.min(t, Math.min(hi, end) - f1)));
   return [t, Math.max(f1, Math.min(on(d), end - t))];
 }
+/* the same for a list of new ones: each starts on a frame of its own (two on one frame would be one), and one that had to make room is there when the next one starts */
+export function fitPulls(ps, { fps, end }) {
+  const f1 = 1 / fps, l = ps.slice().sort((a, b) => a.t - b.t), at = l.map(p => Math.round(p.t * fps)), last = Math.round(end * fps);
+  for (let i = 1; i < l.length; i++) at[i] = Math.max(at[i], at[i - 1] + 1);
+  for (let i = l.length - 1, most = last - 1; i >= 0; i--, most--) most = at[i] = Math.max(0, Math.min(at[i], most));
+  return l.map((p, i) => { const [t, d] = fitPull(at[i] * f1, p.d, { fps, end }), moved = Math.abs(t - p.t) > f1 / 2 + 1e-9; return { ...p, t, d: moved && i < l.length - 1 ? Math.min(d, Math.max(1, at[i + 1] - at[i]) * f1) : d }; });
+}
 
 /* the distance at t. depth(source) gives an item's or a number's distance now (null: can't be), rest() what counts without either */
 export function focusMix(c, t, depth, rest) {
@@ -36,8 +43,10 @@ export const firstSharp = c => (c.pulls && c.pulls.length && c.pulls[0].from != 
 export const pullAt = (c, t) => (c.pulls || []).reduce((n, p, i) => (t > p.t + 1e-6 ? i : n), -1);
 export const sharpAt = (c, t) => { const i = pullAt(c, t); return i < 0 ? firstSharp(c) : c.pulls[i].to; };
 
-/* is a pull under way at t? (then what is sharp is a distance between the two, not the one it goes to) */
-export const pulling = (c, t) => (c.pulls || []).some(p => t > p.t && t < p.t + p.d);
+/* is a pull under way at t? (then what is sharp is a distance between the two, not the one it goes to). One that a later pull has overtaken is over (focusMix) */
+export const pulling = (c, t) => { const ps = c.pulls || [], over = ps.findLastIndex(p => t >= p.t + p.d); return ps.some((p, i) => i > over && t > p.t); };
+/* is this pull as good as there by t? */
+export const pullThere = (p, t) => ease((t - p.t) / p.d) > 0.97;
 /* does the focus of this camera change over time by its own fields: a pull, or a kept distance that is in use */
 export const timedFocus = c => !!c && ((Array.isArray(c.pulls) && c.pulls.length > 0) || (!c.focusOn && !(c.dof && c.dof.auto) && Array.isArray(c.fds) && c.fds.some(k => Math.abs(k.fd - c.fds[0].fd) > 0.01)));
 
@@ -74,18 +83,20 @@ export function fdsAt(fds, t) {
   return fds[a].fd + (fds[b].fd - fds[a].fd) * (t - fds[a].t) / Math.max(1e-9, fds[b].t - fds[a].t);
 }
 /* a distance for every frame (rows of { t, fd }) as few points: those picked at the times `keep`, and as many in between as keep it within 2 mm in a metre */
-export function thinFds(rows, keep) {
+export function thinFds(rows, keep, near = 0.002) {
   const is = r => keep.some(t => Math.abs(t - r.t) < 1e-6), out = [], add = r => out.push({ t: r4(r.t), fd: r4(r.fd), ...(is(r) ? {} : { mid: true }) });
   const cut = rows.map((r, i) => i).filter(i => i === 0 || i === rows.length - 1 || is(rows[i])), stack = [];
   add(rows[0]);
   for (let n = cut.length - 1; n > 0; n--) stack.push([cut[n - 1], cut[n]]);
   while (stack.length) {
-    const [a, b] = stack.pop(), A = rows[a], B = rows[b]; let at = -1, worst = 0.002;
+    const [a, b] = stack.pop(), A = rows[a], B = rows[b]; let at = -1, worst = near;
     for (let i = a + 1; i < b; i++) { const w = A.fd + (B.fd - A.fd) * (rows[i].t - A.t) / (B.t - A.t), e = Math.abs(rows[i].fd - w) / rows[i].fd; if (e > worst) { worst = e; at = i; } }
     if (at < 0) add(B); else stack.push([at, b], [a, at]);
   }
   return out;
 }
+/* the moments of a distance that somebody's or the camera's way gave (nobody set any): where it starts, turns, and gets to. thinFds keeps them as points of their own */
+export const fdMoments = rows => { const l = new Set(thinFds(rows, [], 0.05).map(k => k.t)); return rows.filter(r => l.has(r4(r.t))).map(r => r.t); };
 /* a distance set by hand at t: a point of its own; the in-between ones up to its neighbours were the old way there */
 export function putFd(fds, t, fd, half) {
   const near = fds.find(k => !k.mid && Math.abs(k.t - t) < half), at = near ? near.t : t;
