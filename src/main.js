@@ -10493,7 +10493,9 @@ function settleAngles() {
   const stays = A => {
     const sure = t => { T = t; applyAll(t); return showsAngle(A, evalCam(t)) && ((angleAt = t), true); };
     if (sure(now) || (angleAt <= lastT() && sure(angleAt))) return true;
-    for (let i = 0, n = Math.round(lastT() * fps); i <= n; i++) if (showsAngle(A, evalCam(i / fps), i / fps) && sure(i / fps)) return true;
+    /* the heads' heights need the bodies posed: only these two, or a full one-minute shot stops for seconds when one of them sits down */
+    const two = pairOf(A), heads = (t, e) => { T = t; for (const o of two) { const v = views.get(o.id); if (v) poseView(o, v, t, e.p, true); } return showsAngle(A, e); };
+    for (let i = 0, n = Math.round(lastT() * fps); i <= n; i++) { const t = i / fps, e = evalCam(t); if (showsAngle(A, e, t) && heads(t, e) && sure(t)) return true; }
     return false;
   };
   syncScene(); try { for (const [c, see] of l) if (!see(() => stays(c.over))) { delete c.over; propsDirty = true; } } finally { T = now; applyAll(now); }

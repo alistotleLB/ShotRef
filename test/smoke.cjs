@@ -30122,6 +30122,14 @@ check('UX2 fix D T11: with the Framing panel open on a shoulder angle, the lit s
   const r = await p.evaluate(async () => { const S = window.__shotref, wait = () => new Promise(r => requestAnimationFrame(() => setTimeout(r))), out = []; for (let i = 0; i <= 40; i++) { S.setT(i / 10); await wait(); await wait(); out.push([...document.querySelectorAll('#props .posegrid button')].find(b => b.textContent === 'Over shoulder').classList.contains('on')); } return out; });
   ok(r.slice(0, 20).every(Boolean) && r.slice(26).every(v => !v), 'lit while it shows: ' + r.map(Number).join('')); noErrors(p);
 }, { serial: true });
+check('UX2 speed: in a full one-minute shot, sitting down out of the angle over a shoulder is quick; one moment that still shows it keeps it', async ({ open }) => {
+  const p = await cam2Open(open, {}, 'shot', { settings: { ...cam2Scene().state.settings, duration: 60 }, objects: [...cam2Scene().state.objects, ...Array.from({ length: 78 }, (_, i) => ({ ...FIX_THIRD, id: 'x' + i, name: 'X' + i, base: { p: [(i % 13) * 1.1 - 7, 0, -4 - Math.floor(i / 13)], r: [0, 0, 0], s: [1, 1, 1] } }))] });
+  await fixDo(p, () => window.__shotref.cam2.frameShot('ots', 'w')); ok(await fixMarks(p) === 'w<m -', 'setup: ' + await fixMarks(p));
+  const edit = acts => p.evaluate(acts => { const S = window.__shotref, w = S.state.objects.find(o => o.id === 'w'); w.opts.pose = 'sit'; w.acts = acts; const t = performance.now(); S.changed(true, true); return Math.round(performance.now() - t); }, acts);
+  /* she sits, and stands for a second and a half near the end, far from the playhead: still this angle */
+  let ms = await edit([{ t: 50, pose: 'stand' }, { t: 51.5, pose: 'sit' }]); ok(await fixMarks(p) === 'w<m -', 'kept for the moment she stands: ' + await fixMarks(p)); ok(ms < 400, 'finding that moment took ' + ms + ' ms');
+  ms = await edit([]); ok(await fixMarks(p) === '- -', 'gone once she only sits: ' + await fixMarks(p)); ok(ms < 400, 'the search took ' + ms + ' ms'); noErrors(p);
+}, { serial: true });
 check('UX2 fix D T12: the arrow keys, Home and End go through the camera panel\u2019s tabs, not through the shot, and the keyboard stays on the tab', async ({ open }) => {
   const p = await cam2Open(open, { keys: cam2Keys() }); await p.evaluate(() => window.__shotref.setT(1)); await settle(p, 200); await p.keyboard.press('Shift+Tab'); await p.focus('#props .tabs [aria-selected=true]');
   const now = () => p.evaluate(() => { const e = document.activeElement; return { k: e.textContent.trim(), on: e.getAttribute('aria-selected'), T: window.__shotref.T, stops: document.querySelectorAll('#props .tabs [role=tab][tabindex="0"]').length, pref: window.__shotref.getPref('camTab') }; });
