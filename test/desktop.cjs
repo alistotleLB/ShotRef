@@ -88,6 +88,8 @@ async function waitMsgs(app, n, ms = 15000) {
 const readSettingsFile = ud => JSON.parse(fs.readFileSync(path.join(ud, 'shotref-settings.json'), 'utf8'));
 const helpClick = (app, label) => app.evaluate(({ Menu }, l) => { Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.find(i => i.label === l).click(); }, label);
 
+/* Find a model folds away while its model is placed (UX review 28): back to its list, which is as it was */
+const listBack = async page => { if (await page.$eval('#findModel', e => e.hidden)) await page.click('#bFindModel'); };
 const results = [];
 const ONLY = (i => i >= 0 ? process.argv[i + 1] : null)(process.argv.indexOf('--only')); /* node test/desktop.cjs --only <part of a name> */
 async function check(name, fn) {
@@ -2548,6 +2550,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await page.waitForFunction(() => window.__shotref.placing, null, { timeout: 8000 });
       await page.keyboard.press('Escape');
       ok((await models()) === 0, 'Esc while placing cancels it');
+      ok(await page.$eval('#findModel', e => e.hidden), 'the list folds away while a model is placed'); await listBack(page);
       /* drag: the tile onto the floor, one undo step, and the same model again needs no second download */
       const gets = () => pz.hits.filter(h => /\.glb$/.test(h.path)).length;
       const before = gets();
@@ -2818,14 +2821,14 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       ok(/Locked: its licence allows no changes/.test(props) && !(await page.$('#props .paintrow')) && !/Pick on model/.test(props), 'its colours are locked');
       ok(await page.evaluate(() => document.querySelector('#props').lastElementChild.className === 'fine'), 'the fine print is the last thing in the panel');
       /* something else picked while a model downloads isn't put down by it; the model waits for another click */
-      sk.st.slow = 1200; const before = await page.evaluate(() => window.__shotref.state.objects.length); await page.click(tile(7)); await page.waitForSelector(tile(7) + '.busy');
+      sk.st.slow = 1200; const before = await page.evaluate(() => window.__shotref.state.objects.length); await listBack(page); await page.click(tile(7)); await page.waitForSelector(tile(7) + '.busy');
       await page.evaluate(() => { window.__placingWas = window.__shotref.addObject('box', null, true).id; }); await page.waitForFunction(() => /is ready\. Click it again/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
       ok(await page.evaluate(() => window.__shotref.placing === window.__placingWas) && await page.evaluate(() => window.__shotref.state.objects.length) === before + 1, 'the box is still being placed, and nothing else came in');
       await page.keyboard.press('Escape'); sk.st.slow = 0; await page.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'model'); S.select(o.id); }); await page.waitForSelector('#props .fine');
       await page.click('#props .fine button'); await page.waitForFunction(() => window.__copied); ok(/"Locked chair" \(https:\/\/sketchfab\.com\/3d-models\/a+2\) by Mara/.test(await page.evaluate(() => window.__copied)), 'Copy credit: ' + (await page.evaluate(() => window.__copied)));
       await page.click('#props .fine a'); await sleep(200); ok((await app.evaluate(() => globalThis.__shotrefOpened.slice())).join() === 'https://sketchfab.com/3d-models/' + sk.uid(2), 'the author opens the model\'s page');
       /* one whose licence allows changes keeps its colour rows; a free one asks for no credit */
-      await page.click(tile(1)); await page.waitForFunction(() => window.__shotref.placing); await page.mouse.move(vp[0] - 90, vp[1]); await page.mouse.click(vp[0] - 90, vp[1]);
+      await listBack(page); await page.click(tile(1)); await page.waitForFunction(() => window.__shotref.placing); await page.mouse.move(vp[0] - 90, vp[1]); await page.mouse.click(vp[0] - 90, vp[1]);
       await page.waitForFunction(() => /CC BY 4\.0/.test((document.querySelector('#props .fine') || {}).textContent || '')); ok(!/Locked:|Not for commercial/.test(await page.textContent('#props')), 'an ordinary licence locks nothing');
       const src = await page.evaluate(() => { const S = window.__shotref; return S.state.objects.filter(o => o.type === 'model').map(o => S.assets[o.asset].source); });
       ok(src.every(s => s.site === 'sketchfab' && s.height === 1), 'kept with the file, at a chair\'s height: ' + JSON.stringify(src));
@@ -3011,7 +3014,7 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
       await page.waitForFunction(() => window.__shotref.placing, null, { timeout: 8000 });
       const placed = await page.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.id === S.placing); return o && o.asset; });
       await page.keyboard.press('Escape');
-      ok(placed && placed !== 'brkB', 'the drawer added the unreadable copy again: ' + placed);
+      ok(placed && placed !== 'brkB', 'the drawer added the unreadable copy again: ' + placed); await listBack(page);
       /* R3a: the download begins in one take, the take changes while the tile is held, and it is let go before the download ends */
       const takeA = await page.evaluate(() => { const S = window.__shotref; S.newTake(true); return S.state.takes[0].id; });
       const has2 = () => page.evaluate(() => { const S = window.__shotref; return S.state.objects.some(o => o.type === 'model' && S.assets[o.asset] && S.assets[o.asset].source && S.assets[o.asset].source.id === 'many0002'); });
