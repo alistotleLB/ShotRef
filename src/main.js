@@ -8211,7 +8211,11 @@ function doingNow(o, picker, gaze) {
     const a = actLayer(o, T).cur, k = splitPose(a.pose), seated = seatBase(a.pose), chair = seated && getObj(a.at && a.at.on || o.opts.seated);
     const target = lookOf(o, a), who = target === 'camera' ? 'the camera' : (getObj(target) || {}).name;
     const verb = id => theirs(SAYS[id] || poseLabel(id).toLowerCase(), bodyOf(o));
-    let text = seated ? verb(seated) + (chair ? (seated === 'drive' ? ' ' : ' on ') + chair.name : '') + (k.seat ? ', ' + verb(k.pose) : '')
+    const step = boardNow(o, T), far = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]), goes = (f, x) => far(f(x, T).p, f(x, Math.min(T + 0.06, lastT() + 0.06)).p) > 0.002; /* on the move at this very moment */
+    let text = step ? 'gets ' + (step.out ? (isBike(step.x) ? 'off ' : 'out of ') : isBike(step.x) ? 'on ' : 'in ') + step.x.name
+      : seated === 'drive' && chair && !goes(shownObj, chair) ? 'sits at the wheel of ' + chair.name + (k.seat ? ', ' + verb(k.pose) : '')
+      : k.move && o.keys.length > 1 && !goes(evalLocal, o) ? verb(k.pose)
+      : seated ? verb(seated) + (chair ? (seated === 'drive' ? ' ' : ' on ') + chair.name : '') + (k.seat ? ', ' + verb(k.pose) : '')
       : k.move ? verb(k.move) + (o.keys.length < 2 ? ' on the spot' : '') + (k.pose === 'stand' ? '' : ', ' + verb(k.pose)) : verb(k.pose);
     putText(action, text.charAt(0).toUpperCase() + text.slice(1));
     putText(eyes, who ? 'Looks at ' + who : 'Looks ahead');
@@ -9854,12 +9858,12 @@ function askPath(s) {
   const o = getObj(s.id); if (!o) return; if (placing) commitPlacing(); if (playing) setPlaying(false);
   const back = view === 'camera' ? view : null; if (back) setView('top');
   const p = evalObj(o, snapT(s.t0 || 0)).p;
-  pathMode = { id: s.id, pts: [[p[0], p[2]]], y: p[1], cursor: null, ask: true, back };
+  pathMode = { id: s.id, pts: [[p[0], p[2]]], y: p[1], cursor: null, ask: true, enter: !!s.enter, back };
   canvas.style.cursor = 'crosshair'; showModeBar('Click on the floor where ' + o.name + ' should ' + (o.type !== 'person' && !animalKind(o) ? 'drive' : s.run && animalKind(o) === 'horse' ? 'gallop' : s.run ? 'run' : 'walk') + ' to.', [['Cancel', cancelPath]]);
 }
 function askPathAt(g) {
   const pm = pathMode, at = [snapV(g.x), snapV(g.z)];
-  if (Math.hypot(at[0] - pm.pts[0][0], at[1] - pm.pts[0][1]) < 0.4) { toast(getObj(pm.id).name + ' is already there. Click a bit further away.', null, 'bad'); return; }
+  if (!pm.enter && Math.hypot(at[0] - pm.pts[0][0], at[1] - pm.pts[0][1]) < 0.4) { /* (an entrance starts outside the picture: it may end where they stand) */ toast(getObj(pm.id).name + ' is already there. Click a bit further away.', null, 'bad'); return; }
   ask.hush = performance.now() + 400; /* a double click's second press is not a press on the scene */
   cancelPath(at);
 }
@@ -15907,7 +15911,7 @@ function aiSeat(p, item, pose) {
   if (!seats.length) return item.name + ' has no seat. Seats: chair, sofa, bed, the vehicles (not the van) and the bikes.';
   if (isBike(item)) pose = 'ride'; /* on a bike, sitting is riding */
   else if (pose === 'ride') pose = 'sit';
-  const sitter = (w, i) => persons().find(q => q !== p && q.opts.seated === item.id && Math.hypot(shownObj(q, T).p[0] - w.x, shownObj(q, T).p[2] - w.z) < 0.3) || seatHeld(item, seats[i], 0, Infinity, p); /* (and whoever gets into that seat part way through the shot) */
+  const sitter = (w, i) => persons().find(q => q !== p && q.visible !== false && q.opts.seated === item.id && Math.hypot(shownObj(q, T).p[0] - w.x, shownObj(q, T).p[2] - w.z) < 0.3) || seatHeld(item, seats[i], 0, lastT() + 1e-6, p); /* (and whoever gets into that seat part way through the shot; not somebody hidden, or after the cut) */
   let seat;
   if (pose === 'drive') { /* the driver's seat, never a passenger's */
     const i = driverSeat(item); if (i < 0) return item.name + ' has no driver\'s seat: use pose "' + (isBike(item) ? 'ride' : 'sit') + '".';
@@ -17389,8 +17393,14 @@ function seatOn(item, o, t, which = null, quick = false) {
 function askDone(o, j) { const l = o.acts, a = l[j], B = a.at ? boardOf(o, a) : null, step = B || !j ? null : boardStep(o, l, j); return B ? a.t + boardTime(o, j, false, B.plan) : step && step.out ? leftAt(o, j - 1) : a.t + 1; }
 /* when the last thing somebody does is done: the end of their path, and of their last action */
 function askLast(o) { const l = o.acts || []; return Math.max(askMoves(o) ? o.keys[o.keys.length - 1].t : 0, ...l.map((a, j) => (a.t > 0.05 ? askDone(o, j) : 0))); }
+/* somebody drives x during its next drive: at the wheel when it would set off (after the last thing it does, else at the playhead, as the box has it), and still a moment
+   later. Whoever got out before, gets in after the cut or is hidden doesn't count */
+function drivenNow(x) {
+  const last = Math.max(askLast(x), ...askBoards(x).map(b => b.t)), t0 = [last, T, 0].find(t => t < lastT() - 0.3) || 0, at = (p, t) => { const a = actLayer(p, t).cur; return seatBase(a.pose) === 'drive' && (a.at ? a.at.on === x.id : p.opts.seated === x.id || p.parent === x.id); };
+  return persons().some(p => p.visible !== false && at(p, Math.min(t0 + 0.1, lastT())) && at(p, Math.min(t0 + 1.4, lastT())));
+}
 /* who gets into a vehicle part way through the shot, and when they are in: it should not set off before */
-function askBoards(x) { return persons().filter(q => q.visible !== false).flatMap(q => (q.acts || []).map((a, j) => (a.at && a.at.on === x.id && !a.start && boardStep(q, q.acts, j) ? { name: q.name, t: snapT(askDone(q, j)), on: isBike(x) } : null)).filter(Boolean)); }
+function askBoards(x) { return persons().filter(q => q.visible !== false).flatMap(q => (q.acts || []).map((a, j) => (a.at && a.at.on === x.id && a.t <= lastT() && !a.start && boardStep(q, q.acts, j) ? { name: q.name, t: snapT(askDone(q, j)), on: isBike(x) } : null)).filter(Boolean)); }
 const beastPace = (o, pose) => ANIMALS[animalKind(o)][pose] * (Math.abs(o.base.s[1]) || 1); /* an animal's own walk or run, metres a second */
 const askMoves = o => { if (o.keys.length < 2) return false; const a = evalLocal(o, o.keys[0].t).p; return o.keys.some(k => dist3(a, evalLocal(o, k.t).p) > 0.3); }; /* (there and back is a walk too) */
 /* the vehicle they end up in, and from when they sit in it; null when they are out of it again, or in none */
@@ -17398,6 +17408,8 @@ function askInside(o) {
   const l = o.acts || [], a = l[l.length - 1]; if (!a) return o.opts.seated && carriesRiders(getObj(o.opts.seated)) ? { id: o.opts.seated, t: 0 } : null;
   return sitPose(a.pose) && a.at && carriesRiders(getObj(a.at.on)) ? { id: a.at.on, t: a.start ? 0 : a.t + askTakes({ id: o.id, t: a.t }) } : null;
 }
+/* sitting, crouching or ducking at time t: somebody who can stand up */
+const isLow = (o, t) => { const k = poseAt(o, t); return !!seatBase(k) || ['crouch', 'duck'].includes(splitPose(k).pose); };
 function selectedPair() {
   return selIds.length === 2 && selIds.every(id => { const o = getObj(id); return o && o.visible !== false && o.type === 'person'; }) ? selIds.slice() : [];
 }
@@ -17407,7 +17419,7 @@ function askCtx() {
   const dist = quick => (a, b, t, which) => { const A = getObj(a), B = getObj(b); if (!A || !B) return 99; const s = A.type === 'person' && seatsOf(B).length ? (which && seatOn(B, A, t, which)) || askSeats(A, t, B, Infinity, quick)[0] : null; if (s) return s.d; const p = shownObj(A, t).p, q = shownObj(B, t).p, z = B.type === 'person' ? null : size(B.id); if (!z) return Math.hypot(p[0] - q[0], p[2] - q[2]);
       return 0.6 + Math.hypot(Math.max(0, z[0] + q[0] - p[0], p[0] - z[1] - q[0]), Math.max(0, z[2] + q[2] - p[2], p[2] - z[3] - q[2])); }; /* (near: for the search, which asks about everybody and every seat before one is picked) */
   const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), tk: treeKind(o) || animalKind(o), animal: animalKind(o) ? { walk: beastPace(o, 'walk'), run: beastPace(o, 'run'), gallops: animalKind(o) === 'horse', sits: animalPoseAt(o, lastT()) === 'sit' } : null, seat: seatsOf(o).length > 0, wheel: driverSeat(o) >= 0,
-    driver: isVehicle(o) && persons().some(p => ((p.opts.seated === o.id || p.parent === o.id) && seatBase(p.opts.pose) === 'drive') || (p.acts || []).some(a => a.at?.on === o.id && seatBase(a.pose) === 'drive')), inside: o.type === 'person' ? askInside(o) : null,
+    driver: isVehicle(o) && drivenNow(o), inside: o.type === 'person' ? askInside(o) : null,
     busy: o.parent ? (isVehicle(getObj(o.parent)) ? 'already in a vehicle' : 'attached to something') : askMoves(o) ? 'has a path' : o.acts?.length ? 'has timed actions' : o.keys.length ? 'has keys' : null, /* why they can't take the wheel or make an entrance (the greyed tile says it) */ aboard: o.parent && !o.keys.length && !o.acts?.length ? o.parent : null, seated: o.type === 'person' && !!o.opts.seated, timed: askMoves(o) || !!o.acts?.length, locked: !!o.locked, acts: (o.acts || []).filter(a => a.t > 0.05 && !a.start).map(a => a.t + (a.at && carriesRiders(getObj(a.at.on)) ? Math.max(0, askTakes({ id: o.id, t: a.t }) - 1) : 0)), path: askMoves(o) ? { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t } : null, last: askLast(o), boards: isVehicle(o) ? askBoards(o) : [] }));
   return { items, pair: selectedPair(), sizes: SIZES, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] === 'empty' && (state.objects.length > 0 || state.camera.keys.length > 0)), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')] /* (the empty stage only where there is something to clear; before the shots, so the box doesn't cut it off) */, path: state.camera.keys.length > 1 && !isStill(), half: frameHalf(), was: (oldMoveName(state.camera) || 'the move'), times: hasTimes(), shots: state.shots ? state.shots.length : 1, sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
     dist: once(dist()), near: once(dist(true)), /* to its outline, plus the 0.6 m they stop short of it */
@@ -17415,6 +17427,7 @@ function askCtx() {
     reach: once((id, x, z, t) => { const o = getObj(id); if (!o) return 99; const p = shownObj(o, t).p; return Math.hypot(p[0] - x, p[2] - z); }), /* metres to a spot on the floor */
     free: once((id, seat, t, which) => { const o = getObj(id), x = getObj(seat); return !!(o && x && seatOn(x, o, t, which, true)); }),
     sits: once((id, t) => { const o = getObj(id), c = o && o.type === 'person' ? actLayer(o, snapT(t)).cur : null, b = c && seatBase(c.pose); return b ? { base: b, still: STILL_IN[b], does: Object.keys(SEAT_DOES[b]), now: POSES[c.pose].over ? POSES[c.pose].over[1] : null } : null; }), /* sitting at that time: in what way, and what can be done without getting up */
+    low: once((id, t) => { const o = getObj(id); return !!o && isLow(o, snapT(t)); }),
     can: (id, pose, t) => { const o = getObj(id); if (!o || !askMoves(o) || !askLegs(o).some(g => t > g.t0 - 0.05 && t < g.t1 - 0.1)) return true; const k = comboKey(gaitKind(poseAt(o, t + 0.001)) === 'run' ? 'run' : 'walk', pose); return !!(POSES[k] && gaitKind(k) && k !== 'walk' && k !== 'run'); } };
 }
 /* an open spot on the floor near what the camera aims at, for something added with no place named */
@@ -17427,8 +17440,14 @@ function askSpot(big) {
   return [r4(c.tg[0]), r4(c.tg[2])];
 }
 function askCall(name, input) { const r = aiEngine.run(name, input); if (!r.ok) throw new Error(r.text); return r; }
+/* a picked direction on the floor as [x, z], as the shot camera sees it at time t (ahead: the way they face) */
+function askDir(dir, o, t) {
+  const c = evalCam(t), f = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize(), y = shownObj(o, t).r[1] * D2R;
+  return { left: [f.z, -f.x], right: [-f.z, f.x], camera: [-f.x, -f.z], away: [f.x, f.z], ahead: [Math.sin(y), Math.cos(y)] }[dir];
+}
 function askWalk(o, s) { /* to an item or in a direction, from where they are at t0: everything before that stays as it was (its keys, heights, turns and poses) */
   const person = o.type === 'person', t0 = snapT(s.t0), was = { keys: clone(o.keys.filter(k => k.t < t0 - 0.02)), base: clone(o.base), pace: o.opts.evenPace, face: o.opts.faceTravel, pose: o.opts.pose, goals: clone(o.opts.goals || []), many: o.keys.length > 1 }, here = clone(evalLocal(o, t0));
+  if (o.keys.length === 1) was.base = clone(here); /* (a single key is where they are all along) */
   const seat = o.acts && actLayer(o, t0 - 0.001).cur, up = seat && seat.at && boardOf(o, seat), wait = up ? snapT(Math.min(up.plan.D * 0.8 * (onTheMove(up.x) ? 0.55 : 1), (Math.min(lastT(), Math.max(snapT(s.t1), t0 + 0.2)) - t0) * 0.5)) : 0; /* they get out first, in at most half of the time there is */
   const spot = !seat ? null : seat.at ? seatLeft(o, seat, t0 + wait) : actSpot(o, seat, t0 - 0.001), off = spot && toWorldPose(o, { ...evalLocal(o, t0), p: spot.p }, t0).p; /* out of a seat that moved: from beside it */
   if (off) { const f = 1 / state.settings.fps; if (!was.keys.length) was.keys = [{ t: 0, ...clone(was.base) }]; const last = was.keys[was.keys.length - 1]; if (t0 - f > last.t + 0.01) { const hold = { ...clone(last), t: r4(t0 - f) }; delete hold.in; delete hold.out; was.keys.push(hold); } was.many = true; }
@@ -17437,9 +17456,7 @@ function askWalk(o, s) { /* to an item or in a direction, from where they are at
   for (const v of s.via || []) if (v.t > pts[pts.length - 1].t + 0.05 && v.t < t1 - 0.05) pts.push(v);
   if (s.spot) pts.push({ t: t1, x: r4(s.spot[0]), z: r4(s.spot[1]) }); else if (s.to) pts.push({ t: t1, to: s.to });
   else {
-    const c = evalCam(t0), f = new THREE.Vector3(c.tg[0] - c.p[0], 0, c.tg[2] - c.p[2]).normalize(), y = shownObj(o, t0).r[1] * D2R;
-    const d = { left: [f.z, -f.x], right: [-f.z, f.x], camera: [-f.x, -f.z], away: [f.x, f.z], ahead: [Math.sin(y), Math.cos(y)] }[s.dir];
-    pts.push({ t: t1, x: r4(p[0] + d[0] * s.m), z: r4(p[2] + d[1] * s.m) });
+    const d = askDir(s.dir, o, t0); pts.push({ t: t1, x: r4(p[0] + d[0] * s.m), z: r4(p[2] + d[1] * s.m) });
   }
   if (o.acts) { /* a later seat they only reached by the walk this one replaces goes with it (as when that walk is removed), and so does one that is now somewhere else */
     const end = pts[pts.length - 1], goal = end.to ? shownObj(getObj(end.to), t1).p : [end.x, 0, end.z], near = a => { const w = toWorldPose(o, { p: a.at.p, r: [0, 0, 0], s: [1, 1, 1] }, a.t).p; return Math.hypot(w[0] - goal[0], w[2] - goal[2]) < 1.6; };
@@ -17524,38 +17541,58 @@ function askAbreast(pair, t0) {
   const u = q.clone().sub(p), D = u.length(); if (D < 0.2) u.set(-fwd.z, 0, fwd.x); u.normalize();
   const h = new THREE.Vector3(-u.z, 0, u.x); if (h.dot(fwd) < -0.05) h.negate();
   const mid = p.clone().lerp(q, 0.5), t1 = snapT(Math.min(lastT(), t0 + (D > 1.4 ? 3.2 : 2.5))), L = Math.min(D > 1.4 ? 3.8 : 3, 1.3 * (t1 - t0)), half = D / 2;
-  const out = D > 1.4 ? Math.min(1.2, L * 0.4) : 0, close = Math.min(out + Math.max(0.5, Math.abs(half - 0.55) * 1.4), L * 0.85), f = 1 / state.settings.fps;
+  const out = D > 1.4 ? Math.min(1.2, L * 0.4) : 0, close = Math.min(out + Math.max(0.5, Math.abs(half - 0.55) * 1.4), L * 0.85);
   const run = way => pair.forEach((o, j) => {
     const side = j ? 1 : -1, spot = (d, w) => mid.clone().addScaledVector(h, way * d).addScaledVector(u, side * w), l = [[0, half], ...(out ? [[out, half]] : []), [close, 0.55], [L, 0.55]].map(([d, w]) => spot(d, w));
     const far = l.map((v, i) => (i ? v.distanceTo(l[i - 1]) : 0)), sum = far.reduce((x, y) => x + y, 0); let go = 0;
     const via = l.slice(1, -1).map((v, i) => { go += far[i + 1]; return { t: snapT(t0 + (t1 - t0) * go / sum), x: r4(v.x), z: r4(v.z) }; }), end = l[l.length - 1];
-    askStep({ op: 'walk', id: o.id, spot: [end.x, end.z], via, t0, t1 }); aiEngineCore.touch(); aiPoseAt(getObj(o.id), comboKey('walk', 'talk'), t0); getObj(o.id).opts.lookAt = pair[1 - j].id;
+    askStep({ op: 'walk', id: o.id, spot: [end.x, end.z], via, t0, t1 }); aiEngineCore.touch(); aiPoseAt(getObj(o.id), comboKey('walk', 'talk'), t0); askStep({ op: 'face', id: o.id, at: pair[1 - j].id, eyes: true, t: t0 });
   });
-  const score = () => { let gap = 9, fast = 0, was = null; for (let t = t0; t <= t1 + f; t += 2 * f) { const now = [V2(a.id, t), V2(b.id, t)]; gap = Math.min(gap, now[0].distanceTo(now[1])); if (was) now.forEach((v, i) => { fast = Math.max(fast, v.distanceTo(was[i]) / (2 * f)); }); was = now; } return gap - Math.max(0, fast - 2.4) * 0.3; };
-  const V2 = (id, t) => { const p = shownObj(getObj(id), t).p; return new THREE.Vector3(p[0], 0, p[2]); };
-  if (askBest([1, -1], [a.id, b.id], run, score, Math.min(0.95, D - 0.1)) < 0.6 && D > 0.7) throw askShort('There is no room here for two to walk side by side. Move them into the open first.');
+  askSideBySide(pair, [1, -1], run, t0, t1, D);
+}
+/* tries the ways for two to walk from t0 to t1 and keeps the first where they stay clear of each other and nobody has to run; D: how far apart they start */
+function askSideBySide(pair, ways, run, t0, t1, D) {
+  const f = 1 / state.settings.fps, V2 = (o, t) => { const p = shownObj(getObj(o.id), t).p; return new THREE.Vector3(p[0], 0, p[2]); };
+  const score = () => { let gap = 9, fast = 0, was = null; for (let t = t0; t <= t1 + f; t += 2 * f) { const now = pair.map(o => V2(o, t)); gap = Math.min(gap, now[0].distanceTo(now[1])); if (was) now.forEach((v, i) => { fast = Math.max(fast, v.distanceTo(was[i]) / (2 * f)); }); was = now; } return gap - Math.max(0, fast - 2.4) * 0.3; };
+  if (askBest(ways, pair.map(o => o.id), run, score, Math.min(0.95, D - 0.1)) < 0.6 && D > 0.7) throw askShort('There is no room here for two to walk side by side. Move them into the open first.');
+}
+/* Walk together, the way that was picked: level with each other already, each goes straight on; one ahead of the other, the one behind catches up on the way */
+function askTogether(pair, t0, dir) {
+  const [a, b] = pair, d = askDir(dir, a, t0), p = shownObj(a, t0).p, q = shownObj(b, t0).p, v = [q[0] - p[0], q[2] - p[2]], along = Math.abs(v[0] * d[0] + v[1] * d[1]), across = v[1] * d[0] - v[0] * d[1];
+  let t1 = snapT(Math.min(lastT(), t0 + 2.5)), m = Math.min(3, 1.4 * (t1 - t0));
+  if (along < 0.4 || pair.some(o => askIn(o, t0 + 0.002))) { for (const o of pair) askStep({ op: 'walk', id: o.id, dir, m, t0, t1 }); return; }
+  m = Math.max(m, along / 2 + 1); const far = m + along / 2, half = Math.max(0.55, Math.abs(across) / 2); t1 = snapT(Math.min(lastT(), Math.max(t1, t0 + far / 1.4)));
+  if (far / (t1 - t0) > 2.2) throw askShort('Make the shot longer for the walk.', Math.ceil(t0 + far / 1.4 + 0.2));
+  const run = way => pair.forEach((o, j) => { const w = (j ? 1 : -1) * way * half; askStep({ op: 'walk', id: o.id, dir, spot: [(p[0] + q[0]) / 2 + d[0] * m - d[1] * w, (p[2] + q[2]) / 2 + d[1] * m + d[0] * w], t0, t1 }); aiEngineCore.touch(); });
+  askSideBySide(pair, across < 0 ? [-1, 1] : [1, -1], run, t0, t1, Math.hypot(...v));
+}
+/* somebody takes a seat from the first frame on and keeps what they do later: a gesture that can be done sitting is done in the seat, for anything else they get up */
+function sitKeeping(o, item) {
+  const later = clone(o.acts || []); askCall('seat_person', { person: o.id, on: item.id, pose: 'sit' });
+  for (const a of later) { const q = getObj(o.id), stay = a.at ? null : inSeat(q, a.pose, a.t); setActs(q, [...(q.acts || []), { ...a, ...stay }]); }
 }
 function askPair(s) {
   const pair = s.ids.map(getObj), [a, b] = pair;
   if (pair.some(o => !o || o.locked || o.type !== 'person')) throw askShort('Select two unlocked people.');
   const walk = s.mode === 'walk' || s.op === 'together', talk = s.op === 'dialogue';
-  const t0 = Math.max(...pair.map(askLast)), t1 = snapT(Math.min(lastT(), t0 + 2.5));
+  const t0 = Math.max(...pair.flatMap(o => [askLast(o), ...o.keys.map(k => (k.t > 0 ? snapT(k.t + 1 / state.settings.fps) : 0))])), /* (after every key they have, and a frame's rest, so the way it plays doesn't change) */ t1 = snapT(Math.min(lastT(), t0 + 2.5));
   if (walk && t1 - t0 < 0.5) throw askShort('Make the shot longer for the walk.', Math.ceil(t0 + 3));
   const from = walk ? t0 : snapT(s.t || 0), going = !walk && pair.find(o => askMoves(o) && askLegs(o).some(g => from > g.t0 - 0.05 && from < g.t1 - 0.1)), at = Math.round(from * 10) / 10 + ' s';
   if (going) throw askShort(going.name + ' is ' + (gaitKind(poseAt(going, from + 0.001)) === 'run' ? 'running' : 'walking') + ' at ' + at + '. Move the playhead to where both stand still.');
   if (from > lastT() - 0.4) throw askShort('No time is left after the playhead. Move it earlier.');
   let talks = from; /* when the conversation starts: once both have sat down or got up for it */
   if (walk && talk) askAbreast(pair, t0);
-  else if (walk) for (const o of pair) askStep({ op: 'walk', id: o.id, dir: s.dir || 'away', m: Math.min(3, 1.4 * (t1 - t0)), t0, t1 });
+  else if (walk) askTogether(pair, t0, s.dir || 'away');
   else {
     for (const o of pair) {
       const sits = seatBase(poseAt(o, from));
       if (s.mode === 'sit' && !sits) {
         const seat = askSeats(o, from).find(q => !isVehicle(q.o)); if (!seat) throw askShort('Add a free chair for ' + o.name + '.');
-        if (from < 0.05) askCall('seat_person', { person: o.id, on: seat.o.id, pose: 'sit' });
+        if (o.keys.some(k => k.t > from + 0.02) && (from < 0.05 || seat.d > 1)) throw askShort(o.name + ' moves later in the shot, and sitting down now would undo that. Let them stand, or move the playhead to after it.');
+        if (from < 0.05) sitKeeping(o, seat.o);
         else { const t = snapT(from + Math.max(0.5, seat.d / 1.4)); if (t > lastT() - 0.6) throw askShort('Make the shot longer: ' + o.name + ' has to get to ' + seat.o.name + ' first.', Math.ceil(t + 1.5)); askStep({ op: 'sit', id: o.id, on: seat.o.id, t, ...(seat.d > 1 ? { go: from } : {}) }); talks = Math.max(talks, snapT(t + 0.5)); }
       }
-      if (s.mode === 'stand' && (sits || from < 0.05)) { askStep({ op: 'pose', id: o.id, pose: 'stand', t: from }); if (sits && from > 0.05) talks = Math.max(talks, snapT(Math.min(lastT() - 0.2, from + 0.8))); }
+      if (s.mode === 'stand' && (sits || from < 0.05)) { const x = askIn(o, from + 0.002); askStep({ op: 'pose', id: o.id, pose: 'stand', t: from }); if (x) { talks = Math.max(talks, snapT(Math.max(from, x.lo) + x.rise)); if (talks > lastT() - 0.4) throw askShort('Make the shot longer: ' + o.name + ' has to get out of ' + x.x.name + ' first.', Math.ceil(talks + 1.5)); } else if (sits && from > 0.05) talks = Math.max(talks, snapT(Math.min(lastT() - 0.2, from + 0.8))); }
     }
     for (const [j, o] of pair.entries()) { askStep({ op: 'pose', id: o.id, pose: 'talk', t: talks }); askStep({ op: 'face', id: o.id, at: pair[1 - j].id, eyes: talks > 0.05 || !!o.opts.seated, t: talks }); }
   }
@@ -17578,6 +17615,12 @@ function askPairCamera(s, a, b) {
   }
 }
 /* The entry is a new path from outside the shot. Use picture right, even in the editor. */
+/* is somebody of o's height, standing (or sitting) at the floor spot p, in the shot camera's picture at time t? The camera and its lens as they are then */
+function askSees(o, p, t) {
+  if (state.camera.lookAtId === o.id) return true; /* (the camera turns with them) */
+  const c = evalCam(t), eye = new THREE.Vector3().fromArray(c.p), f = new THREE.Vector3().fromArray(c.tg).sub(eye).normalize(), r = new THREE.Vector3(-f.z, 0, f.x).normalize(), u = r.clone().cross(f), ar = arOf(state.settings.aspect), w = 18 * Math.min(1, ar) / c.f, H = (o.opts.height || 1.75) * Math.abs(evalObj(o, 0).s[1]);
+  return [0.3, 0.5, 0.7, 0.9].some(k => { const d = new THREE.Vector3(p.x, k * H, p.z).sub(eye), z = d.dot(f); return z > 0.3 && Math.abs(d.dot(r)) < z * w * 0.9 && Math.abs(d.dot(u)) < z * w / ar; });
+}
 function askEntrance(o, s) {
   if (o.keys.length || o.acts?.length || o.parent) throw askShort('Choose someone without a path, timed actions or a ride for the entrance.');
   const cam = evalCam(0), eye = new THREE.Vector3().fromArray(cam.p), forward = new THREE.Vector3().fromArray(cam.tg).sub(eye).normalize();
@@ -17585,12 +17628,15 @@ function askEntrance(o, s) {
   if (!right.lengthSq()) throw askShort('Tilt the camera away from straight down first.');
   const target = s.end[0] === '#' ? getObj(s.end.slice(1)) : null, seat = s.end.startsWith('seat:') && getObj(s.end.slice(5));
   const end = new THREE.Vector3().fromArray(shownObj(target || seat || o, lastT()).p);
-  if (target && s.side === 'behind') end.add(enterBeside(end, cam, right, o)); else if (target) end.addScaledVector(right, s.side === 'right' ? 0.95 : -0.95);
   if (s.end.startsWith('at:')) { const [x,z] = s.end.slice(3).split(',').map(Number); end.x = x; end.z = z; }
-  const centre = end.clone().sub(eye), depth = Math.max(0, centre.dot(forward)), side = s.side === 'right' ? 1 : -1;
-  const start = end.clone().addScaledVector(right, side * ((depth + 2) * 18 * Math.min(1, arOf(state.settings.aspect)) / cam.f + 0.75) - centre.dot(right));
+  const side = s.side === 'right' ? 1 : -1, startOf = e => { const c = e.clone().sub(eye); return e.clone().addScaledVector(right, side * ((Math.max(0, c.dot(forward)) + 2) * 18 * Math.min(1, arOf(state.settings.aspect)) / cam.f + 0.75) - c.dot(right)); };
+  const arrive = (start, e) => snapT(Math.min(lastT() - (seat ? 0.45 : 0), Math.max(0.8, Math.hypot(start.x - e.x, start.z - e.z) / 1.4)));
+  const seen = e => askSees(o, e, lastT()) || askSees(o, e, arrive(s.side === 'behind' ? eye : startOf(e), e)); /* they end where the picture shows them, else nobody sees them enter */
+  if (target) { const v = enterBeside(end, right, o, s.side, seen); if (!v) throw askShort('There is no room in the picture beside ' + target.name + '. Use a wider lens, or click a spot.'); end.add(v); }
+  else if (!seen(end)) throw askShort((seat ? seat.name : s.end.startsWith('at:') ? 'That spot' : 'The place where ' + o.name + ' stands') + ' is outside the picture. ' + (seat ? 'Choose another end, or move the camera.' : 'Click a spot the camera sees.'));
+  const centre = end.clone().sub(eye), start = startOf(end);
   const go = (start, via) => {
-    const t = snapT(Math.min(lastT() - (seat ? 0.45 : 0), Math.max(0.8, Math.hypot(start.x - end.x, start.z - end.z) / 1.4)));
+    const t = arrive(start, end);
     if (t < 0.35) throw askShort('Make the shot longer for the entrance.', 3);
     aiEngineCore.touch(); const q = getObj(o.id); leaveSeat(q); q.base.p = [start.x, 0, start.z].map(r4); q.opts.pose = 'stand';
     if (seat) askStep({ op: 'sit', id: o.id, on: seat.id, go: 0, t });
@@ -17606,12 +17652,14 @@ function askEntrance(o, s) {
   /* (straight on until they are in the picture, then over to where they end) */
   askBest([[near, 0.7], [near, 1.1], [-near, 0.7], [-near, 1.1]].map(([k, w]) => [at(k * w, -0.35), ahead > 3.2 && Math.abs(centre.dot(right)) > w + 0.3 ? at(k * w, 1.8) : null]), [o.id], w => go(...w), score, 0.55);
 }
-/* where somebody who comes from behind the camera ends beside another (from there): well inside the picture and on free floor; to their left if no place is */
-function enterBeside(at, cam, right, o) {
-  const fwd = new THREE.Vector3(-right.z, 0, right.x); if (fwd.x * (cam.tg[0] - cam.p[0]) + fwd.z * (cam.tg[2] - cam.p[2]) < 0) fwd.negate();
+/* where somebody who enters ends beside another (from there): in the picture (seen) and on free floor, on the side they come from first, then a little further back, where
+   a narrow picture has more room, then on the other side; null when the picture has no room */
+function enterBeside(at, right, o, side, seen) {
+  const fwd = new THREE.Vector3(right.z, 0, -right.x), k = side === 'right' ? 1 : -1; /* (away from the camera) */
   const boxes = state.objects.filter(x => x !== o && x.visible !== false && !['person', 'mark', 'road', 'plane', 'image'].includes(x.type) && views.get(x.id)).map(x => new THREE.Box3().setFromObject(views.get(x.id).group).expandByScalar(0.25)).filter(b => !b.isEmpty() && b.min.y < 1.5);
-  const ok = v => { const p = at.clone().add(v), x = p.x - cam.p[0], z = p.z - cam.p[2], deep = x * fwd.x + z * fwd.z, side = Math.abs(x * right.x + z * right.z); return deep > 1 && side < deep * 18 * Math.min(1, arOf(state.settings.aspect)) / cam.f * 0.8 && !boxes.some(b => p.x > b.min.x && p.x < b.max.x && p.z > b.min.z && p.z < b.max.z); };
-  const way = (x, z) => right.clone().multiplyScalar(x).addScaledVector(fwd, z), l = [way(-0.95, 0), way(0.95, 0), way(-0.65, 0.8), way(0.65, 0.8)]; return l.find(ok) || l[0];
+  const free = v => { const p = at.clone().add(v); return !boxes.some(b => p.x > b.min.x && p.x < b.max.x && p.z > b.min.z && p.z < b.max.z); }, sees = v => seen(at.clone().add(v));
+  const way = ([x, z]) => right.clone().multiplyScalar(x).addScaledVector(fwd, z), l = [[k * 0.95, 0], ...(side === 'behind' ? [[-k * 0.95, 0]] : []), [k * 0.65, 0.8], [-k * 0.65, 0.8], [k * 0.5, 1], [-k * 0.5, 1], [k * 0.45, 1.5], [-k * 0.45, 1.5]].map(way);
+  return (side !== 'behind' && sees(l[0]) && l[0]) || l.find(v => sees(v) && free(v)) || l.find(sees) || null;
 }
 function insertAngle(q, index) {
   const old = state.camera, sharp = picPose() ? picPose().focusOn : FO.sharpAt(old, T), camera = clone(old); focusStays(camera, T);
@@ -17637,6 +17685,8 @@ function askStep(s) {
   const o = s.id ? getObj(s.id) : null; if (s.id && !o) throw new Error('That item is gone.');
   if (o && o.locked && !['cam', 'size', 'follow', 'keep', 'pov', 'blur'].includes(s.op)) throw new Error(o.name + ' is locked. Unlock it first (Ctrl+L).');
   if (o && s.op === 'walk' && o.opts.seated) { const x = askIn(o, s.t0 + 0.002), d = x ? x.lo - s.t0 : 0; if (d > 0.001) s = { ...s, t0: s.t0 + d, t1: s.t1 + d }; } /* in a vehicle all shot: they are seen in it first, then get out */
+  if (s.up && !isLow(o, snapT(s.t))) throw askShort('Nobody sits or crouches ' + (s.t > 0.05 ? 'at ' + Math.round(s.t * 10) / 10 + ' s' : 'at the start') + '.');
+  if (o && s.op === 'pose' && o.opts.seated && !inSeat(o, s.pose, snapT(s.t))) { const x = askIn(o, s.t + 0.002); if (x && x.lo > s.t) s = { ...s, t: x.lo }; } /* the same for getting up in it */
   if (o && (s.op === 'walk' || (s.op === 'pose' && !inSeat(o, s.pose, snapT(s.t))))) askAboard(o, s.op === 'walk' ? s.t0 : s.t);
   switch (s.op) {
     case 'together': case 'dialogue': return askPair(s);
@@ -17646,7 +17696,12 @@ function askStep(s) {
         const p = getObj(s.driver);
         if (!p || p.locked || p.type !== 'person') throw askShort('Choose an available driver.');
         if (p.keys.length || p.acts?.length) throw askShort('This driver already has actions. Use Get in to choose when they board.');
-        askCall('seat_person', { person: p.id, on: o.id, pose: 'drive' });
+        const free = t => seatOn(o, p, t, 'driver');
+        if (p.parent === o.id || !seatHeld(o, seatsOf(o)[driverSeat(o)], 0, lastT() + 1e-6, p)) askCall('seat_person', { person: p.id, on: o.id, pose: 'drive' });
+        else { /* somebody else had the wheel before: they get in once it is free, in time for this drive */
+          let u = 0; while (u < lastT() && !free(u)) u += 0.25; const q = free(u), in0 = q && q.by ? q.by[2] : 0.5, sit = snapT(s.t0 - in0); if (!q) throw askShort('The driver\u2019s seat of ' + o.name + ' is taken to the end of the shot.');
+          if (sit < u) throw askShort(p.name + ' has to get in first. Start the drive at ' + Math.ceil((u + in0) * 10) / 10 + ' s or later.'); askStep({ op: 'sit', id: p.id, on: o.id, seat: 'driver', t: sit });
+        }
       }
       return askWalk(o, s);
     case 'sit': {
@@ -17687,17 +17742,19 @@ function askStep(s) {
     }
     case 'pose': {
       if (animalKind(o)) { aiEngineCore.touch(); setAnimalPose(o, s.pose, s.t, false); return; }
-      let pose = s.pose; const t = snapT(s.t);
+      let pose = s.pose; const t = snapT(s.t), gaits = askMoves(o) ? askLegs(o).filter(g => g.t0 > t + 0.02).map(g => [g.t0, poseAt(o, g.t0 + 0.001)]).filter(g => gaitKind(g[1])) : []; /* the walks that come later keep their steps */
       if (askMoves(o) && askLegs(o).some(g => t > g.t0 - 0.05 && t < g.t1 - 0.1)) { /* on the move */
         if (pose === 'stand') askStop(o, t);
         else { pose = comboKey(gaitKind(poseAt(o, t + 0.001)) === 'run' ? 'run' : 'walk', pose); if (!POSES[pose] || !gaitKind(pose) || pose === 'walk' || pose === 'run') throw new Error(o.name + ' is on the move then. Give a time when they stand still.'); }
       }
       const sat = (actLayer(o, Math.max(0, t - 0.5 / state.settings.fps)).cur.at || {}).on || o.opts.seated, r = askCall('add_action', { id: o.id, t: s.t, pose }); if (sat) staysUp(getObj(o.id), t, sat);
+      for (const [u, k] of gaits) { const q = getObj(o.id); if (askLegs(q).some(g => Math.abs(g.t0 - u) < 0.02) && !gaitKind(poseAt(q, u + 0.001))) setActs(q, [...(q.acts || []).filter(a => Math.abs(a.t - u) > 0.02), { t: u, pose: k }]); }
       return r;
     }
     case 'face': { /* part of a timed action ("talks to Man 2 at 1 s"): the eyeline is that action's own (acts[].look), not the whole shot's. At the first frame it is the shot's, as before */
       const a = s.eyes && s.t != null ? (o.acts || []).find(a => Math.abs(a.t - snapT(s.t)) < 0.5 / state.settings.fps) : null, to = s.at === 'camera' ? 'camera' : (getObj(s.at) || {}).id;
-      if (a && to && to !== o.id) { a.look = to; editRev++; return; }
+      const now = s.t == null ? actLayer(o, T).cur : null, own = a || (now && now.look != null ? now : null); /* (no time given: the look that rules at the playhead is the one that changes) */
+      if (own && to && to !== o.id) { aiEngineCore.touch(); own.look = to; editRev++; return; }
     }
     return askCall('change_items', { items: [{ id: o.id, looks_at: s.at, ...(s.eyes || o.opts.seated || askMoves(o) ? {} : { facing: s.at }) }] });
     case 'add': {

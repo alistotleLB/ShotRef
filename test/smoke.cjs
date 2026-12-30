@@ -29922,3 +29922,137 @@ check('UX2 fix B look: both selected names are lit, Stand up for somebody who si
   await p.click('#bViewMenu'); ok(await p.isDisabled('#ctxMenu [data-cmd=zoom]'), 'Zoom to the selection with nothing selected'); await p.keyboard.press('Escape');
   await p.evaluate(i => window.__shotref.select(i, 'single'), ids[0]); await settle(p, 250); await p.click('#bViewMenu'); ok(!await p.isDisabled('#ctxMenu [data-cmd=zoom]'), 'with one selected'); noErrors(p);
 });
+
+/* ---- UX2 fix C, people: what the first code review found about two people, seats, entrances and Doing now ---- */
+/* a scene of its own: edit(state, O, P) puts in the items (P: a person, m Man 1, w Woman 1), sel is selected, the playhead stands at t */
+const fcLoad = async (p, edit, sel = ['m', 'w'], t = 0) => {
+  await askLoad(p, (s, O) => { const P = (id, x, z, { opts, ...more } = {}) => ({ ...O(id, 'person', id === 'm' ? 'Man 1' : 'Woman 1', x, z), opts: { body: id === 'm' ? 'man' : 'woman', pose: 'stand', ...opts }, ...more }); s.objects = []; edit(s, O, P); }, sel[0]);
+  await p.evaluate(([sel, t]) => { const S = window.__shotref; sel.slice(1).forEach(id => S.select(id, 'toggle')); S.setT(t); }, [sel, t]); await settle(p, 300);
+};
+const fcPose = (p, id, ...ts) => p.evaluate(([id, ts]) => { const S = window.__shotref, o = S.state.objects.find(o => o.id === id); return ts.map(t => S.poseAt(o, t)).join(); }, [id, ts]);
+const fcAt = (p, id, t) => p.evaluate(([id, t]) => { const S = window.__shotref, q = S.shownObj(id, t).p.slice(); S.applyAll(S.T); return q; }, [id, t]);
+const fcOff = p => p.isDisabled('[data-role=ask-do]');
+const fcObjs = p => p.evaluate(() => JSON.stringify(window.__shotref.state.objects));
+const fcFar = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+const fcSel = async (p, ...ids) => { await p.evaluate(ids => ids.forEach((id, i) => window.__shotref.select(id, i ? 'toggle' : 'single')), ids); await settle(p, 300); };
+/* where somebody is in the camera picture at t: x and y of the chest, -1 to 1 is inside; null behind the lens */
+const fcIn = (p, id, t) => p.evaluate(([id, t]) => { const S = window.__shotref, q = S.shownObj(id, t).p, c = S.evalCam(t), f = [0, 1, 2].map(i => c.tg[i] - c.p[i]), n = Math.hypot(...f), F = f.map(v => v / n), h = Math.hypot(F[0], F[2]), R = [-F[2] / h, 0, F[0] / h], U = [R[1] * F[2] - R[2] * F[1], R[2] * F[0] - R[0] * F[2], R[0] * F[1] - R[1] * F[0]], d = [q[0] - c.p[0], q[1] + 1.25 - c.p[1], q[2] - c.p[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], z = dot(d, F); S.applyAll(S.T); return z < 0.2 ? null : [dot(d, R) / z * c.f / 18, dot(d, U) / z * c.f / 18 * 16 / 9]; }, [id, t]);
+
+check('UX2 fix C P1: two people who sit down to talk keep what they do later in the shot; where that can\u2019t be, it says why and nothing changes', async ({ open }) => {
+  const p = await askOpen(open), chairs = (s, O) => s.objects.push(O('c1', 'chair', 'Chair 1', -1.5, -1), O('c2', 'chair', 'Chair 2', 1.5, -1));
+  await fcLoad(p, (s, O, P) => { s.objects.push(P('m', -1, 0, { acts: [{ t: 3, pose: 'wave' }, { t: 10, pose: 'cheer' }] }), P('w', 1, 0, { acts: [{ t: 3, pose: 'cheer', look: 'camera' }] })); chairs(s, O); });
+  await askPick(p, 'Talk to each other'); await fixRow(p, 'sit'); ok(!await fcOff(p), 'refused: ' + await askSay(p)); await askDoIt(p);
+  ok(await fcPose(p, 'm', 1, 3.6, 10.5) === 'sit+talk,sit+wave,cheer', 'Man 1: ' + await fcPose(p, 'm', 1, 3.6, 10.5)); ok(await fcPose(p, 'w', 1, 3.6) === 'sit+talk,cheer', 'Woman 1: ' + await fcPose(p, 'w', 1, 3.6));
+  ok((await objOf(p, 'w')).acts[0].look === 'camera', 'her look'); ok(fcFar(await fcAt(p, 'm', 1), await fcAt(p, 'm', 3.6)) < 0.05, 'he waves in the chair');
+  for (const t of [0, 1]) { /* a walk that comes later has nowhere to start from */
+    await fcLoad(p, (s, O, P) => { s.objects.push(P('m', -1, 3, { opts: { pose: 'walk' }, keys: [askKey(4, -1, 3), askKey(5.5, -1, 6)] }), P('w', 1, 0)); chairs(s, O); }, ['m', 'w'], t);
+    const was = await fcObjs(p); await askPick(p, 'Talk to each other'); await fixRow(p, 'sit'); ok(await fcOff(p) && /^Man 1 moves later/.test(await askSay(p)), t + ' s: ' + await askSay(p)); await askEsc(p); ok(await fcObjs(p) === was, t + ' s: something changed'); }
+  noErrors(p);
+});
+check('UX2 fix C P2: Stand up changes only who is sitting or down then: a walk goes on, and with nobody down it says so', async ({ open }) => {
+  const p = await askOpen(open), keys = [askKey(0, -2, 2, 90), askKey(5, 3, 2, 90)];
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { opts: { pose: 'crouch' } }), P('w', -2, 2, { opts: { pose: 'walk' }, keys })), ['m', 'w'], 2);
+  await askPick(p, 'Stand up'); ok(!await fcOff(p), 'offered: ' + await askSay(p)); await askDoIt(p); ok(/^Man 1 stands up at 2 s/.test(await p.innerText('#toast')), 'said: ' + await p.innerText('#toast'));
+  const w = await objOf(p, 'w'); ok(canon(w.keys) === canon(keys) && !w.acts, 'her walk: ' + JSON.stringify([w.keys, w.acts])); ok(await fcPose(p, 'm', 1, 3) === 'crouch,stand', 'he: ' + await fcPose(p, 'm', 1, 3)); await fixUndo(p);
+  await p.evaluate(() => window.__shotref.setT(2)); await fcSel(p, 'm', 'w'); await askPick(p, 'Stand up'); await askTime(p, 0); await askDoIt(p); ok(canon((await objOf(p, 'w')).keys) === canon(keys) && await fcPose(p, 'w', 0, 2) === 'walk,walk', 'from the start'); await fixUndo(p);
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0), P('w', 1, 0)), ['m', 'w'], 2); await askPick(p, 'Stand up'); ok(await fcOff(p) && /^Nobody/.test(await askSay(p)), 'both stand: ' + await askSay(p)); noErrors(p);
+});
+check('UX2 fix C P3: a pose before a delayed walk leaves the walk its steps', async ({ open }) => {
+  const p = await askOpen(open), go = s => [askKey(3, s, 0), askKey(5, s, 3)], put = (s, O, P) => s.objects.push(P('m', -1, 0, { opts: { pose: 'walk' }, keys: go(-1) }), P('w', 1, 0, { opts: { pose: 'run' }, keys: go(1) }));
+  await fcLoad(p, put); await askPick(p, 'Talk to each other'); await askDoIt(p);
+  ok(await fcPose(p, 'm', 1, 4) === 'talk,walk' && await fcPose(p, 'w', 1, 4) === 'talk,run', 'talk: ' + [await fcPose(p, 'm', 1, 4), await fcPose(p, 'w', 1, 4)]);
+  await fcLoad(p, put, ['m'], 1); await askPick(p, 'Wave', 'At the playhead, 1 s'); await askDoIt(p); ok(await fcPose(p, 'm', 0.5, 2, 4) === 'walk,wave,walk', 'one person: ' + await fcPose(p, 'm', 0.5, 2, 4)); noErrors(p);
+});
+check('UX2 fix C P4: whoever gets up in a vehicle that drives off gets out of it and stays behind, for Stand up and for a standing talk', async ({ open }) => {
+  const p = await askOpen(open);
+  for (const moves of [true, false]) for (const what of ['Stand up', 'Talk to each other']) {
+    await fcLoad(p, (s, O, P) => s.objects.push(O('k', 'car', 'Car 1', 0, 0, moves ? { base: { p: [0, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }, keys: [askKey(0, 0, 0, 90), askKey(6, 12, 0, 90)] } : {}), P('m', 0, 3), P('w', 2, 4, { opts: { pose: 'crouch' } })), ['m']);
+    await askMake(p, 'Get in…', 'Car 1', 'Passenger seat', 'For the whole shot'); ok((await objOf(p, 'm')).parent === 'k', 'setup'); await p.evaluate(() => window.__shotref.setT(0));
+    await fcSel(p, 'm', 'w'); await askPick(p, what); if (what !== 'Stand up') await fixRow(p, 'stand'); ok(!await fcOff(p), what + ': ' + await askSay(p)); await askDoIt(p);
+    const o = await objOf(p, 'm'), a = await fcAt(p, 'm', 3.5), b = await fcAt(p, 'm', 5.9), car = await fcAt(p, 'k', 5.9), y = await fcPose(p, 'm', 4);
+    ok(!o.parent && fcFar(a, b) < 0.05 && y === (what === 'Stand up' ? 'stand' : 'talk'), what + (moves ? ' moving' : ' parked') + ': ' + JSON.stringify([o.parent, a, b, y])); ok(moves ? fcFar(b, car) > 3 : fcFar(b, car) > 0.9 && b[1] < 0.05, what + ', beside it: ' + JSON.stringify([b, car]));
+    if (moves) ok(fcFar(await fcAt(p, 'm', 0), await fcAt(p, 'k', 0)) < 1.2, 'in it first'); }
+  noErrors(p);
+});
+check('UX2 fix C P5: walking together starts after everything they were given keys for: a turn, a size, a small step', async ({ open }) => {
+  const p = await askOpen(open), K = (t, x, z, ry, s = 1) => ({ t, p: [x, 0, z], r: [0, ry, 0], s: [s, s, s] });
+  for (const l of [['Walk together…', 'To the right'], ['Walk together…', 'Away from the camera'], ['Talk to each other']]) {
+    await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { keys: [K(0, -1, 0, 0), K(3, -1, 0, 90)] }), P('w', 1, 0, { keys: [K(0, 1, 0, 0), K(2, 1.2, 0, 0, 1.3)] })));
+    const at = () => p.evaluate(() => { const S = window.__shotref, r = ['m', 'w'].map(id => [0, 1, 1.5, 2, 2.9, 3].map(t => { const e = S.shownObj(id, t); return [e.p, e.r[1], e.s[0]].flat().map(v => Math.round(v * 100) / 100); })); S.applyAll(S.T); return JSON.stringify(r); }), was = await at();
+    await askPick(p, ...l); if (l.length < 2) await fixRow(p, 'walk side by side'); ok(!await fcOff(p), l + ': ' + await askSay(p)); await askDoIt(p);
+    ok(await at() === was, l.join() + ' ' + was + ' ' + await at()); ok(fcFar(await fcAt(p, 'm', 3), await fcAt(p, 'm', 5.9)) > 1.5 && fcFar(await fcAt(p, 'w', 3), await fcAt(p, 'w', 5.9)) > 1.5, l + ': they walk after it'); }
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { keys: [K(2, -1.2, 0.5, 40)] }), P('w', 1, 0))); await askPick(p, 'Walk together…', 'To the right'); await askDoIt(p); const q = await fcAt(p, 'm', 1); ok(near2(q[0], -1.2) && near2(q[2], 0.5), 'one key holds until they walk: ' + q);
+  noErrors(p);
+});
+check('UX2 fix C P6: who they look at belongs to the new action, and Look at works where an action has a look of its own', async ({ open }) => {
+  const p = await askOpen(open), put = look => (s, O, P) => s.objects.push(P('m', -1, 0, { opts: { lookAt: 'camera' }, acts: [{ t: 1, pose: 'wave', ...(look ? { look } : {}) }] }), P('w', 1, 0, { opts: { lookAt: 't' }, acts: [{ t: 1, pose: 'wave', ...(look ? { look } : {}) }] }), O('t', 'table', 'Table 1', 0, -3));
+  await fcLoad(p, put()); await askPick(p, 'Talk to each other'); await fixRow(p, 'walk side by side'); await askDoIt(p); let m = await objOf(p, 'm'), w = await objOf(p, 'w');
+  ok(m.opts.lookAt === 'camera' && w.opts.lookAt === 't' && m.acts.at(-1).look === 'w' && w.acts.at(-1).look === 'm' && /talk/.test(m.acts.at(-1).pose), 'walking: ' + JSON.stringify([m.opts, m.acts, w.opts, w.acts]));
+  await fcLoad(p, put('camera'), ['m', 'w'], 2); await askPick(p, 'Look at each other'); await askDoIt(p); m = await objOf(p, 'm'); w = await objOf(p, 'w'); ok(m.acts[0].look === 'w' && w.acts[0].look === 'm' && m.opts.lookAt === 'camera' && w.opts.lookAt === 't', 'each other: ' + JSON.stringify([m.acts, w.acts, m.opts]));
+  await fcSel(p, 'm'); await askPick(p, 'Look at…', 'Table 1'); await askDoIt(p); m = await objOf(p, 'm'); ok(m.acts[0].look === 't' && m.opts.lookAt === 'camera', 'one person: ' + JSON.stringify([m.acts, m.opts]));
+  await p.evaluate(() => window.__shotref.setT(0.2)); await settle(p, 200); await askPick(p, 'Look at…', 'Table 1'); await askDoIt(p); m = await objOf(p, 'm'); ok(m.opts.lookAt === 't', 'before that action: the whole shot\u2019s: ' + JSON.stringify(m.opts)); noErrors(p);
+});
+check('UX2 fix C P7: Doing now changes the look that shows, both ways, and Ahead is still Ahead after saving and opening', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings'));
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { opts: { lookAt: 'camera' }, acts: [{ t: 1, pose: 'talk', look: 'w' }] }), P('w', 1, 0), O('t', 'table', 'Table 1', 0, -3)), ['m'], 2);
+  await p.evaluate(() => { window.__shotref.setPref('rightTab', 'settings'); window.__shotref.changed(true, true); }); await settle(p, 300);
+  await p.click('#props [data-change=look]'); await settle(p, 300); await askPick(p, 'Table 1'); await askDoIt(p); let m = await objOf(p, 'm'); ok(m.acts[0].look === 't' && m.opts.lookAt === 'camera', 'Change: ' + JSON.stringify([m.acts, m.opts]));
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.setT(2); S.changed(true, true); }); await settle(p, 300);
+  const eyes = () => p.locator('#props .doing .nowWord').nth(1).innerText(); await p.locator('#props .doing .nowWord').nth(1).click(); await settle(p, 200); await p.locator('#props .row:has-text("Look at") select').first().selectOption(''); await settle(p, 300);
+  ok(await eyes() === 'Looks ahead', 'picked: ' + await eyes()); const f = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
+  await openFile(p, 'again.shotref', f); await settle(p, 400); m = await objOf(p, 'm'); ok(m.acts[0].look === '', 'opened: ' + JSON.stringify(m.acts)); await fcSel(p, 'm'); await p.evaluate(() => { window.__shotref.setPref('rightTab', 'settings'); window.__shotref.setT(2); window.__shotref.changed(true, true); }); await settle(p, 300); ok(await eyes() === 'Looks ahead', 'shown: ' + await eyes()); noErrors(p);
+});
+check('UX2 fix C P8: two people who sat down in the shot are asked to talk sitting; who got up, standing', async ({ open }) => {
+  const p = await askOpen(open), row = () => p.$$eval('#askRows [aria-pressed=true]', l => l[0].textContent);
+  await fcLoad(p, (s, O, P) => s.objects.push(O('c1', 'chair', 'Chair 1', -1, 0), O('c2', 'chair', 'Chair 2', 1, 0), P('m', -1, 0.5), P('w', 1, 0.5)));
+  await p.evaluate(() => { const S = window.__shotref; for (const id of ['m', 'w']) S.setPoseAt(S.state.objects.find(o => o.id === id), 'sit', 1); S.setT(3); }); await settle(p, 300); ok(await fcPose(p, 'm', 0, 3) === 'stand,sit', 'setup');
+  await askPick(p, 'Talk to each other'); ok(await row() === 'sit', 'they sit at 3 s: ' + await row()); await askDoIt(p); ok(await fcPose(p, 'm', 3.5) === 'sit+talk' && await fcPose(p, 'w', 3.5) === 'sit+talk', 'still sitting'); await fixUndo(p);
+  await p.evaluate(() => window.__shotref.setT(0)); await fcSel(p, 'm', 'w'); await askPick(p, 'Talk to each other'); ok(await row() === 'stand', 'at the start they stand: ' + await row()); noErrors(p);
+});
+check('UX2 fix C P9: Walk together brings two people who stand one behind the other side by side, the way that was picked', async ({ open }) => {
+  const p = await askOpen(open), cam = s => { s.camera.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }; };
+  for (const [l, m, w, d] of [['Away from the camera', [0, 1.2], [0, -1.2], [0, -1]], ['Towards the camera', [0.2, 0], [0, -2], [0, 1]], ['To the right', [-1.5, 0], [0, 0.2], [1, 0]], ['To the left', [0, 0], [1.4, 0], [-1, 0]]]) {
+    await fcLoad(p, (s, O, P) => { cam(s); s.objects.push(P('m', ...m), P('w', ...w)); }); await askPick(p, 'Walk together…', l); ok(!await fcOff(p), l + ': ' + await askSay(p)); await askDoIt(p);
+    const a = await fcAt(p, 'm', 5.9), b = await fcAt(p, 'w', 5.9), v = [b[0] - a[0], b[2] - a[2]], along = Math.abs(v[0] * d[0] + v[1] * d[1]), across = Math.abs(v[0] * d[1] - v[1] * d[0]), g = await fixPair(p);
+    ok(along < 0.25 && across > 0.9 && across < 1.6, l + ': ' + JSON.stringify([a, b])); for (const [q, s] of [[a, m], [b, w]]) ok((q[0] - s[0]) * d[0] + (q[2] - s[1]) * d[1] > 0.8, l + ', the way: ' + JSON.stringify([q, s])); ok(g.min > 0.6 && !g.says.length, l + ', on the way: ' + JSON.stringify(g)); }
+  await fcLoad(p, (s, O, P) => { cam(s); s.objects.push(P('m', -1, 0), P('w', 1, 0)); }); await askPick(p, 'Walk together…', 'Away from the camera'); await askDoIt(p); ok(near2(fcFar(await fcAt(p, 'm', 5.9), await fcAt(p, 'w', 5.9)), 2, 0.1), 'side by side already: as they were'); noErrors(p);
+});
+check('UX2 fix C P10: Drive asks who is at the wheel when nobody is there for that drive: after the driver got out, for a hidden one, for one who gets in after the cut', async ({ open }) => {
+  const p = await askOpen(open), scene = async (dur = 20) => { await fcLoad(p, (s, O, P) => { s.settings.duration = dur; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 2.5), P('w', 2, 3)); }, ['m']); }, asks = async () => { await fcSel(p, 'k'); await askPick(p, 'Drive…'); const l = await askLabels(p); return l.includes('Nobody') ? l : null; };
+  await scene(); await askMake(p, 'Get in…', 'Car 1', 'Driver\u2019s seat', 'For the whole shot'); ok(!await asks(), 'he is at the wheel'); await askMake(p, 'Straight ahead');
+  await fcSel(p, 'm'); await askPick(p, 'Get out'); await askTime(p, 3); await askDoIt(p); ok(await fcPose(p, 'm', 1, 6) === 'drive,stand', 'setup: ' + await fcPose(p, 'm', 1, 6)); await p.evaluate(() => window.__shotref.setT(10));
+  const l = await asks(); ok(!l, 'he is still in it when the next drive would start (the default): ' + l); await askEsc(p);
+  await scene(); await fcSel(p, 'k'); await askMake(p, 'Drive…', 'Nobody', 'Straight ahead'); await fcSel(p, 'm'); await askMake(p, 'Get in…', 'Car 1', 'Driver\u2019s seat', 'For the whole shot'); await askPick(p, 'Get out'); await askTime(p, 1.5); await askDoIt(p);
+  const q = await asks(); ok(q && q.includes('Woman 1'), 'he got out: ' + q); await askPick(p, 'Woman 1', 'Straight ahead'); await askTime(p, 10, 12); ok(!await fcOff(p), 'she drives: ' + await askSay(p)); await askDoIt(p);
+  ok(await fcPose(p, 'w', 10.2, 12) === 'drive,drive' && await fcPose(p, 'm', 1, 11) === 'drive,stand' && fcFar(await fcAt(p, 'w', 11), await fcAt(p, 'k', 11)) < 1.2, 'at the wheel: ' + JSON.stringify([await fcPose(p, 'w', 1, 10.2, 12), (await objOf(p, 'w')).acts])); await fixUndo(p);
+  await scene(); await askMake(p, 'Get in…', 'Car 1', 'Driver\u2019s seat', 'For the whole shot'); await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'm').visible = false; S.changed(true, true); }); ok(await asks(), 'a hidden driver'); await askPick(p, 'Woman 1', 'Straight ahead'); ok(!await fcOff(p), 'in his place: ' + await askSay(p)); await askEsc(p);
+  await scene(); await askPick(p, 'Get in…', 'Car 1', 'Driver\u2019s seat'); await askTime(p, 12); await askDoIt(p); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 6; S.changed(true, true); S.setT(0); }); await settle(p, 300); ok(await asks(), 'gets in after the cut'); await askPick(p, 'Woman 1', 'Straight ahead'); ok(!await fcOff(p), 'and the shot is not full: ' + await askSay(p)); noErrors(p);
+});
+check('UX2 fix C P11: an entrance ends in the picture, or says why it can\u2019t', async ({ open }) => {
+  const p = await askOpen(open), put = (f, tg = [0, 1.4, -2]) => (s, O, P) => { s.camera.base = { p: [0, 1.6, 0], tg, f, roll: 0, fd: 2 }; s.objects.push(P('w', 3, -4), P('m', 0, -2)); };
+  for (const side of ['\u2190 left of the picture', 'right of the picture \u2192', 'behind the camera']) for (const f of [35, 85]) { await fcLoad(p, put(f), ['w']); await askPick(p, 'Enter…'); await fixRow(p, side); ok(!await fcOff(p), side + ' ' + f + ': ' + await askSay(p)); await askDoIt(p); const a = await fcIn(p, 'w', 0), z = await fcIn(p, 'w', 5.9), gap = fcFar(await fcAt(p, 'w', 5.9), [0, 0, -2]); ok(z && Math.abs(z[0]) < 0.95 && Math.abs(z[1]) < 1 && (!a || Math.abs(a[0]) > 1), side + ' ' + f + ' mm: ' + JSON.stringify([a, z])); ok(gap > 0.45 && gap < 2.2, 'beside: ' + gap); }
+  await fcLoad(p, put(400), ['w']); const was = await fcObjs(p); await askPick(p, 'Enter…'); ok(await fcOff(p) && /beside Man 1/.test(await askSay(p)) && /picture/.test(await askSay(p)), 'too narrow: ' + await askSay(p)); await askEsc(p); ok(await fcObjs(p) === was, 'nothing changed');
+  await fcLoad(p, (s, O, P) => { put(35)(s, O, P); s.objects.push(O('c', 'chair', 'Chair 1', 0, 3)); }, ['w']); await askPick(p, 'Enter…'); await fixRow(p, 'on Chair 1'); ok(await fcOff(p) && /^Chair 1 is outside the picture/.test(await askSay(p)), 'a chair behind the camera: ' + await askSay(p)); await askEsc(p);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('top'); const m = S.topTarget(); S.state.camera.base.p = [m[0], 1.6, m[2] - 3]; S.state.camera.base.tg = [m[0], 1.4, m[2] - 6]; S.changed(true, true); }); await settle(p, 400);
+  await askPick(p, 'Enter…'); await fixRow(p, 'at a spot I click'); const c = await p.locator('#c').boundingBox(); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 400); ok(await fcOff(p) && /spot.*outside the picture/.test(await askSay(p)), 'a spot behind the camera: ' + await askSay(p)); noErrors(p);
+});
+check('UX2 fix C P12: an entrance can end on the mark they stand on, and Esc while clicking keeps the spot from before', async ({ open }) => {
+  const p = await askOpen(open); await fcLoad(p, (s, O, P) => { s.camera.base = { p: [0, 1.6, 6], tg: [0, 1.2, 0], f: 35, roll: 0, fd: 6 }; s.objects.push(P('w', 0, 0), P('m', 2, -1)); }, ['w']);
+  await p.evaluate(() => { const S = window.__shotref; S.setView('top'); const m = S.topTarget(); S.state.objects.find(o => o.id === 'w').base.p = [m[0], 0, m[2]]; S.changed(true, true); }); await settle(p, 400);
+  const c = await p.locator('#c').boundingBox(), mid = await p.evaluate(() => window.__shotref.topTarget()); await askPick(p, 'Enter…'); await fixRow(p, 'at a spot I click'); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 400);
+  ok(await p.isVisible('#askRows') && !await fcOff(p), 'her own mark: ' + await askSay(p) + ' / ' + await p.innerText('#toast')); const on = () => p.$$eval('#askRows [aria-pressed=true]', l => l.map(b => b.textContent).join('|')); ok(/at a spot I click$/.test(await on()), 'the spot is on: ' + await on());
+  await fixRow(p, 'at a spot I click'); await p.keyboard.press('Escape'); await settle(p, 400); ok(await p.isVisible('#askRows') && /at a spot I click$/.test(await on()), 'after Esc: ' + await on()); await askDoIt(p); const e = await fcAt(p, 'w', 5.9); ok(Math.hypot(e[0] - mid[0], e[2] - mid[2]) < 0.3, 'ends there: ' + JSON.stringify([e, mid])); await fixUndo(p);
+  await fcSel(p, 'w'); await askPick(p, 'Walk…', 'A spot I click'); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 300); ok(/already there/.test(await p.innerText('#toast')), 'a plain walk: still not'); await p.keyboard.press('Escape'); noErrors(p);
+});
+check('UX2 fix C P13: Doing now says what they do at that moment: before, during and after a walk, on the way into a car, at the wheel', async ({ open }) => {
+  const p = await askOpen(open), says = async t => { await p.evaluate(t => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.setT(t); S.changed(true, true); }, t); await settle(p, 250); return p.locator('#props .doing .nowWord').first().innerText(); }, is = async (t, want) => { const s = await says(t); ok(s === want, t + ' s: "' + s + '", not "' + want + '"'); };
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', 0, 0, { opts: { pose: 'walk' }, keys: [askKey(2, 0, 0), askKey(4, 0, 3)] })), ['m']); await is(1, 'Stands'); await is(3, 'Walks'); await is(2, 'Walks'); await is(5, 'Stands');
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', 0, 0, { opts: { pose: 'walk+wave' }, keys: [askKey(2, 0, 0), askKey(4, 0, 3)] })), ['m']); await is(1, 'Waves'); await is(3, 'Walks, waves'); await is(5, 'Waves');
+  await fcLoad(p, (s, O, P) => s.objects.push(P('m', 0, 0, { opts: { pose: 'walk' } })), ['m']); await is(1, 'Walks on the spot');
+  await fcLoad(p, (s, O, P) => { s.settings.duration = 12; s.objects.push(O('k', 'car', 'Car 1', 0, 0), P('m', 0, 2.5)); }, ['m']); await askPick(p, 'Get in…', 'Car 1', 'Driver\u2019s seat'); await askTime(p, 3); await askDoIt(p); await is(3.6, 'Gets in Car 1'); await is(6, 'Sits at the wheel of Car 1');
+  await fcSel(p, 'k'); await askPick(p, 'Drive…', 'Straight ahead'); await askTime(p, 6, 8); await askDoIt(p); await fcSel(p, 'm'); await is(7, 'Drives Car 1'); await is(9, 'Sits at the wheel of Car 1'); await askPick(p, 'Get out'); await askTime(p, 10); await askDoIt(p); await is(10.5, 'Gets out of Car 1'); noErrors(p);
+});
+check('UX2 fix C P14: the time strip of something two people do shows what each of them does', async ({ open }) => {
+  const p = await askOpen(open), strip = () => p.evaluate(() => [...document.querySelectorAll('#askStrip .blk')].map(b => b.title).join('|')); await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { acts: [{ t: 2, pose: 'wave' }] }), P('w', 1, 0, { acts: [{ t: 4, pose: 'cheer' }] })), ['m', 'w'], 1);
+  await askPick(p, 'Same pose…', 'Crouch'); const s = await strip(); ok(/Man 1.*wave/.test(s) && /Woman 1.*cheers/.test(s), 'both: ' + s); await fcSel(p, 'm'); await askEsc(p); await askPick(p, 'Crouch'); ok(!/Man 1|Woman 1/.test(await strip()), 'one person, no name: ' + await strip()); noErrors(p);
+});

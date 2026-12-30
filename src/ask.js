@@ -19,7 +19,7 @@
  *          boards: [{ name, t, on }] (a vehicle: who gets into it part way, and when they are in; on: a bike) }], kinds: [{ k, label, type }] (of vehicle), fps,
  *          pic (the camera view is up: sides are the picture's), sel (id, 'camera' or null),
  *          end, T, types: [type], dist(id, otherId, t, seat), reach(id, x, z, t) (metres to a spot on the floor), gets(id, seatId, t) and rises(id, t) (seconds to get into, or out of, a vehicle), free(id, seatId, t), can(id, pose, t) (a pose the gait can carry, when
- *          they are on the move then), sits(id, t) (null, or { base, still, does, now }: sitting then, and the poses that can be done without getting up) }
+ *          they are on the move then), sits(id, t) (null, or { base, still, does, now }: sitting then, and the poses that can be done without getting up), low(id, t) (sitting, crouching or ducking then) }
  */
 export const secs = t => String(Math.round(t * 10) / 10);
 const snap = (ctx, t) => (ctx.fps ? Math.round(t * ctx.fps) / ctx.fps : t); /* every time is a whole frame before it is said, so the same one reads the same everywhere */
@@ -283,7 +283,7 @@ function pairNode(ctx, ps) {
   const face = x => ps.map((p, j) => ({ op: 'face', eyes: true, id: p.id, at: x || ps[1 - j].id }));
   /* a pose has a time, as for one person; not chosen: the playhead, for that is what is on the screen */
   const now = ctx.T > 0.05 ? Math.min(ctx.T, Math.max(0, ctx.end - 0.3)) : 0;
-  const pose = (k, say) => timed(ctx, { acts: [], path: null }, t => { const s = snap(ctx, t == null ? now : t); return { say: a.name + ' and ' + b.name + ' ' + say + ' ' + at(s), when: at(s), steps: ps.map(p => ({ op: 'pose', id: p.id, pose: k, t: s })) }; }, false, t => k === 'stand' || ps.every(p => ctx.can(p.id, k, t)), { t: now, label: 'At the playhead' });
+  const pose = (k, say) => timed(ctx, { acts: [], path: null }, t => { const s = snap(ctx, t == null ? now : t); return { say: a.name + ' and ' + b.name + ' ' + say + ' ' + at(s), when: at(s), steps: ps.map(p => ({ op: 'pose', id: p.id, pose: k, t: s })) }; }, false, t => ps.every(p => ctx.can(p.id, k, t)), { t: now, label: 'At the playhead' });
   return node('pair', '2 people', { tok: '2 people', lead: 'What should they do?', typed: true, kids: () => [
     node('dialogue', 'Talk to each other', { icon: 'talk', words: 'conversation dialogue' }),
     node('together', 'Walk together…', { icon: 'walk', tok: 'walk together', lead: 'Where to?', kids: () =>
@@ -293,7 +293,10 @@ function pairNode(ctx, ps) {
     node('face', 'Look at…', { lead: 'At who or what?', kids: () => [node('camera', 'The camera', { icon: 'i:camera', done: both('look at the camera', face('camera')) }),
       ...ctx.items.filter(o => !ids.includes(o.id)).map(o => item(o, { done: both('look at ' + o.name, face(o.id)) }))] }),
     frameBoth(ctx, ps),
-    node('stand', 'Stand up', pose('stand', 'stand up')),
+    node('stand', 'Stand up', timed(ctx, { acts: [], path: null }, t => { /* only who sits or is down then: somebody else's walk goes on */
+      const s = snap(ctx, t == null ? now : t), low = ps.filter(p => ctx.low(p.id, s)), who = low.length ? low : ps;
+      return { say: who.map(p => p.name).join(' and ') + (who.length > 1 ? ' stand up ' : ' stands up ') + at(s), when: at(s), steps: who.map(p => ({ op: 'pose', id: p.id, pose: 'stand', t: s, up: true })) };
+    }, false, () => true, { t: now, label: 'At the playhead' })),
     node('same', 'Same pose…', { icon: 'stand', lead: 'Which pose?', kids: () => [['wave', 'Wave'], ['talk', 'Talk'], ['point', 'Point'], ...POSES.slice(1)].map(([k, label]) => node(k, label, pose(k, label.toLowerCase()))) })
   ] });
 }
@@ -313,7 +316,7 @@ function actionRows(ctx, picks) {
   const form = (who, verb, rows, say, steps) => ({ picks, tokens: [{ text: who, i: 0 }, { text: verb, i: 1 }], lead: '', options: [], rows, done: { say, steps } });
   const row = (title, values, key, make) => [title, values.map(([v, text, spot]) => [text, make(v), key === v, spot])];
   if (root === 'pair' && action === 'dialogue' && pair.length === 2) {
-    const [a, b] = pair, mode = one || (pair.every(p => p.seated) ? 'sit' : 'stand'), camera = two || 'two', where = ctx.path ? three || ctx.half : 'whole', t = mode !== 'walk' && pair.some(p => p.timed) ? snap(ctx, ctx.T) : 0; /* (with something of their own in the shot: from the playhead on; else all through) */
+    const [a, b] = pair, from = pair.some(p => p.timed) ? snap(ctx, ctx.T) : 0, mode = one || (pair.every(p => ctx.sits(p.id, from)) ? 'sit' : 'stand'), camera = two || 'two', where = ctx.path ? three || ctx.half : 'whole', t = mode !== 'walk' ? from : 0; /* (with something of their own in the shot: from the playhead on; else all through) */
     const who = a.name + ' and ' + b.name, verb = 'talk to each other, ' + ({ stand: 'standing', sit: 'sitting', walk: 'walking' })[mode] + (t > 0.05 ? ', ' + at(t) : '') + (camera === 'all' ? ', as 3 shots' : '');
     const to = (m, c, w) => [root, action, m, c, w];
     return form(who, verb, [
