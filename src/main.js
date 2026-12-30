@@ -5573,13 +5573,15 @@ const vpEl = $('#vp');
    mouse, wheel and fly keys steer. */
 let layout = pref('layout'), pane = 'work';
 const splitOn = () => layout === 'split' && view !== 'camera';
+/* a low split view: What do you want to do? stands in the build half, so the picture keeps the height of its own half */
+const boxBeside = h => splitOn() && h < 560 && askRoomOn();
 const camPane = () => view === 'camera' || (splitOn() && pane === 'cam');
 /* the mouse, the wheel and W A S D Q E steer the shot camera: over the camera picture, and anywhere while a move is recorded (also from the build view) */
 const steersCam = () => camPane() || !!rec;
 /* the shot's frame inside a region, letterboxed to the aspect: whole window in Camera view, the right half in split view */
 function camRectIn(r, split) {
   const ar = arOf(state.settings.aspect), m = split ? clamp((r.w - 320) / 2, 1, 14) : 28, top = split ? 34 : 20;
-  const foot = lineOn() ? 0 : askRoomOn() ? Math.max(ASK_FOOT, ask.h ? ask.h + 20 : 0) : 0; /* the box's room under the picture */
+  const foot = lineOn() || (split && boxBeside(r.h)) ? 0 : askRoomOn() ? Math.max(r.h < 560 && ask.h ? 0 : ASK_FOOT, ask.h ? ask.h + 20 : 0) : 0; /* the box's room under the picture */
   let rw = r.w - 2 * m, rh = rw / ar;
   if (rh > r.h - 2 * m - top - foot) { rh = r.h - 2 * m - top - foot; rw = rh * ar; }
   return { x: Math.round(r.x + (r.w - rw) / 2), y: Math.round(r.y + (r.h - foot - rh) / 2 + (split ? 12 : 8) + (foot && !split ? 14 : 0)), w: Math.round(rw), h: Math.round(rh) };
@@ -6997,7 +6999,7 @@ function syncFold() {
   if (!narrow) peekRight = false;
   if (!split || app.clientWidth >= 1280) peekLeft = false;
   const right = (narrow || peekLeft) && !peekRight, left = leftFold || (!peekLeft && split && app.clientWidth < (right ? 1120 : 1280));
-  app.classList.toggle('pathSplit', split && lineOn());
+  app.classList.toggle('pathSplit', split && lineOn()); app.classList.toggle('askSplit', boxBeside(vpEl.clientHeight));
   const strip = $('#rightStrip'), close = $('#rightClose');
   if (strip.hidden === right) strip.hidden = !right;
   if (close.hidden !== !peekRight) close.hidden = !peekRight;
@@ -7426,7 +7428,7 @@ function startPaintPick(o) {
 function selectRow(label, options, get, set) {
   const s = h('select', { class: 'grow' }, options.map(([v, l]) => h('option', { value: v }, l)));
   s.value = get(); s.addEventListener('change', () => set(s.value));
-  return h('div', { class: 'row' }, h('label', null, label), s);
+  s.setAttribute('aria-label', label); return h('div', { class: 'row' }, h('label', null, label), s);
 }
 function check(label, get, set, title) {
   const c = h('input', { type: 'checkbox' }); c.checked = !!get();
@@ -7509,9 +7511,10 @@ function renderProps() {
   peekHide();
   renderPropsInner();
   if (!boxOffers() && !isStill() && !practicing && selected !== 'export') {
-    $('#props').append(h('button', { class: 'morerow', onclick: () => {
+    const all = h('button', { class: 'morerow', onclick: () => {
       onceBox = onceKey(); askTick(); ask.ui.open(); ask.ui.focus();
-    } }, 'All actions…'));
+    } }, 'All actions…'), wait = () => { const w = boxWaits(); if ((all.dataset.tip || '') !== w) { if (w) all.dataset.tip = w; else delete all.dataset.tip; all.disabled = !!w; } };
+    wait(); live.push(wait); $('#props').append(all);
   }
   decorateSections($('#props')); if (refocus) refocus();
   if (checkFocus) { const el = $(checkFocus) || $('#props #xoCheck'); checkFocus = null; if (el) el.focus({ preventScroll: true }); }
@@ -8187,8 +8190,7 @@ function listFocus() {
   return () => { const q = [...document.querySelectorAll('#props [data-list="' + key + '"] ' + LIST_ITEMS.replace(/,/g, ',#props [data-list="' + key + '"] '))], b = text && q[n]?.textContent !== text ? q.find(x => x.textContent === text) : q[n]; if (b && b.offsetParent) b.focus({ preventScroll: true }); };
 }
 function doingNow(o, picker, gaze) {
-  const action = h('button', { class: 'nowWord', 'aria-label': 'Choose a pose at the playhead' });
-  const eyes = h('button', { class: 'nowWord', 'aria-label': 'Choose where to look' });
+  const action = h('button', { class: 'nowWord' }), eyes = h('button', { class: 'nowWord' });
   const choose = (b, menu, key) => {
     menu.dataset.list = key; menu.hidden = !(listOpen && listOpen.id === o.id && listOpen.key === key);
     const toggle = () => {
@@ -8215,7 +8217,7 @@ function doingNow(o, picker, gaze) {
       : k.move ? verb(k.move) + (o.keys.length < 2 ? ' on the spot' : '') + (k.pose === 'stand' ? '' : ', ' + verb(k.pose)) : verb(k.pose);
     putText(action, text.charAt(0).toUpperCase() + text.slice(1));
     putText(eyes, who ? 'Looks at ' + who : 'Looks ahead');
-    for (const b of [action, eyes]) if (b.dataset.tip !== b.textContent) b.dataset.tip = b.textContent;
+    for (const [b, does] of [[action, 'Choose a pose at the playhead'], [eyes, 'Choose where to look']]) if (b.dataset.tip !== b.textContent) { b.dataset.tip = b.textContent; b.setAttribute('aria-label', b.textContent + '. ' + does); } /* (read out: what it is now, then what the button does) */
   };
   refresh(); live.push(refresh);
   return sec('Doing now', choose(action, picker, 'action'), picker, choose(eyes, gaze, 'look'), gaze);
@@ -9049,7 +9051,7 @@ function fileMenuItems() {
     { id: 'export', label: 'Export\u2026', fn: () => goStep('export'), key: '3' }];
 }
 function viewMenuItems() {
-  return [{ id: 'zoom', label: 'Zoom to the selection', fn: focusSel, key: 'F', disabled: !(selected === 'camera' || selected === 'target' || views.get(selected)) },
+  return [{ id: 'zoom', label: 'Zoom to the selection', fn: focusSel, key: 'F', disabled: view === 'camera' || !(selected === 'camera' || selected === 'target' || views.get(selected)) },
     { id: 'reset', label: 'Reset view', fn: resetView, key: 'Home' }, '-',
     { id: 'from', label: 'Look from the shot camera', fn: () => { if (view !== 'editor') setView('editor'); editorViewToCam(); } },
     { id: 'place', label: 'Put the shot camera here', fn: camToEditorView, disabled: view !== 'editor' }, '-',
@@ -9187,12 +9189,9 @@ function wireMenu() {
     const k = e.key;
     e.stopPropagation(); /* while a menu is open it owns the keyboard: no other shortcut runs */
     if (!['Escape', 'ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(k)) return; /* Enter and Space press the focused item */
+    if (k === 'Tab' && ['bViewMenu', 'bHelp'].includes(menuBtn?.id)) { hideMenu(true); return; } /* back on its button, and the browser's own Tab goes on from there */
     e.preventDefault();
-    if (k === 'Escape' || (k === 'Tab' && !['bViewMenu', 'bHelp'].includes(menuBtn?.id))) { hideMenu(true); return; }
-    if (k === 'Tab') {
-      const items = [...m.querySelectorAll('button:not(:disabled)')], j = items.indexOf(document.activeElement);
-      items[j < 0 ? (e.shiftKey ? items.length - 1 : 0) : (j + (e.shiftKey ? -1 : 1) + items.length) % items.length]?.focus(); return;
-    }
+    if (k === 'Escape' || k === 'Tab') { hideMenu(true); return; }
     const bs = [...m.querySelectorAll('button:not(:disabled)')]; if (!bs.length) return;
     let i = bs.indexOf(document.activeElement);
     i = k === 'Home' ? 0 : k === 'End' ? bs.length - 1 : k === 'ArrowDown' ? (i + 1) % bs.length : (i <= 0 ? bs.length - 1 : i - 1);
@@ -10468,7 +10467,7 @@ function showsAngle(A, e) {
 let angleSeen = '', angleAside = ''; /* the angle the panel has taken its two people from; the one put aside there for another person */
 const angleKey = A => camShot() + '|' + JSON.stringify(A);
 function otsOn() {
-  const A = rig().over; if (!A || ![A.face, A.near].every(id => cast().some(o => o.id === id))) return false; const k = angleKey(A); if (k === angleAside) return false;
+  const A = rig().over; if (!A || ![A.face, A.near].every(id => cast().some(o => o.id === id))) { angleSeen = ''; return false; } const k = angleKey(A); if (k === angleAside) return false;
   if (k !== angleSeen) { angleSeen = k; angleAside = ''; shotPerson = A.face; shoulder = A.near; propsDirty = true; }
   return true;
 }
@@ -10924,10 +10923,12 @@ function dropToFloor() {
   if (n) changed(true, true);
 }
 function focusSel() {
+  if (view === 'camera') return; /* (the shot's own picture is never moved by it) */
   let c = null, rad = 2;
   if (selected === 'camera' || selected === 'target') { c = new THREE.Vector3().fromArray(selected === 'camera' ? camState.p : camState.tg); }
   else if (selected && views.get(selected)) { const bb = new THREE.Box3().setFromObject(views.get(selected).group); const sph = bb.getBoundingSphere(new THREE.Sphere()); c = sph.center; rad = Math.max(0.6, sph.radius); }
   if (!c) return;
+  if (view === 'top') { topControls.target.set(c.x, 0, c.z); topCam.position.set(c.x, topCam.position.y, c.z); topCam.zoom = clamp(TOP_HALF / (rad * 1.6), topControls.minZoom, topControls.maxZoom); topCam.updateProjectionMatrix(); followDrop(); requestRender(); return; }
   const dir = edCam.position.clone().sub(edControls.target).normalize();
   edControls.target.copy(c); edCam.position.copy(c).addScaledVector(dir, rad * 3.2); keepPivot();
   follow.depth0 = null; follow.v0 = null; followDrop(); /* the user chose a new view: the keep-up measures its distance afresh, and a jump owed and the starting framing are dropped */
@@ -14965,6 +14966,8 @@ function tourFromDialog(modalId, kind) {
    the real control (the tour engine's light pointer: no buttons, the next click ends it and still reaches the control). ---- */
 /* the answers that are in the "What do you want to do?" box point at the choice there: what is selected starts the sentence, and the tile is lit */
 const boxOffers = () => pref('askBox') !== false;
+/* why the box can't come up just now ('': it can): it steps aside for these */
+const boxWaits = () => (rec ? 'Finish the recording first.' : lineOn() || pathMode ? 'Finish the path first.' : placing ? 'Put the new item down first.' : '');
 const inBox = (picks, k) => { ask.ui.setTab('words'); askTick(); ask.ui.open(picks); return () => ask.ui.tile(k) || $('#askBox'); };
 const SHOW_ME = {
   /* someone selected: their Draw walk path button; nobody on the stage: the person tiles */
@@ -15007,7 +15010,8 @@ function showMe(kind) {
   closeModal($('#mHelp'));
   if (practicing) endPracticeFirst(() => {});
   if (tourHandle) tourHandle.end('end');
-  if (exporting || rec) return null;
+  if (exporting) return null;
+  const wait = rec || (boxOffers() && ['walk', 'follow', 'move'].includes(kind)) ? boxWaits() : ''; if (wait) { toast(wait, null, 'bad'); return null; }
   stopLooking();
   const target = SHOW_ME[kind]();
   if (target === false) return null;
@@ -17358,7 +17362,7 @@ function askTick() {
   const line = lineOn(), up = askBoxOn() || line, tabs = askTabsOn() || !!panelSubject(), room = barRoomOn(), app = $('#app'); /* the camera path's bar stands where the box does */
   if (app.classList.contains('askroom') !== room) { app.classList.toggle('askroom', room); requestRender(); }
   if (app.classList.contains('askup') !== up) { app.classList.toggle('askup', up); requestRender(); }
-  { const hh = vpEl.clientHeight, m = view === 'camera' || splitOn() ? Math.round(clamp(hh * 0.42, 150, ASK_LIST())) + 'px' : ''; if (ask.max !== m) { ask.max = m; ask.ui.box.style.setProperty('--askmax', m || null); } } /* beside the camera picture the open list leaves it room, and scrolls */
+  { const hh = vpEl.clientHeight, m = boxBeside(hh) ? Math.min(ASK_LIST(), hh - 74) + 'px' : view === 'camera' || splitOn() ? Math.round(clamp(hh * 0.42, 150, ASK_LIST())) + 'px' : ''; if (ask.max !== m) { ask.max = m; ask.ui.box.style.setProperty('--askmax', m || null); } } /* beside the camera picture the open list leaves it room, and scrolls */
   if (app.classList.contains('asktabs') !== tabs) app.classList.toggle('asktabs', tabs);
   ask.ui.tick(); if (askAimed && ask.ui.asks() === null) askAimHover(null); /* Esc, an undo or another project under a pointer that stands still */
 }

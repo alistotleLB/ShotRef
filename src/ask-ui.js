@@ -45,7 +45,13 @@ export function createAskUI(host) {
   const rows = el('div', { id: 'askRows' });
   const box = el('div', { id: 'askBox', class: 'ov', role: 'search', 'aria-label': 'What do you want to do?' }, el('div', { id: 'askRow' }, back, badge, said, bar, moreActions, editPath, quick, find), list, rows, strip, foot);
   const tabW = el('button', { type: 'button', role: 'tab', 'data-rt': 'words', onclick: () => setTab('words') }, 'Words'), tabS = el('button', { type: 'button', role: 'tab', 'data-rt': 'settings', onclick: () => setTab('settings') }, ''), tabScene = el('button', { type: 'button', role: 'tab', 'data-rt': 'scene', onclick: () => setTab('scene') }, 'Scene');
-  const tabs = el('div', { id: 'rightTabs', class: 'tabs', role: 'tablist' }, tabW, tabS, tabScene), words = el('div', { id: 'words' });
+  const tabs = el('div', { id: 'rightTabs', class: 'tabs', role: 'tablist', 'aria-label': 'Right panel' }, tabW, tabS, tabScene), words = el('div', { id: 'words', role: 'tabpanel', 'aria-labelledby': 'rtWords' });
+  for (const [b, id, panel] of [[tabW, 'rtWords', 'words'], [tabS, 'rtSettings', 'props'], [tabScene, 'rtScene', 'props']]) { b.id = id; b.setAttribute('aria-controls', panel); }
+  host.props.setAttribute('role', 'tabpanel');
+  tabs.addEventListener('keydown', e => { /* these keys go from tab to tab, and never on to the shot's frames */
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return; e.preventDefault(); e.stopPropagation();
+    const l = [tabW, tabS, tabScene].filter(b => !b.hidden), i = l.indexOf(document.activeElement), b = l[e.key === 'Home' ? 0 : e.key === 'End' ? l.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + l.length) % l.length]; setTab(b.dataset.rt); b.focus();
+  });
 
   function setTab(k) { host.setTab(k); lastKey = ''; tick(); }
   const typed = () => input.value.trim(), keep = e => { if (!e || !e.detail) (find.hidden ? doIt : input).focus(); }; /* the keyboard stays in the box; after a click the keys go back to the scene (Space plays) */
@@ -398,7 +404,7 @@ export function createAskUI(host) {
     if (tabS.textContent !== label) { tabS.textContent = label; tabS.dataset.tip = label; tabS.setAttribute('aria-label', label); }
     const w = tabOn && k === 'words'; if (words.hidden === w) words.hidden = !w;
     if (host.props.hidden !== w) host.props.hidden = w;
-    for (const b of [tabW, tabS, tabScene]) { const s = b.dataset.rt === k; if (b.getAttribute('aria-selected') !== String(s)) { b.classList.toggle('on', s); b.setAttribute('aria-selected', String(s)); } }
+    for (const b of [tabW, tabS, tabScene]) { const s = b.dataset.rt === k; if (b.getAttribute('aria-selected') !== String(s)) { b.classList.toggle('on', s); b.setAttribute('aria-selected', String(s)); b.tabIndex = s ? 0 : -1; if (s && b !== tabW) host.props.setAttribute('aria-labelledby', b.id); } }
     const key = host.key() + '|' + on + tabOn + k; if (key === lastKey) return; const same = key.split('#')[0] === lastKey.split('#')[0]; lastKey = key; /* same: only the playhead or the view moved */
     if (on) { /* another selection starts a new sentence about it; another shot or project, or an edit: the same one, read again */
       const sub = host.subject(), pair = sub[0] === 'pair' ? JSON.stringify(host.selected()) : '';

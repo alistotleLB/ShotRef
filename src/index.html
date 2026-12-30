@@ -913,6 +913,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #askBox svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;display:block}
 #askBox svg .fl{fill:currentColor;stroke:none}
 #askBox .ic svg{width:18px;height:18px}
+#app.askSplit #askBox{left:25%;width:calc(50% - 24px)}
 #askBox.folded{padding:5px 9px}
 #askBox.folded :is(#askBack,#askSaid,#askEdit,#askQuick,#askOpts,#askFind .key){display:none}
 #askBox.folded #askFind{width:34px}
@@ -1560,7 +1561,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <li><b>Move people.</b> Select a person, pick Walk… in the box under the picture, then say where to.</li>
     <li><b>Right-click anything</b> to see what you can do with it. Choose + New for a shot (another angle) or take (another try). Right-click + New to rename the first take.</li>
     <li><b>Frame the shot.</b> Go to step 2 Frame. Drag to look around, scroll to move in or out.</li>
-    <li><b>Make the move.</b> Pick Move from the camera’s action row. Or press Set start, reframe, press Set end. Drag the time bar when Tracks is closed. Press V for Only the picture and Esc to return.</li>
+    <li><b>Make the move.</b> Select the camera, then pick Move under the picture or open its Move tab. Or press Set start, reframe, press Set end. Drag the time bar when Tracks is closed. Press V for Only the picture and Esc to return.</li>
     <li><b>Export.</b> In step 3, click <b>Export for AI</b> for one zip with the current shot’s video, prompt, first and last frames and any Real look photos the prompt names. For just the video, click Save beside Video. Change sets the size, frame rate and style.</li>
   </ol>
   <p class="note">Autosaved <span data-where>in this browser</span>. Use <b>Save</b> for a file you can reopen anywhere.</p>
@@ -1596,7 +1597,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div>Timeline</div><div>Click or drag to scrub · drag a ◆ (or a blue pose tag) to retime it · middle-click it to delete it, or right-click it for a menu</div>
     <div>Drag onto a chair, sofa or bed</div><div>Sit a person down (drag away to stand)</div>
     <div>Doing now</div><div>On a person’s tab, click a dotted action to pick an exact pose. Move the playhead first to set a pose for later. Change opens more actions. Select two people to have them talk, walk or share a shot.</div>
-    <div>All actions</div><div>Open the row below the view or press / to search. Type a time to preview it, then click Do it. If you turn off the box in Preferences under View, use All actions at the bottom of the panel.</div>
+    <div>All actions</div><div>In Video, open the row below the view or press / to search. Type a time to preview it, then click Do it. If you turn off the box in Preferences under View, use All actions at the bottom of the panel. Still has no action row: use the panel on the right.</div>
     <div>Reverse angle</div><div>In Frame, choose Shot, then Over shoulder. Choose Now the other way to add the opposite angle as a new shot.</div>
     <div>Scene</div><div>Change the light, weather or fog without losing the selection. Open View above the editor for zoom, reset, camera placement and snapping.</div>
     <div>Split view</div><div>The button next to View shows the editor and the camera side by side</div>

@@ -29380,6 +29380,8 @@ check('UX2 panels 36 37: one Fog slider and a night clock that yields to a hand 
 check('UX2 panels 53: material codes are unnamed, meaningful material names stay', async () => {
   const { partName } = await import('../src/paint.js');
   ok(['a1a1a1', '#a1a1a1', 'A1a1a', 'ff0000.001'].every(v => !partName(v)) && partName('Leather') === 'Leather', 'colour names');
+  /* a word made of a to f is a word: a colour code has a # or a digit (UX2 fix C Q17) */
+  for (const [n, want] of [['Facade', 'Facade'], ['Decade', 'Decade'], ['facade.001', 'Facade'], ['Bed', 'Bed'], ['#facade', null], ['#abc', null], ['fac4de', null], ['ffffff80', null]]) ok(partName(n) === want, n + ': ' + partName(n));
 });
 
 check('UX2 box 17 21: slim choices, live typed seconds, one click, Esc, empty and undo', async ({ open }) => {
@@ -29406,19 +29408,22 @@ check('UX2 box 27 31 35: tool names, cast first and an edit button outside a sta
 });
 check('UX2 box 19 ideas 1 3: two people talk sitting, preview then three shots, one undo and frame both', async ({ open }) => {
   const p = await askOpen(open);
-  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); const ps = S.state.objects.filter(o => o.type === 'person'); S.select(ps[0].id,'single'); S.select(ps[1].id,'toggle'); }); await settle(p, 350);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); const ps = S.state.objects.filter(o => o.type === 'person'); S.select(ps[0].id,'single'); S.newShot(); S.newShot(); S.switchShot(S.state.shots[0].id); S.select(ps[0].id,'single'); S.select(ps[1].id,'toggle'); }); /* (two shots after this one) */ await settle(p, 350);
   await askPick(p,'Talk to each other'); await p.click('#askRows button:text-is("sit")'); await p.click('#askRows button:text-is("All three, as shots")'); await settle(p, 300);
-  const count = () => p.evaluate(() => window.__shotref.state.shots?.length || 1);
-  ok(await count() === 1 && !(await p.isDisabled('[data-role=ask-do]')), 'preview: ' + await askSaid(p)); await askDoIt(p);
-  ok(await count() === 3 && await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').every(o => o.opts.seated && /talk/.test(o.opts.pose) && o.opts.lookAt)), 'seated dialogue');
-  await p.evaluate(() => window.__shotref.undo()); await settle(p, 250); ok(await count() === 1, 'one undo');
+  const count = () => p.evaluate(() => window.__shotref.state.shots?.length || 1), whole = () => p.evaluate(() => window.__shotref.projectText()).then(t => canon(JSON.parse(t).state)), order = () => p.evaluate(() => window.__shotref.state.shots.map(s => s.id));
+  const was = await order(); ok(await count() === 3 && !(await p.isDisabled('[data-role=ask-do]')), 'preview: ' + await askSaid(p)); await askEsc(p); const before = await whole();
+  await askPick(p,'Talk to each other'); await p.click('#askRows button:text-is("sit")'); await p.click('#askRows button:text-is("All three, as shots")'); await settle(p, 300); await askDoIt(p); const made = await order(), after = await whole();
+  ok(made.length === 5 && made[0] === was[0] && made[3] === was[1] && made[4] === was[2], 'the two angles come right after this shot: ' + made + ' was ' + was);
+  ok(await count() === 5 && await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').every(o => o.opts.seated && /talk/.test(o.opts.pose) && o.opts.lookAt)), 'seated dialogue');
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 250); ok(await whole() === before, 'one undo, and everything is as it was'); await p.evaluate(() => window.__shotref.redo()); await settle(p, 250); ok(await whole() === after, 'redo brings all of it back'); await p.evaluate(() => window.__shotref.undo()); await settle(p, 250);
   await askPick(p,'Frame both','Close'); ok(!await p.isDisabled('[data-role=ask-do]'), 'choose size'); await askDoIt(p); noErrors(p);
 });
 check('UX2 box 44: choose a driver or nobody before driving', async ({ open }) => {
   const p = await askOpen(open); await askLoad(p, (s,O) => { s.objects = [s.objects[0],O('auto','car','Car',0,0)]; }, 'auto');
   await askPick(p,'Drive…'); ok((await askLabels(p)).join() === 'Man 1,Nobody', 'driver first');
   await askPick(p,'Man 1','Straight ahead'); ok(!(await objOf(p,'m')).opts.seated, 'preview'); await askDoIt(p);
-  ok((await objOf(p,'m')).opts.seated === 'auto' && (await objOf(p,'auto')).keys.length >= 2, 'driving'); noErrors(p);
+  ok((await objOf(p,'m')).opts.seated === 'auto' && (await objOf(p,'auto')).keys.length >= 2, 'driving'); const seat = await p.evaluate(() => { const S = window.__shotref, end = S.state.objects.find(o => o.id === 'auto').keys.slice(-1)[0].t; return [0, end].map(t => { const m = S.state.objects.find(o => o.id === 'm'), c = S.shownObj('auto', t), a = S.shownObj('m', t), y = -c.r[1] * Math.PI / 180, dx = a.p[0] - c.p[0], dz = a.p[2] - c.p[2]; return { pose: S.poseAt(m, t), x: dx * Math.cos(y) + dz * Math.sin(y), z: -dx * Math.sin(y) + dz * Math.cos(y) }; }); });
+  ok(seat.every(q => q.pose === 'drive' && q.x > 0.2 && q.x < 0.6 && Math.abs(q.z) < 0.8), 'at the wheel, front left, from start to end: ' + JSON.stringify(seat)); noErrors(p);
 });
 check('UX2 box idea 5: enter from picture left, Cancel or keep a path', async ({ open }) => {
   const p = await askOpen(open); await askPick(p,'Enter…'); ok(await p.isVisible('#askRows') && !(await objOf(p,'w')).keys.length, 'only preview'); await askEsc(p);
@@ -29457,8 +29462,8 @@ check('UX2 view 29: item tools avoid names and the camera picture', async ({ ope
   await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.filter(o => o.type === 'person')[1].id,'toggle'); }); await settle(p, 300); ok(await checkBar(), 'pair'); noErrors(p);
 });
 check('UX2 view 30 32: View by keyboard, Preferences directly, Help has the demo', async ({ open }) => {
-  const p = await open(); await settle(p, 300); await p.focus('#bViewMenu'); await p.keyboard.press('Enter'); await p.keyboard.press('Tab');
-  ok(await p.evaluate(() => document.activeElement.dataset.cmd === 'reset'), 'first item that works (nothing is selected, so nothing to zoom to)'); await p.keyboard.press('Escape');
+  const p = await open(); await settle(p, 300); await p.focus('#bViewMenu'); await p.keyboard.press('Enter'); await p.keyboard.press('Home');
+  ok(await p.evaluate(() => document.activeElement.dataset.cmd === 'reset'), 'first item that works (nothing is selected, so nothing to zoom to)'); await p.keyboard.press('Escape'); /* (reached with the arrows: Tab leaves the menu, UX2 fix C Q11) */
   ok(await p.evaluate(() => document.activeElement.id === 'bViewMenu'), 'returns');
   await menuCmd(p,'#bViewMenu','snap'); await p.click('#bViewMenu'); ok(await p.getAttribute('#ctxMenu [data-cmd=snap]', 'aria-checked') === 'true', 'snap'); await p.keyboard.press('Escape');
   await p.click('#bMenu'); ok(await p.isVisible('#mSettings') && await p.innerText('#mSettingsT') === 'Preferences', 'direct'); await p.keyboard.press('Escape');
@@ -29489,7 +29494,9 @@ check('UX2 idea 6: framing from the box, a changed frame and a missing person', 
   ok(!await p.isVisible('#bReverse'), 'picking a new face is not a committed reverse');
   await cam2Size(p,'Over shoulder'); ok(await p.isVisible('#bReverse'),'new pair committed');
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o=>o.id==='m').visible=false; S.changed(true,true); });
-  await settle(p,350); ok(!await p.isVisible('#bReverse'),'no hidden partner'); noErrors(p);
+  await settle(p,350); ok(!await p.isVisible('#bReverse'),'no hidden partner');
+  await p.click('#bUndo'); await settle(p, 350); ok(await p.isVisible('#bReverse'), 'shown again'); await p.evaluate(() => { document.activeElement.blur(); window.__shotref.select('w', 'single'); }); await p.keyboard.press('Delete'); await settle(p, 350);
+  ok(await objOf(p, 'w') === null && !await p.isVisible('#bReverse'), 'somebody deleted'); await p.click('#bUndo'); await settle(p, 350); ok(await p.isVisible('#bReverse'), 'and back with undo'); noErrors(p);
 });
 
 check('UX2 box 19: same pose lists complete choices, walk side by side and a pending preview stays up', async ({ open }) => {
@@ -29735,7 +29742,7 @@ check('UX2 fix B 1: the other angle is sharp on the person it is about, also in 
   }
   /* a focus change between the two that is under way: the one the new shot is about */
   await p.evaluate(([a, b]) => { const S = window.__shotref, c = S.state.camera; c.focusOn = a; c.pulls = [{ from: a, to: b, t: 0, d: 4 }]; S.changed(true, true); S.setT(1); S.cam2.frameShot('ots', a); }, ids); await settle(p, 400); await p.click('#bReverse'); await settle(p, 400);
-  ok(await p.evaluate(b => window.__shotref.state.camera.focusOn === b, ids[1]), 'halfway through a focus change'); await fixUndo(p);
+  { const f = await p.evaluate(b => { const S = window.__shotref; return { on: S.state.camera.focusOn, at: S.focus.at(S.T), face: S.focus.at(S.T, b), drawn: S.focus.drawn(S.T) }; }, ids[1]); ok(f.on === ids[1] && Math.abs(f.at - f.face) < 0.01 && Math.abs(f.drawn - f.face) < 0.01, 'halfway through a focus change: ' + JSON.stringify(f)); } await fixUndo(p);
   await p.evaluate(([a, b]) => { const S = window.__shotref, c = S.state.camera; delete c.pulls; c.focusOn = a; S.changed(true, true); S.setT(0); S.setView('editor'); S.select(a, 'single'); S.select(b, 'toggle'); }, ids); await settle(p, 300);
   await askPick(p, 'Talk to each other'); await fixRow(p, 'All three, as shots'); await askDoIt(p);
   const l = await p.evaluate(() => { const S = window.__shotref; return S.state.shots.map(s => (s.id === S.state.shotId ? S.state.camera : s.camera).focusOn); }); ok(l.join() === [ids[0], ids[1], ids[0]].join(), 'three shots: ' + l + ' / ' + ids); noErrors(p);
@@ -29798,7 +29805,7 @@ check('UX2 fix B 8: whoever can\u2019t drive or enter now is shown with the reas
 });
 check('UX2 fix B 9: the pose list stays open while poses are tried, and the keys stay on the button that was picked', async ({ open }) => {
   const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); await settle(p, 250);
-  const list = () => p.isVisible('#props .poseChoices'), word = '#props [aria-label="Choose a pose at the playhead"]', button = l => '#props .poseChoices .posegrid button:text-is("' + l + '")', pick = l => p.click(button(l)).then(() => settle(p, 300)), pose = async () => (await objOf(p, 'w')).opts.pose;
+  const list = () => p.isVisible('#props .poseChoices'), word = '#props [aria-label$="Choose a pose at the playhead"]', button = l => '#props .poseChoices .posegrid button:text-is("' + l + '")', pick = l => p.click(button(l)).then(() => settle(p, 300)), pose = async () => (await objOf(p, 'w')).opts.pose;
   await p.click(word); for (const [l, k] of [['Wave', 'wave'], ['Crouch', 'crouch'], ['Arms folded', 'folded']]) { await pick(l); ok(await list() && await pose() === k, l + ' ' + await pose()); }
   await p.keyboard.press('Tab'); await p.focus(button('Point')); await p.keyboard.press('Enter'); await settle(p, 300); const on = () => p.evaluate(() => document.activeElement.textContent.slice(0, 20));
   ok(await on() === 'Point' && await pose() === 'point', 'focus: ' + await on()); await p.keyboard.press('Tab'); ok(await p.evaluate(() => !!document.activeElement.closest('.poseChoices')), 'Tab goes on from there: ' + await on());
@@ -29956,6 +29963,39 @@ check('UX2 fix C Q6: people who are hidden are no shoulder, no face and no choic
   await cam2Size(p, 'Over shoulder'); let o = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(0); return { over: S.state.camera.over, x: c.p[0], z: c.p[2] }; }); ok(o.over && [o.over.face, o.over.near].sort().join() === 'm,w', 'over: ' + JSON.stringify(o));
   await p.evaluate(() => { const S = window.__shotref, h = S.history.at; S.state.objects.find(o => o.id === 'm').visible = false; S.changed(true, true); S.select('camera', 'single'); }); await settle(p, 300); const n = (await cam2Now(p)).n; await cam2Size(p, 'Two-shot'); const c = await cam2Now(p); ok(c.n === n && c.toast === 'Show a second person for this shot', 'one left: ' + c.toast);
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.id === 'w').visible = false; S.changed(true, true); }); await settle(p, 300); ok(/Show a person to use shot sizes/.test(await p.textContent('#props')), 'nobody left'); noErrors(p);
+});
+check('UX2 fix C Q8: a low split view with Tracks open: the box stands in the build half and the picture keeps the height of its own', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1100, height: 600 }); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setPref('askBox', true); S.setView('editor'); S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); S.tour.setTracks('open'); }); await p.click('#bSplit'); await settle(p, 500);
+  const at = () => p.evaluate(() => { const c = document.querySelector('#c').getBoundingClientRect(), b = document.querySelector('#askBox').getBoundingClientRect(), f = document.querySelector('#camFrame').getBoundingClientRect(); return { h: c.height, half: c.left + c.width / 2, box: [b.left, b.right, b.top - c.top, b.height], w: f.width, ph: f.height, end: f.bottom - c.top }; });
+  const good = (r, what) => ok(r.box[3] > 30 && r.box[1] <= r.half + 1 && r.box[2] >= 0 && r.w > (r.half - 44) * 0.75 && r.end <= r.h, what + ': ' + JSON.stringify(r));
+  good(await at(), 'folded'); await openActions(p); good(await at(), 'open'); await p.click('#askOpts .more'); await settle(p, 300); good(await at(), 'with every action'); await askEsc(p); await askPick(p, 'Walk\u2026'); good(await at(), 'an action'); await askEsc(p);
+  await p.setViewportSize({ width: 1440, height: 900 }); await settle(p, 400); const r = await at(); ok(r.box[1] > r.half && r.end <= r.box[2], 'a tall window as before: ' + JSON.stringify(r)); noErrors(p);
+});
+check('UX2 fix C Q9: while a path is drawn or edited or a move is recorded, All actions and Show me say why they wait instead of opening a box nobody sees', async ({ open }) => {
+  const p = await cam2Open(open, { keys: cam2Keys() }, 'move'); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); await settle(p, 400);
+  const all = () => p.evaluate(() => { const b = document.querySelector('#props .morerow'); return b ? [b.disabled, b.dataset.tip || ''] : null; }), S = fn => p.evaluate(fn).then(() => settle(p, 350));
+  ok(!(await all())[0], 'on at first'); await S(() => { const S = window.__shotref; S.setView('editor'); S.line.open(); }); let a = await all(); ok(a[0] && /path/.test(a[1]), 'editing the path: ' + a);
+  await p.evaluate(() => window.__shotref.setPref('askBox', true)); await settle(p, 300); for (const k of ['move', 'follow']) { await p.evaluate(k => window.__shotref.tour.showMe(k), k); await settle(p, 300); const t = await p.evaluate(() => [document.querySelector('#askBox').hidden && window.__shotref.tour.active(), document.querySelector('#toast').textContent]); ok(!t[0] && (/path/.test(t[1]) || await p.isVisible('#askBox')), k + ': ' + t); }
+  await p.keyboard.press('Escape'); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.select('camera', 'single'); }); await S(() => window.__shotref.startRecord()); a = await all(); ok(!a || (a[0] && /recording/.test(a[1])), 'recording: ' + a);
+  await p.keyboard.press('Escape'); await settle(p, 400); a = await all(); ok(a && !a[0], 'on again: ' + a); await p.click('#props .morerow'); await settle(p, 300); ok(await p.isVisible('#askBox'), 'and it opens'); noErrors(p);
+});
+check('UX2 fix C Q10: Zoom to the selection zooms the view that is showing, Top too, also in a split view; in the camera view nothing moves unseen', async ({ open }) => {
+  const p = await cam2Open(open); const at = () => p.evaluate(() => { const S = window.__shotref; return { top: S.topTarget(), zoom: S.topZoom(), ed: [].concat(S.editCamPos()) }; });
+  for (const split of [false, true]) { if (split) await p.click('#bSplit'); await p.evaluate(() => { const S = window.__shotref; S.setView('top'); S.select('car', 'single'); S.setT(0); }); await settle(p, 350);
+    const a = await at(); await p.click('#bViewMenu'); await p.click('#ctxMenu [data-cmd=zoom]'); await settle(p, 350); const b = await at(); ok(cam2Dist([b.top[0], b.top[2]], [-4, -5]) < 0.4 && b.zoom > a.zoom * 1.2 && cam2Dist(a.ed, b.ed) < 1e-6, (split ? 'split: ' : 'top: ') + JSON.stringify([a, b]));
+    await p.evaluate(() => { const S = window.__shotref; S.frameEditorView(); S.setView('editor'); }); await settle(p, 300); const c = await at(); await p.keyboard.press('f'); await settle(p, 300); const d = await at(); ok(cam2Dist(c.ed, d.ed) > 0.5 && d.zoom === c.zoom, 'the editor: ' + JSON.stringify([c, d])); }
+  await p.click('#bSplit'); await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 300); const c = await at(), was = (await cam2Now(p)).e; await p.keyboard.press('f'); await settle(p, 300); ok(canon(await at()) === canon(c) && canon((await cam2Now(p)).e) === canon(was), 'the camera view: nothing out of sight moves'); noErrors(p);
+});
+check('UX2 fix C Q11: the arrow keys, Home and End go through the right panel\u2019s tabs, not through the shot; each tab names its panel; Tab leaves the View and Help menus', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.setT(1)); await p.focus('#rightTabs [aria-selected=true]'); const now = () => p.evaluate(() => { const e = document.activeElement, w = document.getElementById(e.getAttribute('aria-controls')); return { k: e.dataset.rt, on: e.getAttribute('aria-selected'), T: window.__shotref.T, panel: !!w && !w.hidden && w.getAttribute('role') === 'tabpanel' && w.getAttribute('aria-labelledby') === e.id, stops: document.querySelectorAll('#rightTabs [role=tab][tabindex="0"]').length }; });
+  for (const [key, want] of [['ArrowRight', 'settings'], ['ArrowRight', 'scene'], ['ArrowRight', 'words'], ['ArrowLeft', 'scene'], ['Home', 'words'], ['End', 'scene']]) { await p.keyboard.press(key); await settle(p, 200); const r = await now(); ok(r.k === want && r.on === 'true' && r.panel && r.stops === 1 && Math.abs(r.T - 1) < 0.001, key + ': ' + JSON.stringify(r)); }
+  for (const id of ['bViewMenu', 'bHelp']) { await p.focus('#' + id); await p.keyboard.press('Enter'); await settle(p, 150); ok(await p.isVisible('#ctxMenu button'), id + ' opens'); await p.keyboard.press('Tab'); await settle(p, 150); const r = await p.evaluate(id => { const e = document.activeElement, b = document.getElementById(id); return { shut: !document.querySelector('#ctxMenu button'), after: !!(b.compareDocumentPosition(e) & 4), id: e.id }; }, id); ok(r.shut && r.after && r.id !== id, id + ', Tab: ' + JSON.stringify(r)); } noErrors(p);
+});
+check('UX2 fix C Q12: the buttons of Doing now are read out with what they show now, and the open look list has a name', async ({ open }) => {
+  const p = await askOpen(open); await layoutTab(p, 'settings'); const names = () => p.$$eval('#props .doing .nowWord', l => l.map(b => [b.textContent, b.getAttribute('aria-label')])); const good = l => l.length === 2 && l.every(([t, a]) => t && a.startsWith(t) && a.length > t.length + 5);
+  let l = await names(); ok(good(l), 'names: ' + JSON.stringify(l)); await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(o => o.id === 'w'); o.opts.pose = 'wave'; o.opts.lookAt = 'm'; S.changed(true, true); }); await settle(p, 300); const m = await names(); ok(good(m) && m[0][0] !== l[0][0] && m[1][0] !== l[1][0], 'after a change: ' + JSON.stringify(m));
+  await p.locator('#props .doing .nowWord').nth(1).click(); await settle(p, 200); ok(await p.evaluate(() => { const s = document.querySelector('#props [data-list=look] select'); return s && ((s.labels && s.labels.length > 0) || !!s.getAttribute('aria-label')); }), 'the look list'); noErrors(p);
 });
 check('UX2 fix B look: the closed box line shows each action with its word, as many as fit, and the rest behind All actions', async ({ open }) => {
   const p = await fixCafe(open, [0]), seen = {};
