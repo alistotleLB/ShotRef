@@ -6952,7 +6952,7 @@ check('one main button: Group, Copy prompt and a tree\'s Draw path are plain; a 
   await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[0].id); }); await settle(p, 300);
   const person = await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => /Draw walk path/.test(x.textContent)); return b ? b.classList.contains('primary') : null; });
   ok(person === true, 'a person\'s Draw walk path is not the main button');
-  ok(await head() === false, 'a person\'s Move & face is folded');
+  ok(await head() === true, 'UX2 (16): a person\'s Move & face starts folded, under Appearance, Doing now and Position');
   await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects[1].id, 'toggle'); }); await settle(p, 300);
   const grp = await p.evaluate(() => { const b = [...document.querySelectorAll('#props button')].find(x => x.textContent.trim() === 'Group'); return b ? b.classList.contains('primary') : null; });
   ok(grp === false, 'Group is ' + (grp === null ? 'missing' : 'primary'));
@@ -19711,7 +19711,8 @@ check('UX 1.13: Change shows Starts at / Ends at; Stretch to whole shot; a late 
   const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(x => x.type === 'person'); o.keys = []; S.changed(true, true); const c = S.evalObj(o, 0).p; S.drawPath(o.id, [[c[0], c[2] + 2]], false, 'new'); S.select(o.id); return o.id; });
   await settle(p, 300);
   const keys = () => p.evaluate(id => window.__shotref.state.objects.find(x => x.id === id).keys.map(k => k.t), id);
-  await p.evaluate(() => [...document.querySelectorAll('#props button')].find(b => b.textContent === 'Change').click()); await settle(p, 200);
+  /* UX2 (15): Doing now has Change buttons of its own; this one is the path's, under Move & face */
+  await p.evaluate(() => [...document.querySelectorAll('#props button:not([data-change])')].find(b => b.textContent === 'Change').click()); await settle(p, 200);
   const rows = await p.evaluate(() => [...document.querySelectorAll('#props .row label')].map(l => l.textContent));
   ok(rows.includes('Starts at') && rows.includes('Ends at'), 'Change did not show the fields: ' + rows.join('|'));
   await p.evaluate(() => { const r = [...document.querySelectorAll('#props .row')].find(x => x.querySelector('label') && x.querySelector('label').textContent === 'Ends at'), i = r.querySelector('input'); i.value = '4'; i.dispatchEvent(new Event('change')); });
