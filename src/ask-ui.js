@@ -280,7 +280,8 @@ export function createAskUI(host) {
   function whenRow() {
     const w = times(), own = picks.length > now.when.base.length && w.b != null, at0 = o => { const m = /^t:([\d.]+)/.exec(o.picks[o.picks.length - 1]); return m ? +m[1] : null; }, on = opts.some(o => o.sel) ? null : opts.find(o => at0(o) != null && Math.abs(at0(o) - w.a) < 0.03);
     const start = o => { const t = at0(o); if (!own || t == null || t + 0.3 > now.when.end) set(o.picks, rest); else setWhen(t, Math.min(now.when.end, t + w.b - w.a)); }; /* another start keeps the length they gave it */
-    const seats = now.seats ? [el('span', { class: 'seats', role: 'group', 'aria-label': 'Which seat' }, el('span', { class: 'num' }, 'Seat'), ...now.seats.map(o => el('button', { type: 'button', class: 'pre' + (o.sel ? ' sel' : ''), disabled: !!o.off, title: o.off ? 'Somebody sits there' : null, 'aria-pressed': String(!!o.sel), onclick: e => { set(o.picks, rest); if (!e.detail) doIt.focus(); } }, o.label))), el('i', { class: 'brk' })] : [];
+    const row = (l, name, group, off) => (l ? [el('span', { class: 'seats', role: 'group', 'aria-label': group }, el('span', { class: 'num' }, name), ...l.map(o => el('button', { type: 'button', class: 'pre' + (o.sel ? ' sel' : ''), disabled: !!o.off, title: o.off ? off || o.off : null, 'aria-pressed': String(!!o.sel), onclick: e => { set(o.picks, rest); if (!e.detail) doIt.focus(); } }, o.label))), el('i', { class: 'brk' })] : []);
+    const seats = [...row(now.seats, 'Seat', 'Which seat', 'Somebody sits there'), ...row(now.crew, 'Driver', 'Who drives')];
     return [...seats, ...opts.map(o => { const is = o.sel || o === on; return el('button', { type: 'button', class: 'pre' + (is ? ' sel' : ''), 'aria-pressed': String(!!is), onclick: e => { start(o); if (!e.detail) doIt.focus(); } }, o.label); }),
       w.b != null ? el('span', { class: 'span' }, numField(w.a, w.sit ? w.sit + ' at' : 'to', v => setWhen(v, w.sit && (!own || v > w.b - 0.5) ? v + w.b - w.a : Math.max(v + 0.2, w.b)), w.sit ? 'Leaves at, seconds' : 'Starts at, seconds', w.sit ? 'Leaves at' : ''), numField(w.b, 's', v => setWhen(w.sit && !own ? v : Math.min(w.a, v - 0.2), w.sit && !own ? null : v), w.sit ? cap(w.sit) + ' at, seconds' : 'Ends at, seconds')) : numField(w.a, 's', v => setWhen(v, null), 'Starts at, seconds')];
   }
@@ -288,7 +289,7 @@ export function createAskUI(host) {
   const wordsOf = l => { const s = l.parts.map(p => p.text || p).join(''); return l.hold ? s.replace(/, looking at .*$/, '') : s; };
   function paintStrip() {
     if (strip.hidden || !now || !now.when || !now.done) return;
-    const w = times(), end = now.when.end, pct = t => Math.max(0, Math.min(100, t / end * 100)) + '%', key = l => l.t0 + '|' + l.t1 + '|' + wordsOf(l);
+    const w = times(), end = now.when.end, pct = t => Math.max(0, Math.min(100, t / end * 100)) + '%', key = l => l.id + '|' + l.t0 + '|' + l.t1 + '|' + wordsOf(l);
     const lines = shown && shown.lines, txt = wordsOf, old = host.lines(), was = new Set(old.map(key)), had = new Set(old.map(l => l.id + txt(l))), fresh = l => !was.has(key(l)) && (Math.abs(l.t0 - w.a) < 0.05 || !had.has(l.id + txt(l))), /* something she did already, only cut short, is not new */ mineOf = id => (lines ? lines.filter(l => l.id === id) : []);
     const ids = [...new Set(now.done.steps.filter(x => ['walk', 'sit', 'pose'].includes(x.op)).map(x => x.id))], two = ids.length > 1; /* two people at once: a row each, with their names */
     /* getting into or out of a vehicle takes its own time: its own block, cut out of the start of the line it belongs to */
