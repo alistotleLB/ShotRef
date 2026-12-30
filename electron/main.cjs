@@ -400,6 +400,7 @@ function buildMenu() {
     { label: 'Help', submenu: [
       { label: 'How do I…', click: () => send('shotref:menu', 'help') }, /* the Help window, on its How do I... tab (TOUR_COPY.howTo.tab) */
       /* the same labels as TOUR_COPY.menu in src/tour-copy.js (this file cannot import the page's ES module) */
+      { label: 'What ShotRef does', click: () => send('shotref:menu', 'slides') }, /* the first-start slides again */
       { label: 'Take the quick tour', click: () => send('shotref:menu', 'tour-basic') },
       /* the hands-on tour is switched off for now (see handsTourOn in src/main.js): set HANDS_TOUR to true here as well to bring it back */
       { label: 'Try it hands-on', visible: HANDS_TOUR, click: () => send('shotref:menu', 'tour-hands') },

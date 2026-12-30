@@ -34,6 +34,7 @@ import { keySavedWords, keyKeeping } from './ai/key-field.js';
 import { verCmp, cleanNotes, foldGeneral, GENERAL_LINE } from '../electron/notes.cjs';
 import { AI_MODELS, AI_DEFAULT_MODEL, aiModelNow } from './ai/models.js';
 import { hasFeature, parityProblems } from './features.js';
+import { createSlides, SLIDE_SETS } from './slides.js';
 import { createAssistantUI } from './assistant-ui.js';
 import { createAskUI, tabKeys } from './ask-ui.js';
 import { boardPlan, boardPose, armReach, aroundBox } from './board.js';
@@ -41,7 +42,7 @@ import { ASK_ICONS } from './ask-icons.js';
 import { askAt, askFind, askSubject, SAYS, POSE_NAMES, MOVE_NAMES, CAM_SAYS, theirs, secs } from './ask.js';
 import { createFindModel } from './find-model.js';
 import * as ROUTE from './ai/route.js';
-import { TEMPLATES, fillTemplate, isTemplate, templatePicTime } from './templates.js';
+import { TEMPLATES, fillTemplate, SLIDE_WALK, isTemplate, templatePicTime } from './templates.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
 import { createDofKit, lensBlur, lensSamples, lensPoints, fillScale, ANAMORPHIC } from './dof.js';
 import { analyzeTexture, paintTexture, partName, hexDist, PAINT_SIZE, PAINT_SMALL } from './paint.js';
@@ -9066,6 +9067,7 @@ function viewMenuItems() {
 }
 function helpMenuItems() {
   return [{ id: 'help', label: TOUR_COPY.menu.how, fn: () => openModal('mHelp'), key: '?' }, /* (the Help window, open on How do I…) */
+    { id: 'slides', label: TOUR_COPY.menu.slides, fn: () => openSlides() },
     { id: 'tour-basic', label: TOUR_COPY.menu.quick, check: !!getPref('tourBasicDone', false), fn: () => startTour('basic') },
     ...(handsTourOn() ? [{ id: 'tour-hands', label: TOUR_COPY.menu.hands, check: !!getPref('tourHandsDone', false), fn: () => startTour('hands') }] : []),
     { id: 'demo', label: TOUR_COPY.menu.demo, fn: () => openDemo() }, '-',
@@ -11037,7 +11039,7 @@ function asidePic(c, t) {
     return r.domElement.toDataURL('image/jpeg', 0.8);
   });
 }
-/* the moment a card's picture shows, and its clip starts from */
+/* the moment a card's picture shows */
 const setPicTime = kind => isMine(kind) ? (myTpl(kind) || {}).at || 0 : kind === 'demo' ? 12 : templatePicTime(kind);
 /* (one of the person's own brings its picture with it: made when it was saved or added) */
 function renderStarterPic(kind) {
@@ -11045,6 +11047,48 @@ function renderStarterPic(kind) {
   const c = asideSet(kind), url = asidePic(c, setPicTime(kind)); asideDrop(c);
   return url;
 }
+/* ---- the first-start slides (src/slides.js) ---- */
+const slideSets = new Map(); /* set -> as asideSet, while the slides are being drawn */
+const slideSet = kind => { if (!slideSets.has(kind)) slideSets.set(kind, asideSet(kind)); return slideSets.get(kind); };
+/* a film camera on a tripod, in the shot camera's colour, standing on the floor under p and aimed at tg */
+function slideCamera({ p, tg }) {
+  const g = new THREE.Group(), top = new THREE.Group(), body = new THREE.MeshStandardMaterial({ color: CAM_COLOR, roughness: 0.6 }), dark = new THREE.MeshStandardMaterial({ color: 0x24262b, roughness: 0.6 }), y = 1.35;
+  top.add(mk(BOX(0.26, 0.3, 0.46), body, 0, 0, 0)); const l = mk(new THREE.CylinderGeometry(0.1, 0.075, 0.24, 18), dark, 0, 0, 0.33); l.rotation.x = Math.PI / 2; top.add(l);
+  for (const z of [-0.16, 0.13]) { const r = mk(new THREE.CylinderGeometry(0.15, 0.15, 0.09, 22), dark, 0, 0.28, z); r.rotation.z = Math.PI / 2; top.add(r); }
+  top.position.y = y + 0.16; g.add(top);
+  for (let i = 0; i < 3; i++) { const a = i * Math.PI * 2 / 3, leg = mk(new THREE.CylinderGeometry(0.022, 0.022, y * 1.06, 8), dark, Math.sin(a) * 0.23, y / 2, Math.cos(a) * 0.23); leg.rotation.set(Math.cos(a) * -0.34, 0, Math.sin(a) * 0.34); g.add(leg); }
+  g.traverse(m => { if (m.isMesh) m.castShadow = m.receiveShadow = true; }); g.scale.setScalar(1.25);
+  g.position.set(p[0], 0, p[2]); g.rotation.y = Math.atan2(tg[0] - p[0], tg[2] - p[2]); return g;
+}
+/* a line through points without corners (Catmull-Rom), many points on it */
+function wayAt(pts, u) { const i = Math.min(pts.length - 2, Math.floor(u)), f = u - i, P = n => pts[clamp(n, 0, pts.length - 1)]; return P(i).map((_, j) => { const [a, b, c, d] = [P(i - 1)[j], P(i)[j], P(i + 1)[j], P(i + 2)[j]]; return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a))); }); }
+const smoothWay = pts => Array.from({ length: 41 }, (_, i) => wayAt(pts, i / 40 * (pts.length - 1)));
+function slidePic(kind, { t, w, from, camera }) {
+  const c = slideSet(kind), own = c.st.camera, hh = Math.round(w * 9 / 16); if (c.bad) throw new Error('The slide\'s scene could not be drawn.');
+  const prop = camera != null && slideCamera(own.keys[camera]);
+  if (from) c.st.camera = { ...own, base: { ...from }, keys: [], lookAtId: null, follow: false };
+  try {
+    return asideDraw(c, () => {
+      const r = getExportRenderer(w, hh); if (prop) scene.add(prop);
+      renderExportFrame(r, Math.min(lastT(), t), w, hh);
+      const cv = h('canvas', { width: w, height: hh }); cv.getContext('2d').drawImage(r.domElement, 0, 0, w, hh, 0, 0, w, hh);
+      renderCam.updateMatrixWorld(true); const see = renderCam.projectionMatrix.clone().multiply(renderCam.matrixWorldInverse);
+      return { cv, path: smoothWay(SLIDE_WALK), at: q => { const v = new THREE.Vector3(...q).applyMatrix4(see); return [(v.x + 1) / 2 * w, (1 - v.y) / 2 * hh]; } };
+    });
+  } finally { c.st.camera = own; if (prop) { scene.remove(prop); disposeTree(prop); } }
+}
+const slides = createSlides({ $, h, copy: TOUR_COPY.slides, assistant: () => hasFeature('assistant'), openModal, closeModal: id => closeModal($('#' + id)), pic: slidePic,
+  camAt: (kind, t) => { const keys = slideSet(kind).st.camera.keys, i = Math.max(0, keys.findIndex(k => k.t >= t) - 1); return wayAt(keys.map(k => k.p), i + (t - keys[i].t) / (keys[i + 1].t - keys[i].t)); },
+  drop: () => { for (const c of slideSets.values()) asideDrop(c); slideSets.clear(); asideTidy(); },
+  done: firstTime => { if (firstTime) openStarters(true); } });
+/* firstTime: a fresh install; the start window follows them */
+function openSlides(firstTime = false) {
+  if (practicing) return endPracticeFirst(() => openSlides(firstTime));
+  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  slides.open(firstTime);
+}
+/* a project comes in over them: they go, and no start window follows */
+function endSlides() { if (slides.isOpen()) { slides.forget(); slides.end(); } }
 /* the pictures there are, for the box's tiles; makes one more at a time. wait: how soon to ask again (0: no more to come) */
 const starterBad = new Set();
 function scenePicsFor(kinds) {
@@ -11092,7 +11136,7 @@ function playClip(card, kind) {
   if (clipPlay && clipPlay.card === card) return;
   stopClip();
   if (kind === 'empty' || ask.calmMotion()) return;
-  const P = clipPlay = { kind, card, cv: null, raf: 0, at: setPicTime(kind), last: 0, shown: -1 }; /* from the moment its picture shows: no jump */
+  const P = clipPlay = { kind, card, cv: null, raf: 0, at: 0, last: 0, shown: -1 }; /* from the shot's first frame (Ali, 2026-12-30), over a short fade from the picture */
   const tick = now => {
     if (clipPlay !== P) return;
     if ($('#mStart').classList.contains('hidden') || !card.isConnected) { stopClip(); return; }
@@ -11112,12 +11156,14 @@ function playClip(card, kind) {
 }
 /* the shot card pointed at, or with the keyboard on it: it plays, says what happens in it, and shows Start. One at a time */
 let liveCard = null;
+const sayOf = card => { const r = card.closest('.hrow'); return r && r.querySelector('h3 span'); };
 function setLive(card, kind, about) {
   if (liveCard === card) return; stopClip();
-  if (liveCard) { liveCard.classList.remove('live'); const s = liveCard.querySelector('.about'); if (s) s.remove(); }
+  if (liveCard) { liveCard.classList.remove('live'); const s = liveCard.querySelector('.about'), n = sayOf(liveCard); if (s) s.remove(); if (n) n.textContent = ''; }
   liveCard = card; if (!card) return;
   card.classList.add('live');
-  if (about || !isMine(kind)) card.querySelector('.pic').append(h('span', { class: 'about', 'aria-hidden': 'true' }, h('span', null, TOUR_COPY.start.shots[kind] || about), isMine(kind) ? h('span') : h('span', { class: 'go' }, 'Start'), h('span', { class: 'bar', hidden: kind === 'empty' || ask.calmMotion() || null }, h('i'))));
+  const say = sayOf(card); if (say) say.textContent = TOUR_COPY.start.shots[kind] || about || ''; /* beside the group's heading: nothing lies over the picture but Start */
+  if (!isMine(kind)) card.querySelector('.pic').append(h('span', { class: 'about', 'aria-hidden': 'true' }, h('span', { class: 'go' }, 'Start'), h('span', { class: 'bar', hidden: kind === 'empty' || ask.calmMotion() || null }, h('i'))));
   playClip(card, kind);
 }
 function dropClips() { setLive(null); for (const c of starterClips.values()) dropClip(c); starterClips.clear(); asideTidy(); }
@@ -11160,22 +11206,18 @@ function openStarters(firstLaunch = false, back = false) {
 /* the rows of New shot; a new template that is in none of them joins the last */
 const STARTER_ROWS = [['One person', ['t-walk', 't-behind', 't-side', 't-push', 't-orbit', 't-reveal', 't-sit']],
   ['Two people, cars and products', ['t-talk', 'walktalk', 't-car', 't-out', 't-product']], ['Sets to build on', ['cafe', 'street', 'marks', 'empty']]];
-const MORE_ARROW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.500 4.500L16 12l-7.500 7.500"/></svg>';
-/* one group: a heading and its cards side by side. More than fit: the next one shows a little, and an arrow moves the row on */
-function starterRow(title, cards) {
-  const line = h('div', { class: 'hline', role: 'group', 'aria-label': title }, ...cards);
-  const arrow = way => h('button', { type: 'button', class: 'hgo' + (way < 0 ? ' back' : ''), tabindex: -1, hidden: true, 'aria-label': way < 0 ? 'Back' : 'More shots', html: MORE_ARROW,
-    onclick: () => line.scrollBy({ left: way * line.clientWidth * 0.75, behavior: ask.calmMotion() ? 'auto' : 'smooth' }) });
-  const back = arrow(-1), on = arrow(1), sync = () => { const max = line.scrollWidth - line.clientWidth; back.hidden = line.scrollLeft < 4; on.hidden = line.scrollLeft > max - 4; };
-  line.onscroll = sync;
-  new ResizeObserver(() => { line.classList.toggle('more', cards.length > +getComputedStyle(line).getPropertyValue('--n')); sync(); }).observe(line);
-  return h('div', { class: 'hrow' }, h('h3', null, title), line, back, on);
-}
-/* arrow keys go along a row, and to the row above or below */
+/* one group: a heading and all its cards; they go on in the next line, never sideways out of the window (Ali, 2026-12-30: "please no horizontal scrolling") */
+const starterRow = (title, cards) => h('div', { class: 'hrow' }, h('h3', null, title, h('span', { 'aria-hidden': 'true' })), h('div', { class: 'hline', role: 'group', 'aria-label': title }, ...cards));
+/* arrow keys: left and right go through all the cards in order, up and down to the nearest card of the next line, also into the next group */
 function starterKeys(e) {
   const card = e.target.closest && e.target.closest('.card'), way = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[e.key]; if (!card || !way || e.ctrlKey || e.altKey || e.metaKey) return;
-  const rows = startView === 'mine' ? [$$('#startGrid .card')] : $$('#startGrid .hline').map(l => [...l.children]), y = rows.findIndex(r => r.includes(card)), x = rows[y].indexOf(card), r = rows[y + way[1]]; e.preventDefault();
-  const to = r && (way[1] ? r[Math.min(x, r.length - 1)] : r[x + way[0]]); if (to) to.focus();
+  e.preventDefault(); const all = $$('#startGrid .card'); let to = all[all.indexOf(card) + way[0]];
+  if (way[1]) {
+    const at = c => { const b = c.getBoundingClientRect(); return { c, x: b.left, top: b.top }; }, me = at(card);
+    const past = all.map(at).filter(q => (q.top - me.top) * way[1] > 4), line = past.length ? (way[1] > 0 ? Math.min : Math.max)(...past.map(q => q.top)) : 0;
+    to = past.filter(q => Math.abs(q.top - line) < 4).sort((a, b) => Math.abs(a.x - me.x) - Math.abs(b.x - me.x)).map(q => q.c)[0];
+  }
+  if (to) to.focus();
 }
 /* A built-in shot starts with one click. The person's own templates are picked first: they can be renamed, saved as a file and deleted. */
 const startShown = () => startView === 'mine' ? myTpls.map(t => [MY + t.id, t.name, t.about || '']) : STARTERS;
@@ -11192,7 +11234,7 @@ function starterCard([k, t, d], slots) {
     onclick: e => {
       if (!isMine(k)) { if (e.detail) guardStarterClick(e); startPicked(k); return; }
       if (!e.detail && startSel === k) startPicked(k); else pickStarter(k); /* (no detail: pressed with the keyboard) */
-    } }, slot, h('b', null, t));
+    } }, slot, h('b', isMine(k) ? { dir: 'auto' } : null, t));
 }
 function drawStarters(focus = false) { /* focus: put the keyboard on the picked card */
   const g = $('#startGrid'), list = startShown(), slots = [], top = g.scrollTop, mine = startView === 'mine'; setLive(null); g.innerHTML = '';
@@ -11315,7 +11357,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   aiInterrupt(); aiPizza.tidy(); /* models the assistant downloaded that the project being left doesn't use */
   leaveDoc(platform.getDoc()); /* this project's notes, for an undo back into it */
   floatQuiet = quiet; demoQueued = demoWatching = false;
-  if ((startFirst || homeOpen()) && !(delJob && delJob.busy)) leaveHome(); /* File > Open, a recent project... over the start window: no guide, no picker left over it (deleting the open project from My projects: the list stays) */
+  endSlides(); if ((startFirst || homeOpen()) && !(delJob && delJob.busy)) leaveHome(); /* File > Open, a recent project... over the start window: no guide, no picker left over it (deleting the open project from My projects: the list stays) */
   if (!$('#mDelProj').classList.contains('hidden')) closeModal($('#mDelProj')); /* it may be about the project being left (not while it is deleting: that is what opens the new scene) */
   cmp = null; if (!$('#mCompare').classList.contains('hidden')) closeModal($('#mCompare')); /* its pictures and buttons are the takes of the project being left */
   if (!$('#mTpl').classList.contains('hidden')) closeModal($('#mTpl')); /* it shows the picture and name of the project being left */
@@ -11397,7 +11439,7 @@ function endDemo() {
 }
 function fillStarter(kind, selectId) {
   const build = (o, key) => { const b = BODIES[key], n = persons().filter(q => bodyOf(q) === key).length; Object.assign(o.opts, { body: key, height: b.height, pants: b.pants, hair: b.hair, skin: b.skin }); o.color = n ? SHIRTS[(n + 2) % SHIRTS.length] : b.color; o.name = nextName(b.label); };
-  if (isTemplate(kind)) return fillTemplate(kind, {
+  if (isTemplate(kind) || SLIDE_SETS.includes(kind)) return fillTemplate(kind, {
     state, fps: state.settings.fps, uid, make: (type, p) => makeObject(type, p), env: key => setEnv(state.settings, key),
     body: build,
     seat: (x, i, o) => { const s = seatsOf(x)[i]; return [s.x, r4(seatHeight(o, { o: x, w: { top: s.top } }, 1)), s.z, s.yaw]; },
@@ -15115,6 +15157,7 @@ function wireTourDialogs() {
   $('#helpTourLead').textContent = H.lead; $('#helpTourQuick').textContent = H.quick; $('#helpTourHands').textContent = H.hands;
   $('#helpDemo').hidden = platform.kind !== 'desktop';
   $('#helpDemo').onclick = () => { closeModal($('#mHelp')); openDemo(); };
+  $('#helpSlides').textContent = H.slides; $('#helpSlides').onclick = () => { closeModal($('#mHelp')); openSlides(); };
   $('#helpTourQuick').onclick = () => tourFromDialog('mHelp', 'basic');
   $('#helpTourHands').onclick = () => tourFromDialog('mHelp', 'hands');
   $('#htHow').textContent = W.tab;
@@ -15164,6 +15207,7 @@ function closeModal(el) {
   const m = el.closest('.modal'); if (exporting && (m.id === 'mExport' || m.id === 'mCompare')) return;
   if (m.id === 'mDelProj') { if (delJob && delJob.busy) return; delJob = null; } /* it is being deleted: the window closes when that is done */
   m.classList.add('hidden'); requestRender();
+  if (m.id === 'mSlides') { slides.closed(); if (openModals().length) return; } /* the first time the start window follows, and keeps the keyboard */
   if (m.id === 'mStart') dropClips(); /* the templates' frames and builds are let go */
   if (m.id === 'mStart' && startFirst) { startFirst = false; if (!startBack) setTimeout(startGuide, 0); } /* the first-run start screen closed with × or Esc */
   if (OVER_MODALS.includes(m.id) && modalUnder) { const u = modalUnder; modalUnder = null; if (openModals().length && u.isConnected && u.getClientRects().length) u.focus(); }
@@ -15294,6 +15338,7 @@ function onDesktopMenu(cmd) {
   else if (cmd.startsWith('recent:')) openRecentById(cmd.slice(7));
   else if (cmd === 'export') goStep('export');
   else if (cmd === 'help') openModal('mHelp');
+  else if (cmd === 'slides') openSlides();
   else if (cmd === 'tour-basic') startTour('basic');
   else if (cmd === 'tour-hands') startTour('hands');
   else if (cmd === 'demo') openDemo();
@@ -18564,6 +18609,7 @@ const aiLinkMake = (o = {}) => {
     engine: aiEngine, names: AI_TOOL_NAMES, sceneText: () => aiNoPhotos(aiSceneTextPinned), check: aiCheckPinned, moving: () => aiOnShot(aiShotMoves), span: () => aiOnShot(() => state.settings.duration),
     guide: () => aiLinkGuide || (aiLinkGuide = linkGuide(aiSystem())),
     blocked: () => (tourBusy() ? 'A tour is showing in ShotRef. Ask the person to finish or close it, then try again.'
+      : slides.isOpen() ? 'ShotRef is showing its first slides. Ask the person to close them, then try again.'
       : !$('#mStart').classList.contains('hidden') ? 'ShotRef is showing its start screen. Ask the person to pick a set or close it, then try again.'
       : !$('#mConfirm').classList.contains('hidden') ? 'ShotRef is asking the person a question. Ask them to answer it in ShotRef, then try again.'
       : aiAgent.busy || (aiAns && aiAns.agent !== link && aiAns.agent.busy) ? 'ShotRef\'s own assistant is working on an answer. Wait for it to finish, then try again.' : null),
@@ -18902,7 +18948,7 @@ async function renderRecent() {
     const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (known === false ? ' bad' : ''), role: 'button', tabindex: 0, 'data-id': String(r.id), 'data-name': rowName(r).toLowerCase(), onclick: e => { if (e.target.closest('.more, .rname')) return; if (recHush) { recHush = false; return; } openRecentRow(r, readable(), cur); } },
       h('div', { class: 'pic' }, typeof r.thumb === 'string' && /^data:image\//.test(r.thumb) ? h('img', { src: r.thumb, alt: '' }) : null,
         h('div', { class: 'tags' }, cur ? h('span', null, 'Open now') : null, recentFile(r) ? null : h('span', { class: 'un' }, 'Not saved to a file'))),
-      h('div', { class: 'rfoot' }, h('b', { title: rowName(r) }, rowName(r)), more), h('small', null, known === false ? CANT_OPEN : about()));
+      h('div', { class: 'rfoot' }, h('b', { title: rowName(r), dir: 'auto' }, rowName(r)), more), h('small', null, known === false ? CANT_OPEN : about()));
     const items = () => [...(readable() ? [{ id: 'rename', label: 'Rename', fn: () => startRecentRename(card, r) }] : []),
       ...(rowPath(r) ? [{ id: 'unlist', label: 'Remove from this list', fn: () => {
         const go = async () => { await recentTx('readwrite', st => { st.delete(r.id); return true; }); renderRecent(); };
@@ -19888,17 +19934,17 @@ async function boot() {
     platform.connector.onState(s => { for (const f of [...aiLinkWatch]) try { f(s); } catch (e) { console.error(e); } });
     platform.connector.serve({ tools: linkTools(AI_TOOLS) }, c => { if (!aiLink.busy) aiLinkClient = c.client || aiLinkClient; return aiLink.call(c.name, c.input, { from: c.from, gone: c.gone }); });
   }
-  platform.onOpenFile(f => { if (f && f.asked && f.text === undefined) openAsks.set(f.asked, askOpen()); /* it is being read */ else if (f && typeof f.text === 'string') { const n = openNo(f); if (n >= openSeq) { launchFile = true; startFirst = false; closeModal($('#mStart')); } loadProjectText(f.text, f, true, false, null, n); } });
+  platform.onOpenFile(f => { if (f && f.asked && f.text === undefined) openAsks.set(f.asked, askOpen()); /* it is being read */ else if (f && typeof f.text === 'string') { const n = openNo(f); if (n >= openSeq) { launchFile = true; startFirst = false; endSlides(); closeModal($('#mStart')); } loadProjectText(f.text, f, true, false, null, n); } });
  { let counted = false; try { counted = sessionStorage.getItem('shotref.counted'); sessionStorage.setItem('shotref.counted', '1'); } catch (e) { } if (!counted) setPref('launchCount', Math.min(1e6, (+getPref('launchCount', 0) || 0) + 1)); } /* once per browser session, not per page load */
   applyPrefs(); setView('editor'); setGizmoMode('translate');
   requestAnimationFrame(frame);
   readMyTemplates(); readKeptModels().then(l => { if (l.length) buildAddPanel(); });
-  let seen = false; try { seen = localStorage.getItem('shotref.seenHelp'); localStorage.setItem('shotref.seenHelp', '1'); } catch (e) { }
+  let seen = false, noted = false; try { seen = localStorage.getItem('shotref.seenHelp'); localStorage.setItem('shotref.seenHelp', '1'); noted = localStorage.getItem('shotref.seenHelp') === '1'; } catch (e) { }
   if (platform.kind !== 'desktop') newsAfterUpdate(!!seen);
   if (autosaveOff) toast(NO_AUTOSAVE, 6000, 'bad'); /* starter sets still open below on a first visit */
   if (broken) toast("Your last session couldn't be restored, so ShotRef started a fresh scene.", 5000, 'bad');
   else if (embedded) { if (EMBED.message) toast(EMBED.message, 7000); }
-  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { firstRunRev = editRev; openStarters(true); } }, 400);
+  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { firstRunRev = editRev; if (noted) openSlides(true); else openStarters(true); /* where nothing can be remembered the slides would come at every start */ } }, 400);
   /* photos and models come from IndexedDB (async); legacy autosaves carry them inline */
   if (broken) idb.noPrune = true; /* the broken autosave's files may live only in IndexedDB */
   /* while a broken autosave is kept aside, never prune the files it lists (C4) */

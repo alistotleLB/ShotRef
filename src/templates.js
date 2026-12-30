@@ -27,6 +27,8 @@ export const isTemplate = kind => TEMPLATES.some(t => t[0] === kind);
 /* the moment a template's picture shows (a starter set: its first frame) */
 export const templatePicTime = kind => (TEMPLATES.find(t => t[0] === kind) || [])[4] || 0;
 
+/* the way the man in the first-start slides walks: [x, z] */
+export const SLIDE_WALK = [[-2.7, 2.5], [-1.9, 2.1], [-1.1, 1.1], [-0.4, 0.25], [0.35, 0.05]];
 const D2R = Math.PI / 180, r3 = v => Math.round(v * 1000) / 1000;
 const ROAD = 0.012, TILE = 0.01; /* how high a road and a floor tile stand: what is on them rests there (else it opens as "Can float") */
 const HOUSES = ['#b9b2a6', '#a7adb3', '#c2b49c', '#9aa5a0', '#b7a7a0', '#cbc4b6'];
@@ -187,6 +189,22 @@ export function fillTemplate(kind, k) {
       let i = 0; for (let row = 0; row < 6; row++) for (let c = -4; c <= 4; c++) { const x = c * 17 + (row % 2) * 8, z = -22 - row * 19; block(x, z, 1.05, 0.35 + ((i * 7 + row * 3) % 9) * 0.1 + (Math.abs(x) < 12 && row > 2 ? 0.35 : 0), 1.05, i++); }
       const p = person('woman', [0, 18.01, -0.45], { yaw: 180, opts: { pose: 'pockets', free: true } });
       shot(8, [[0, [0.55, 19.75, 1.5], [0.05, 19.55, -0.45], 35], [2, [0.5, 19.95, 2.3], [0.02, 19.45, -1.5], 32], [8, [0, 26.5, 13], [0, 19.6, -20], 24]], { feel: 'gentle', natural: 0.4 });
+      break;
+    }
+    case 'slides': case 'slides-ask': { /* not templates: the scene in the first-start slides (src/slides.js). 'slides-ask': the two sit at the table */
+      light('day', 322, 44); S.groundColor = '#bdb3a4'; S.ambInt = 1.15; const ask = kind === 'slides-ask';
+      for (let i = 0; i < 6; i++) block(-27 + i * 11.5, -19 - (i % 2) * 2, 1.05, 0.5 + ((i * 3) % 4) * 0.08, 0.9, i + 2);
+      [[-8.6, -3.4], [-5.8, -7.2], [-3.1, -7.8], [-0.2, -7], [2.6, -7.6], [5.2, -5.6], [7.8, -3.4], [-10.5, 0.5], [9.6, 0.6]].forEach(([x, z], i) => tree(x, z, 1 + (i % 3) * 0.12, i));
+      add('car', [-3.7, 0, -3.6], { yaw: 68, color: '#b3262b' }); add('table', [1.35, 0, 0], { s: [0.8, 1, 0.9], color: '#a8713f' });
+      if (ask) {
+        const two = [[0.42, 90, 'man'], [2.28, -90, 'woman']].map(([x, yaw, who]) => { const c = add('chair', [x, 0, 0], { yaw, color: '#8a5a32' }), o = person(who, [0, 0, 0], { yaw, opts: { pose: 'sit', seated: c.id, faceTravel: false } }), s = k.seat(c, 0, o), a = yaw * D2R;
+          o.base.p = [r3(x + s[2] * Math.sin(a) + s[0] * Math.cos(a)), s[1], r3(s[2] * Math.cos(a) - s[0] * Math.sin(a))]; return o; });
+        two[0].opts.lookAt = two[1].id; two[1].opts.lookAt = two[0].id;
+      } else {
+        const p = person('man', [-2.7, 0, 2.5]), q = person('woman', [2.5, 0, 0], { yaw: -90, opts: { faceTravel: false } });
+        const end = go(p, SLIDE_WALK, 1.05); p.acts = [{ t: end, pose: 'talk' }]; p.opts.lookAt = q.id; q.opts.lookAt = p.id;
+      }
+      shot(8, [[0, [-1.5, 1.5, 4], [0.6, 1.05, 0], 26], [4, [1.5, 1.5, 3.5], [1.35, 1.1, 0], 30], [8, [3.9, 1.5, 1.9], [1.4, 1.15, 0], 30]]);
       break;
     }
     case 't-out': { /* parked at the kerb; the near door is the passenger's */

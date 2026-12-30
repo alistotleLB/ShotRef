@@ -111,7 +111,7 @@ async function main() {
       return ctx;
     };
     const ctx = await newContext(c.viewport);
-    const pageOf = async (cx, p, firstLaunch) => {
+    const pageOf = async (cx, p, firstLaunch, slides) => {
       const page = await cx.newPage();
       page.setDefaultTimeout(15000);
       page.__errors = []; page.__thrown = []; pages.push(page);
@@ -119,13 +119,15 @@ async function main() {
       page.on('console', m => { if (m.type() === 'error') page.__errors.push('console: ' + m.text()); });
       await page.goto(base + (p || 'ShotRef.html'));
       await page.waitForFunction(() => window.__shotref && window.__shotref.state);
+      /* a first launch starts with the slides: past them, unless the check is about them */
+      if (firstLaunch && !slides && await page.waitForFunction(() => { const q = id => !document.querySelector(id).classList.contains('hidden'); return q('#mSlides') || q('#mStart'); }, null, { timeout: 5000 }).then(() => true, () => false)) await page.evaluate(() => { if (!document.querySelector('#mSlides').classList.contains('hidden')) document.querySelector('#slSkip').click(); });
       return page;
     };
     const env = {
       ctx, fixtures: FIX, base,
-      open: (p, o = {}) => pageOf(o.ctx || ctx, p, o.firstLaunch),
-      /* isolated profile; opts {viewport, firstLaunch} */
-      freshContext: async (o = {}) => { const cx = await newContext(o.viewport, o.firstLaunch, o.keepFolds); return { ctx: cx, open: p => pageOf(cx, p, o.firstLaunch) }; },
+      open: (p, o = {}) => pageOf(o.ctx || ctx, p, o.firstLaunch, o.slides),
+      /* isolated profile; opts {viewport, firstLaunch, slides: leave the first-start slides open} */
+      freshContext: async (o = {}) => { const cx = await newContext(o.viewport, o.firstLaunch, o.keepFolds); return { ctx: cx, open: p => pageOf(cx, p, o.firstLaunch, o.slides) }; },
       /* captured downloads on a page: .wait('.png') resolves {name,size,bytes,text()} */
       downloads: page => ({
         async wait(ext, ms = 45000) {
@@ -5515,7 +5517,7 @@ check('the ? menu starts both tours; Quick start page has both buttons', async (
   await p.click('#bHelp');
   const m = await p.evaluate(() => ({ head: [...document.querySelectorAll('#ctxMenu .head')].map(e => e.textContent), cmds: [...document.querySelectorAll('#ctxMenu [data-cmd]')].map(e => e.dataset.cmd), role: document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('role') }));
   ok(!m.head.length, 'a heading that says what the button says: ' + m.head); /* (UX2 fix B look: no Help over Help) */
-  ok(m.cmds.join() === 'help,tour-basic,demo,about', 'items (hands-on tour switched off): ' + m.cmds.join());
+  ok(m.cmds.join() === 'help,slides,tour-basic,demo,about', 'items (hands-on tour switched off): ' + m.cmds.join());
   ok(m.role === 'menuitemcheckbox', 'the tour item has no tick slot');
   await p.click('#ctxMenu [data-cmd="tour-basic"]');
   ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu item did not start the basic tour');
@@ -22485,15 +22487,13 @@ check('templates: at the Café table both people sit, each on their own chair, f
   const p = await open(); const r = await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setT(1); S.applyAll(1); const chairs = S.state.objects.filter(o => o.type === 'chair'); return S.state.objects.filter(o => o.type === 'person').map(o => { const c = chairs.find(c => c.id === o.opts.seated), m = S.midOf(o.id); return { pose: S.poseAt(o, 1), chair: c && c.id, off: c && Math.hypot(m[0] - c.base.p[0], m[2] - c.base.p[2]), y: m[1], free: !!o.opts.free, looks: o.opts.lookAt, id: o.id }; }); });
   ok(r.length === 2 && r.every(q => q.pose === 'sit' && q.chair && q.off < 0.3 && q.y < 1.1 && !q.free) && r[0].chair !== r[1].chair && r[0].looks === r[1].id && r[1].looks === r[0].id, 'the two at the table: ' + JSON.stringify(r)); noErrors(p);
 });
-check('templates: the Start window shows its three rows at 1424 x 835; a long row runs on with an arrow and arrow keys, also in a 1100 x 600 window, first run too', async ({ freshContext }) => {
-  for (const [firstLaunch, width, height] of [[true, 1424, 835], [false, 1100, 600]]) { const fc = await freshContext({ viewport: { width, height }, firstLaunch }), p = await fc.open(), at = width + ' px: '; if (!firstLaunch) await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await settle(p, 300);
-    const r = await p.evaluate(() => { const g = document.querySelector('#startGrid'); return { over: g.scrollHeight - g.clientHeight, side: g.scrollWidth - g.clientWidth, cut: [...document.querySelectorAll('#startGrid .card b')].filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.textContent), rows: [...document.querySelectorAll('#startGrid .hrow')].map(l => l.querySelectorAll('.card').length).join() }; });
-    ok((height < 700 || r.over <= 0) && r.side <= 0 && !r.cut.length && r.rows === '7,5,4', at + JSON.stringify(r));
-    const row = p.locator('#startGrid .hrow').first(), inView = k => p.evaluate(k => { const c = document.querySelector('#startGrid [data-kind="' + k + '"].card').getBoundingClientRect(), d = document.querySelector('#mStart .dlg').getBoundingClientRect(); return c.left >= d.left && c.right <= d.right; }, k);
-    ok(!(await inView('t-sit')) && await row.locator('.hgo.back').isHidden(), at + 'the row starts at its first shot'); for (let i = 0; i < 3 && !(await inView('t-sit')); i++) { await row.locator('.hgo:not(.back)').click(); await settle(p, 700); }
-    ok(await inView('t-sit') && await row.locator('.hgo:not(.back)').isHidden() && await row.locator('.hgo.back').isVisible(), at + 'the arrow does not reach the last shot');
-    await p.mouse.move(2, 2); await p.focus('#startGrid .card'); const f = async k => { await p.keyboard.press(k); return p.evaluate(() => document.activeElement.dataset.kind); }; ok(await f('ArrowRight') === 't-behind' && await f('ArrowDown') === 'walktalk' && await f('ArrowDown') === 'street' && await f('ArrowDown') === 'street' && await f('ArrowLeft') === 'cafe', at + 'arrow keys');
-    const live = await p.evaluate(() => [...document.querySelectorAll('#startGrid .live')].map(c => c.dataset.kind + ':' + c.querySelector('.about').textContent)); ok(live.join() === 'cafe:Two people seated at a small table.Start', at + 'one card at a time says what happens: ' + live); noErrors(p); }
+check('Start window: every shot is there without scrolling sideways, in big and small windows; arrow keys go from card to card and row to row; one card says what happens', async ({ freshContext }) => {
+  for (const [firstLaunch, width, height, cols] of [[true, 1424, 835, 5], [false, 1366, 768, 5], [false, 1280, 720, 5], [false, 1100, 600, 4], [false, 640, 480, 2]]) { const fc = await freshContext({ viewport: { width, height }, firstLaunch }), p = await fc.open(), at = width + ' px: '; if (!firstLaunch) await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await settle(p, 300);
+    const r = await p.evaluate(() => { const g = document.querySelector('#startGrid'), d = document.querySelector('#mStart .dlg').getBoundingClientRect(), all = [...document.querySelectorAll('#startGrid .card')]; return { over: g.scrollHeight - g.clientHeight, side: [...document.querySelectorAll('#mStart, #mStart *')].filter(e => e.clientWidth && e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX)).map(e => e.id || e.className), out: all.filter(c => { const q = c.getBoundingClientRect(); return q.left < d.left || q.right > d.right; }).length, cut: all.map(c => c.querySelector('b')).filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.textContent), rows: [...document.querySelectorAll('#startGrid .hrow')].map(l => l.querySelectorAll('.card').length).join(), cols: new Set(all.map(c => Math.round(c.getBoundingClientRect().left))).size }; });
+    ok((height < 700 || r.over <= 0) && !r.side.length && !r.out && !r.cut.length && r.rows === '7,5,4' && r.cols === cols, at + JSON.stringify(r)); if (cols !== 5) { noErrors(p); continue; }
+    await p.mouse.move(2, 2); await p.focus('#startGrid .card'); const f = async k => { await p.keyboard.press(k); return p.evaluate(() => document.activeElement.dataset.kind); }, way = []; for (const k of ['ArrowRight', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowUp']) way.push(await f(k));
+    ok(way.join() === 't-behind,t-sit,walktalk,street,street,cafe,t-talk', at + 'arrow keys: ' + way);
+    const live = await p.evaluate(() => ({ cards: [...document.querySelectorAll('#startGrid .live')].map(c => c.dataset.kind).join(), says: [...document.querySelectorAll('#startGrid h3 span')].map(x => x.textContent) })); ok(live.cards === 't-talk' && live.says.filter(Boolean).length === 1 && live.says[1], at + 'one card at a time says what happens: ' + JSON.stringify(live)); noErrors(p); }
 });
 check('templates: another person keeps the framing (a tall man, a child), and the undo takes the template away again', async ({ open }) => {
   const p = await open(); for (const k of ['t-walk', 't-behind', 't-side', 't-orbit', 't-sit', 't-out']) for (const b of [{ body: 'man', height: 1.95 }, { body: 'child', height: 1.2 }]) { const r = await templateLook(p, k, b), bad = r.out.filter(q => Math.abs(q.x) > 0.95 || Math.abs(q.y) > 1.02); ok(!bad.length, k + ' with a ' + b.body + ': ' + JSON.stringify(bad.slice(0, 2))); }
@@ -22928,16 +22928,17 @@ check('only test/edge.cjs starts a browser (offline switches: test browsers neve
   ok(require('./edge.cjs').OFFLINE.some(a => a.startsWith('--host-resolver-rules=MAP * ~NOTFOUND')), 'every other host goes nowhere');
 });
 
-check('templates: a card plays its shot while the pointer rests on it, from the moment its picture shows; leaving or closing stops it, and the scene is untouched', async ({ open }) => {
+check('templates: a card plays its shot while the pointer rests on it, from its first frame; leaving or closing stops it, and the scene is untouched', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const before = await p.evaluate(() => JSON.stringify(window.__shotref.state)), kids = await p.evaluate(() => window.__shotref.clips().sceneKids);
   await fileCmd(p, 'new'); await p.waitForSelector('#mStart:not(.hidden)'); await p.mouse.move(2, 2);
   await p.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 12, null, { timeout: 20000 });
   const card = p.locator('#startGrid .card[data-kind="t-orbit"]'), pix = () => p.evaluate(() => { const c = document.querySelector('#startGrid .card[data-kind="t-orbit"] canvas.clip'); if (!c) return null; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 97) h = (h * 31 + d[i]) >>> 0; return h; });
+  await p.evaluate(() => { const S = window.__shotref; window.__fr = []; const see = () => { const c = S.clips(); if (c.canvas && c.playing === 't-orbit') window.__fr.push(c.shown); if (window.__fr.length < 200) requestAnimationFrame(see); }; see(); });
   await card.hover(); await settle(p, 900);
   const a = await p.evaluate(() => window.__shotref.clips()), pa = await pix(); await settle(p, 700); const pb = await pix();
   ok(a.playing === 't-orbit' && a.canvas === 1 && pa !== null && pb !== null && pa !== pb, 'it does not play: ' + JSON.stringify([a, pa, pb]));
-  ok(a.shown >= 12 * 2.2 && a.shown < 12 * 4, 'it starts where its picture is (about 2.5 s in), frame ' + a.shown);
+  const fr = await p.evaluate(() => window.__fr); ok(fr[0] <= 1 && a.shown < 12 * 1.5, 'it starts at the first frame: ' + JSON.stringify([fr.slice(0, 5), a.shown]));
   await p.mouse.move(2, 2); await settle(p, 250);
   ok(await p.evaluate(() => window.__shotref.clips().canvas === 0 && !window.__shotref.clips().playing), 'leaving the card leaves it playing');
   for (const k of ['t-walk', 't-side', 't-car', 't-sit']) { await p.locator(`#startGrid .card[data-kind="${k}"]`).hover(); await settle(p, 450); }
@@ -30239,7 +30240,7 @@ check('UX2 fix B look: very long names are cut in the message after something tw
 const fixMenu = p => p.$$eval('#ctxMenu > *', l => l.map(e => e.className === 'sep' ? '-' : e.className === 'head' ? '#' + e.textContent : e.querySelector('span').textContent.trim()));
 const fixLeft = p => p.$$eval('#ctxMenu button', l => l.map(b => { const s = b.querySelector('span'), r = document.createRange(), n = document.createTreeWalker(s, NodeFilter.SHOW_TEXT).nextNode(); r.selectNodeContents(n); return Math.round(r.getBoundingClientRect().left); }));
 check('UX2 fix B look: the ? menu: How do I, the tour, the demo, a line, About, all flush left', async ({ open }) => {
-  const p = await open(); await settle(p, 300); await p.evaluate(() => window.__shotref.setPref('tourBasicDone', true)); await p.click('#bHelp'); ok((await fixMenu(p)).join('|') === 'How do I…|Take the quick tour|Car chase demo|-|About ShotRef', 'items: ' + await fixMenu(p)); ok(new Set(await fixLeft(p)).size === 1, 'left: ' + await fixLeft(p));
+  const p = await open(); await settle(p, 300); await p.evaluate(() => window.__shotref.setPref('tourBasicDone', true)); await p.click('#bHelp'); ok((await fixMenu(p)).join('|') === 'How do I…|What ShotRef does|Take the quick tour|Car chase demo|-|About ShotRef', 'items: ' + await fixMenu(p)); ok(new Set(await fixLeft(p)).size === 1, 'left: ' + await fixLeft(p));
   ok(await p.getAttribute('#ctxMenu [data-cmd=tour-basic]', 'aria-checked') === 'true', 'the tour that was taken keeps its tick'); await p.click('#ctxMenu [data-cmd=help]'); await settle(p, 250); ok(await p.isVisible('#helpHow'), 'How do I opens'); noErrors(p);
 });
 check('UX2 fix B look: the View menu\u2019s words start in one line, with the tick of Snap to the grid on the right', async ({ open }) => {
@@ -30686,4 +30687,35 @@ check('Start window: with no projects it says so; New project goes to New shot; 
   const p = await (await freshContext({ firstLaunch: true })).open(); await waitOpen(p, 'mStart'); await p.click('[data-tv=projects]'); await settle(p, 400); ok(/No projects yet/.test(await p.textContent('#recentGrid')), 'an empty list');
   await p.click('#recNew'); ok(await p.isVisible('#pgShots') && !(await p.isVisible('#pgProjects')) && await p.textContent('#homeNav [aria-current]').then(t => t.trim()) === 'New shot', 'New project');
   await p.click('[data-tv=how]'); await p.waitForFunction(() => document.querySelectorAll('#howCards .pic img').length === 2, null, { timeout: 8000 }); ok((await p.locator('#howCards .card b').allTextContents()).join('|') === 'Your first shot, step by step|Look around in an example', 'its two cards'); noPageErrors(p);
+});
+/* ---- the first-start slides (30 December 2026) ---- */
+const slideNow = p => p.evaluate(() => ({ title: document.querySelector('#mSlidesT').textContent, text: document.querySelector('#slText').textContent, note: document.querySelector('#slNote').textContent, dots: [...document.querySelectorAll('#slDots i')].map(i => i.className ? 1 : 0).join(''), shown: [...document.querySelectorAll('.slpic:not(.hidden)')].map(x => x.dataset.slide).join(), next: document.querySelector('#slNext').textContent, back: getComputedStyle(document.querySelector('#slBack')).visibility, skip: document.querySelector('#slSkip').textContent }));
+const slidesDrawn = p => p.waitForFunction(() => { const l = [...document.querySelectorAll('.slpic')]; return l.length && l.every(x => x.querySelector('canvas')); }, null, { timeout: 15000 });
+check('Start window: a fresh install shows four slides first, each with its picture; the last button leads to New shot; never again, and the scene is untouched', async ({ freshContext }) => {
+  const fc = await freshContext({ firstLaunch: true, slides: true }), p = await fc.open(); await waitOpen(p, 'mSlides'); await slidesDrawn(p); const scene = () => p.evaluate(() => JSON.stringify([window.__shotref.state.objects, window.__shotref.state.camera, window.__shotref.clips().sceneKids])), before = await scene();
+  const seen = []; for (let i = 0; i < 4; i++) { const s = await slideNow(p); seen.push(s.title); ok(s.dots === '0'.repeat(i) + '1' + '0'.repeat(3 - i) && s.back === (i ? 'visible' : 'hidden') && s.skip === 'Skip' && s.next === (i < 3 ? 'Next' : 'Choose a shot') && !!s.note === (i === 2) && s.text && s.shown && !s.shown.includes(','), 'slide ' + (i + 1) + ': ' + JSON.stringify(s));
+    const flat = await p.evaluate(() => [...document.querySelectorAll('.slpic:not(.hidden) canvas')].filter(c => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, k = new Set(); for (let j = 0; j < d.length; j += 4 * 997) k.add(d[j] >> 4 << 8 | d[j + 1] >> 4 << 4 | d[j + 2] >> 4); return k.size < 12; }).length); ok(!flat, 'an empty picture on slide ' + (i + 1)); await p.click('#slNext'); }
+  ok(seen.join('|') === 'Build the scene|Move the camera|Ask the Assistant|Export for your AI video tool', 'the slides: ' + seen); await waitOpen(p, 'mStart'); ok(!(await isOpen(p, 'mSlides')) && await p.isVisible('#pgShots') && await p.evaluate(() => !!document.activeElement.closest('#startGrid')), 'New shot does not follow with the keyboard on it');
+  ok(await scene() === before, 'the slides changed the scene'); await p.reload(); await p.waitForFunction(() => window.__shotref && window.__shotref.state); await settle(p, 1200); ok(!(await isOpen(p, 'mSlides')), 'the slides came back at the second start'); noErrors(p);
+});
+check('Start window: the slides by keyboard, and Skip or Esc on any of them goes on to New shot; Help shows them again and then only closes', async ({ freshContext }) => {
+  for (const how of ['Skip', 'Escape']) { const p = await (await freshContext({ firstLaunch: true, slides: true })).open(); await waitOpen(p, 'mSlides'); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); ok((await slideNow(p)).title === 'Move the camera', 'arrow keys'); await p.keyboard.press('Enter'); ok((await slideNow(p)).title === 'Ask the Assistant', 'Enter is Next');
+    if (how === 'Skip') await p.click('#slSkip'); else await p.keyboard.press('Escape'); await waitOpen(p, 'mStart'); ok(!(await isOpen(p, 'mSlides')), how + ' leaves the slides open'); noErrors(p);
+    if (how === 'Escape') continue; await p.keyboard.press('Escape'); await settle(p, 300); if (await p.isVisible('#tourEnd')) await p.click('#tourEnd'); await settle(p, 300); await gearCmd(p, 'slides'); await waitOpen(p, 'mSlides'); let s = await slideNow(p); ok(s.skip === 'Close' && s.title === 'Build the scene', 'from Help: ' + JSON.stringify(s)); for (let i = 0; i < 3; i++) await p.click('#slNext'); s = await slideNow(p); ok(s.next === 'Close', 'its last button: ' + s.next); await p.click('#slNext'); await settle(p, 300); ok(!(await isOpen(p, 'mSlides')) && !(await isOpen(p, 'mStart')), 'from Help something opens after them'); }
+});
+check('Start window: no slides after an update; on claude.ai three of them, without the Assistant', async ({ freshContext }) => {
+  const fc = await freshContext(), p = await fc.open(); await settle(p, 1200); ok(!(await isOpen(p, 'mSlides')), 'slides for somebody who already used ShotRef');
+  const cl = await freshContext({ firstLaunch: true, slides: true }); await cl.ctx.addInitScript(FAKE_CLAUDE); const q = await cl.open('app.html'); await waitOpen(q, 'mSlides'); await slidesDrawn(q); const t = []; for (let i = 0; i < 3; i++) { t.push((await slideNow(q)).title); await q.click('#slNext'); } ok(t.join('|') === 'Build the scene|Move the camera|Export for your AI video tool', 'on claude.ai: ' + t); await waitOpen(q, 'mStart'); noErrors(q);
+});
+check('Start window: a project that comes in over the slides closes them and no start window follows; a slide that cannot be drawn still says it in words', async ({ freshContext }) => {
+  const p = await (await freshContext({ firstLaunch: true, slides: true })).open(); await waitOpen(p, 'mSlides'); await p.evaluate(() => window.__shotref.loadStarter('cafe')); await settle(p, 700); ok(!(await isOpen(p, 'mSlides')) && !(await isOpen(p, 'mStart')), 'the slides or the start window stand over the project'); noErrors(p);
+  const fc = await freshContext({ firstLaunch: true, slides: true }); await fc.ctx.addInitScript(() => { const o = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (k) { if (k === '2d' && this.width === 1600) throw new Error('no canvas'); return o.apply(this, arguments); }; });
+  const q = await fc.open(); await waitOpen(q, 'mSlides'); await settle(q, 1500); ok((await slideNow(q)).text && await q.isVisible('#slNext'), 'the words are gone'); for (let i = 0; i < 4; i++) await q.click('#slNext'); await waitOpen(q, 'mStart'); noPageErrors(q);
+});
+check('Start window: the slides fit a small window and big text, with every button in view', async ({ freshContext }) => {
+  for (const [width, height, zoom] of [[1920, 1080, 1], [1100, 600, 1], [640, 480, 1], [1424, 835, 2]]) { const p = await (await freshContext({ firstLaunch: true, slides: true, viewport: { width: width / zoom, height: Math.round(height / zoom) } })).open(); await waitOpen(p, 'mSlides'); for (let i = 0; i < 4; i++) { const r = await p.evaluate(() => { const d = document.querySelector('#mSlides .dlg'), q = d.getBoundingClientRect(); return { side: d.scrollWidth - d.clientWidth, down: d.scrollHeight - d.clientHeight, out: q.left < 0 || q.right > innerWidth || q.top < 0 || q.bottom > innerHeight, next: document.querySelector('#slNext').getBoundingClientRect().bottom <= q.bottom + 1 }; }); ok(r.side <= 0 && r.down <= 1 && !r.out && r.next, [width, height, zoom, i + 1].join(' ') + ': ' + JSON.stringify(r)); if (i < 3) await p.click('#slNext'); } noErrors(p); }
+});
+check('Start window: an Arabic project name that is too long keeps its beginning', async ({ freshContext }) => {
+  const p = await (await freshContext({ viewport: { width: 1000, height: 700 } })).open(); await p.evaluate(async () => { const S = window.__shotref; S.state.meta = { id: 'ar', name: 'مشهد المطبخ مع شخصين يتحدثان عن الرحلة إلى بيروت في الصباح الباكر' }; S.addObject('box'); S.changed(true); await S.saveRecentNow(); });
+  await fileCmd(p, 'open'); await p.waitForSelector('#recentGrid .rcard b'); const r = await p.evaluate(() => { const b = document.querySelector('#recentGrid .rcard b'), q = b.getBoundingClientRect(), g = document.createRange(); g.setStart(b.firstChild, 0); g.setEnd(b.firstChild, 3); const f = g.getBoundingClientRect(); return { cut: b.scrollWidth > b.clientWidth, seen: f.left >= q.left - 1 && f.right <= q.right + 1 }; }); ok(r.cut && r.seen, JSON.stringify(r)); noErrors(p);
 });

@@ -11,6 +11,19 @@ export const TOUR_COPY = {
     progress: (n, total) => `${n} of ${total}`,
   },
 
+  // The slides on a fresh install, before the start window (Ali, 2026-12-30). Help > What ShotRef does shows them again.
+  slides: {
+    build: { title: 'Build the scene', text: 'Put people, cars and furniture on the floor and show them where to walk.' },
+    move: { title: 'Move the camera', text: 'Pick a ready-made move or draw your own path, and see the picture as you work.' },
+    ask: { title: 'Ask the Assistant', text: 'Say what you want in your own words. It builds the scene and moves the camera for you.', note: 'It needs your own Anthropic key. Anthropic charges for each request.' },
+    export: { title: 'Export for your AI video tool', text: 'Get the clip, a written prompt and the first and last frame in one file.' },
+    // in the pictures
+    panel: { name: 'Assistant', said: 'Two people talk at a table. Circle them slowly.', did: ['Added a man, a woman and a table', 'Camera circles them, 8 s'], field: 'Ask for a change' },
+    cards: { clip: 'Clip', prompt: 'Prompt', promptText: 'A man walks to a table. The camera moves around the pair.', frames: 'First and last frame' },
+    skip: 'Skip', back: 'Back', next: 'Next', start: 'Choose a shot', close: 'Close',
+    of: (n, total) => `Slide ${n} of ${total}`,
+  },
+
   // The start screen on a fresh install (UX 1.13 item 10): only this, no welcome box or Quick start page.
   start: {
     title: 'Make a reference clip for your AI video',
@@ -19,7 +32,7 @@ export const TOUR_COPY = {
     guideText: 'Three small steps on the real screen: add someone, move the camera, export.',
     demo: 'Look around in an example',
     demoText: 'A car chase in one 30-second shot. Play it, then move anything in it.',
-    // on a shot while it plays: two short lines at most, so the picture stays in view (the full sentence is in src/templates.js)
+    // beside the group's heading while a shot plays: one short line (the full sentence is in src/templates.js)
     shots: {
       't-walk': 'They walk to us. The camera moves back.', 't-behind': 'They walk off. The camera follows.', 't-side': 'They run. The camera tracks alongside.',
       't-push': 'They turn to us. The camera moves in.', 't-orbit': 'The camera circles someone standing.', 't-reveal': 'The camera rises behind them over a city.', 't-sit': 'They enter and sit. The camera slides along.',
@@ -70,6 +83,7 @@ export const TOUR_COPY = {
   menu: {
     demo: 'Car chase demo',
     how: 'How do I\u2026',
+    slides: 'What ShotRef does',
     quick: 'Take the quick tour',
     hands: 'Try it hands-on',
   },
@@ -77,6 +91,7 @@ export const TOUR_COPY = {
   // The Help window's Tour tab: the line above the tour buttons (the Quick start steps sit under them).
   helpPage: {
     lead: 'Want a guided walk round the screen first?',
+    slides: 'What ShotRef does',
     quick: 'Take the quick tour',
     hands: 'Try it hands-on',
   },
