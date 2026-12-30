@@ -80,7 +80,7 @@ function cleanDof(v, d) {
 }
 
 const BODIES = ['man', 'woman', 'child'];
-const has = (ids, v) => v != null && v !== '' && ids.has(String(v));
+const has = (ids, v) => (typeof v === 'number' || (typeof v === 'string' && v !== '')) && ids.has(String(v)); /* (anything else in a damaged file is no id: String() of it can even throw) */
 const str = (v, d) => (typeof v === 'string' && v ? v : d);
 
 /* the shot camera (also used for each shot's saved camera): fills and repairs everything, drops references to objects that are gone */
@@ -115,7 +115,7 @@ function cleanCamera(c, defaults, ids, fps = 30) {
   cleanFocus(out, v => has(ids, v), inTime, fps, TIME_MAX); /* who is sharp: focusOn, pulls, fds (focus.js) */
   if ('over' in out) { /* whose shoulder the framing is over, and how it was then (main.js, angleOf) */
     const A = c.over, v3 = v => Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && isFinite(x));
-    if (isObj(A) && has(ids, A.face) && has(ids, A.near) && String(A.face) !== String(A.near) && num(A.f, 0) > 0 && [A.eye, A.to, A.dir].every(v3)) out.over = { face: String(A.face), near: String(A.near), f: A.f, eye: A.eye, to: A.to, dir: A.dir }; else delete out.over;
+    if (isObj(A) && [A.face, A.near].every(v => has(ids, v) && ids.get(String(v)) === 'person') && String(A.face) !== String(A.near) && num(A.f, 0) > 0 && [A.eye, A.to, A.dir].every(v3)) out.over = { face: String(A.face), near: String(A.near), f: A.f, eye: A.eye, to: A.to, dir: A.dir }; else delete out.over;
   }
   if ('cutEnd' in out && (out.cutEnd !== true)) delete out.cutEnd; /* the shot's end was cut off on purpose: also a key one frame past it is hidden, not rounding */
   if ('mount' in c) out.mount = has(ids, c.mount) ? String(c.mount) : null; /* camera rides on this object */
@@ -189,7 +189,7 @@ export function normalizeProject(raw, defaults = {}) {
       visible: o.visible !== false,
     };
   });
-  const ids = new Set(st.objects.map(o => o.id));
+  const ids = new Map(st.objects.map(o => [o.id, o.type]));
 
   /* new-feature fields on objects: only repaired when present, so files from older builds are not changed */
   const groups = isObj(src.groups) ? Object.fromEntries(Object.entries(src.groups).filter(([, g]) => isObj(g)).map(([k, g]) => [k, { ...g, name: str(g.name, 'Group') }])) : {};

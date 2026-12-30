@@ -216,7 +216,8 @@ export function createEngine(host) {
   const OWN_WORDS = 'The person has edited this shot\'s prompt by hand, so these words are not in it: tell them, and that Rewrite from scene in Export puts them in.', ownWords = () => !!(host.ownPrompt && host.ownPrompt());
   /* ---- the camera rig (mount, subject, follow, lag, focus): every input checked here, the app's own functions do the rest ---- */
   /* the moment a still camera is about: 0 s, and in Still mode the picture's, at the playhead */
-  const moment = () => (host.pictures && host.pictures.still() && host.time ? host.time() : 0);
+  let about = null; /* the box's own: the playhead (at) */
+  const moment = () => (about != null ? about : host.pictures && host.pictures.still() && host.time ? host.time() : 0);
   const prevCam = () => (host.evalCam || host.evalCamRaw)(); /* the camera at the playhead in the world */
   const L0 = () => (host.LENS || [8, 300]);
   const lensOf = v => fin(v) ? r4(clamp(v, L0()[0], L0()[1])) : bad('lens is in mm (' + L0()[0] + ' to ' + L0()[1] + ').');
@@ -239,10 +240,10 @@ export function createEngine(host) {
     const R = host.rig, c = S().camera, s0 = R.subject(), m = R.mounted();
     return (s0 ? 'keeps aiming at ' + s0.name + (c.follow && !m ? ' and follows them' : '') : 'no subject') + (c.lag ? ', operator lag ' + fmt(c.lag) : '');
   }
-  /* the only person in the scene (shot_size without person) */
+  /* the only person who shows (shot_size without person) */
   function soloPerson() {
-    const ps = S().objects.filter(o => o.type === 'person');
-    if (ps.length !== 1) bad(ps.length ? 'Say which person: person (id or name).' : 'Add a person first: shot sizes frame people.');
+    const all = S().objects.filter(o => o.type === 'person'), ps = all.filter(o => o.visible !== false);
+    if (ps.length !== 1) bad(ps.length ? 'Say which person: person (id or name).' : all.length ? 'Everybody is hidden: show a person first.' : 'Add a person first: shot sizes frame people.');
     return ps[0];
   }
   const dofOf = () => { const c = S().camera; if (!c.dof) c.dof = { on: false, fstop: 2.8, auto: true, strength: 3 }; return c.dof; };
@@ -1735,7 +1736,7 @@ export function createEngine(host) {
         pos = r.p; aimV = r.tg; solved = 'goal'; if (r.stepped) words = ' Stepped back to fit everyone in.';
       } else {
         const ov = over == null ? null : kind !== 'ots' ? bad('over goes with shot_size "ots".') : find(over, 'person whose shoulder it is'); if (ov && (ov.type !== 'person' || ov.id === who.id)) bad('over is another person than the one the shot shows.');
-        const r = R.planShot(kind, who.id, fl, ov && ov.id, t); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; near = r.over; }
+        const r = R.planShot(kind, who.id, fl, ov && ov.id, t, fin(roll) ? clamp(roll, -90, 90) : null); if (r.err) bad(r.err + '.'); pos = r.p; aimV = r.tg; near = r.over; }
       aimIt = null;
     } else if (person != null) bad('person goes with shot_size or a framing goal (side, height, distance, place, eyes_at, with).');
     if (subj && (aim != null || aim_item != null)) bad('With look_at the camera always aims at ' + subj.name + ': leave aim and aim_item out.');
@@ -1894,6 +1895,8 @@ export function createEngine(host) {
     /* a step the agent gave up on (a look still waiting): it must not draw over later work */
     cancelSlow: () => { if (host.cancelLook) host.cancelLook(); },
     get dirty() { return dirty; },
+    /* the box's framings are about the playhead, as the panel's: fn's calls take t for the moment of a still camera */
+    at(t, fn) { const was = about; about = t; try { return fn(); } finally { about = was; } },
     /* a step of the box changed the scene itself, not through a call: the next finish() makes its undo step */
     touch() { dirty = true; },
   };

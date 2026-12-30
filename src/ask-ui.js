@@ -24,6 +24,14 @@ const el = (tag, props = {}, ...kids) => {
 };
 const t1 = t => String(Math.round(t * 10) / 10);
 
+/* a row of tabs is one stop for Tab: the arrow keys, Home and End go from one to the next, and never on to the shot's frames. go(tab) opens it and puts the keyboard on it; list: up and down too */
+export function tabKeys(bar, go, list = false) {
+  bar.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.altKey || e.metaKey) return; const l = [...bar.querySelectorAll('[role=tab]')].filter(b => !b.hidden), i = l.indexOf(document.activeElement), n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: l.length - 1, ...(list ? { ArrowDown: i + 1, ArrowUp: i - 1 } : {}) }[e.key];
+    if (i < 0 || n === undefined) return; e.preventDefault(); e.stopPropagation(); go(l[(n + l.length) % l.length]);
+  });
+}
+
 export function createAskUI(host) {
   let exact = true, picks = [], now = null, opts = [], shown = null, timer = null, hoverT = null, lastKey = '', readKey = '', subject = null, at = 0, all = false, drag = null, editing = null, wordsKey = '', doc = '', over = null, down = [-99, -99], looked = 0, cost = 0, sees = '', filmT = null, hold = null, held = null, rest = ''; /* rest: "... and waves", typed with the sentence that is being done now: the next one; hold: the sentence that waits for a click on the floor */
   const svg = (inner, cls) => { const s = el('span', { class: cls, 'aria-hidden': 'true' }); s.innerHTML = '<svg viewBox="0 0 24 24">' + inner + '</svg>'; return s; }; /* (only ever our own drawings) */
@@ -37,7 +45,7 @@ export function createAskUI(host) {
   const quick = el('div', { id: 'askQuick', role: 'group', 'aria-label': 'General' }); /* a narrow box: the general tools as small buttons by the search */
   const strip = el('div', { id: 'askStrip' }), left = el('div', { class: 'left' }), foot = el('div', { id: 'askFoot' }, left, cancel, doIt);
   /* when there is no time for the sentence: the shot gets longer at its end (what is in it keeps its times), and the sentence takes the time it then has room for */
-  const longer = el('button', { type: 'button', class: 'pre longer', 'data-role': 'ask-longer', title: 'The shot gets longer at its end. What is in it keeps its times.', onclick: e => { if (host.longer(+longer.dataset.s)) { if (now && now.when) set(now.when.base); else draw(false); } keep(e); } });
+  const longer = el('button', { type: 'button', class: 'pre longer', 'data-c': 'longer', 'data-role': 'ask-longer', title: 'The shot gets longer at its end. What is in it keeps its times.', onclick: e => { if (host.longer(+longer.dataset.s)) { if (now && now.when) set(now.when.base); else draw(false); } keep(e); } });
   let expanded = false, editingNumber = false, lastPair = '';
   const bar = el('div', { id: 'askSlim' });
   const moreActions = el('button', { type: 'button', id: 'askAll', 'aria-expanded': 'false', onclick: e => { expand(); if (!e.detail) input.focus(); } }, 'All actions');
@@ -48,10 +56,7 @@ export function createAskUI(host) {
   const tabs = el('div', { id: 'rightTabs', class: 'tabs', role: 'tablist', 'aria-label': 'Right panel' }, tabW, tabS, tabScene), words = el('div', { id: 'words', role: 'tabpanel', 'aria-labelledby': 'rtWords' });
   for (const [b, id, panel] of [[tabW, 'rtWords', 'words'], [tabS, 'rtSettings', 'props'], [tabScene, 'rtScene', 'props']]) { b.id = id; b.setAttribute('aria-controls', panel); }
   host.props.setAttribute('role', 'tabpanel');
-  tabs.addEventListener('keydown', e => { /* these keys go from tab to tab, and never on to the shot's frames */
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return; e.preventDefault(); e.stopPropagation();
-    const l = [tabW, tabS, tabScene].filter(b => !b.hidden), i = l.indexOf(document.activeElement), b = l[e.key === 'Home' ? 0 : e.key === 'End' ? l.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + l.length) % l.length]; setTab(b.dataset.rt); b.focus();
-  });
+  tabKeys(tabs, b => { setTab(b.dataset.rt); b.focus(); });
 
   function setTab(k) { host.setTab(k); lastKey = ''; tick(); }
   const typed = () => input.value.trim(), keep = e => { if (!e || !e.detail) (find.hidden ? doIt : input).focus(); }; /* the keyboard stays in the box; after a click the keys go back to the scene (Space plays) */
@@ -75,8 +80,8 @@ export function createAskUI(host) {
     bar.classList.toggle('root', !name);
     bar.classList.toggle('person', !!(name && picks[0][0] === '#' && ctx.items.find(x => '#' + x.id === picks[0])?.person));
     const short = { 'Frame someone…': 'Frame', 'Point of view…': 'POV', 'Talk to each other': 'Talk', 'Someone walks here…': 'Walk here' };
-    bar.replaceChildren(...(name ? [el('button', { type: 'button', class: 'who', title: name, onclick: () => set([]) }, name)] : []),
-      ...actions.map(o => el('button', { type: 'button', title: o.label, 'aria-label': o.label, class: o.tool ? 'tool' : '', onclick: e => choose(o, e) },
+    bar.replaceChildren(...(name ? [el('button', { type: 'button', class: 'who', 'data-c': 'bar', title: name, onclick: () => set([]) }, name)] : []),
+      ...actions.map(o => el('button', { type: 'button', 'data-c': 'bar:' + o.picks.join('|'), title: o.label, 'aria-label': o.label, class: o.tool ? 'tool' : '', onclick: e => choose(o, e) },
         svg(host.icon(o.icon), 'ic'), el('span', {}, short[o.label] || o.label.replace(/…$/, '')))));
     fitSlim();
   }
@@ -95,7 +100,7 @@ export function createAskUI(host) {
   /* reads the scene again and shows the sentence, its preview and the choices that exist now */
   let more = '', hint = ''; /* more: what is left of the words being typed, hint: how the box says so */
   function draw(soon = true) {
-    clearTimeout(hoverT); over = null;
+    clearTimeout(hoverT); over = null; const back2 = hold2();
     const ctx = host.ctx(), q = typed(); readKey = host.key();
     now = host.at(ctx, picks); picks = now.picks; aims = targets(ctx);
     const f = q ? host.find(ctx, picks, q) : null; opts = f && f.options.length ? f.options : now.options;
@@ -108,7 +113,7 @@ export function createAskUI(host) {
     editPath.hidden = !edit;
     if (edit) { opts = opts.filter(o => o !== edit); editPath.onclick = e => choose(edit, e); }
     slim(ctx);
-    paint(!!f && f.options.length > 0);
+    paint(!!f && f.options.length > 0); back2();
     clearTimeout(timer); if (drag) timer = setTimeout(look, Math.max(0, looked + Math.max(50, cost * 3) - performance.now())); else if (soon) timer = setTimeout(look, 130); else look(); /* the preview waits for a pause in the typing, and follows a drag as fast as the scene allows */
   }
   const asked = () => now.lead + (now.lead && aims && aims.asks && aims.things ? ' Or click it in the scene.' : '');
@@ -134,7 +139,7 @@ export function createAskUI(host) {
     const from = performance.now(); shown = !typed() && real(now.done) ? host.preview(now.done, drag && now.when ? { at: times()[drag.which] } : { play: play === true }) : host.preview(null); looked = performance.now(); cost = looked - from; sees = shown && !shown.later ? JSON.stringify(now.done.steps) : '';
     if (shown && shown.later) { shown = null; timer = setTimeout(look, 150); } /* something in the scene is being moved */
     doIt.disabled = !!(shown && shown.why); if (shown && shown.why) say(shown.why, true); else if (lead.classList.contains('strong') && !typed() && !now.none) say([now.when ? '' : asked(), hint].filter(Boolean).join(' ')); if (shown && shown.note && !shown.why) say(shown.note, true);
-    if (shown && shown.longer && !drag) { longer.dataset.s = shown.longer; longer.textContent = 'Make the shot ' + shown.longer + ' s'; left.prepend(longer); } else longer.remove();
+    if (shown && shown.longer && !drag) { longer.dataset.s = shown.longer; longer.textContent = 'Make the shot ' + shown.longer + ' s'; if (left.firstChild !== longer) left.prepend(longer); } else longer.remove();
     playing(!!(shown && shown.film), !!(shown && shown.on) || !!drag); paintStrip(); paintWords(true);
   }
   /* pointing at a choice that would finish the sentence shows it before it is picked */
@@ -169,9 +174,9 @@ export function createAskUI(host) {
 
   function paint(search) {
     const d = now.done && !typed(), when = d && now.when;
-    said.replaceChildren(...now.tokens.map(k => el('button', { type: 'button', class: 'tok', title: k.text.length > 18 ? 'Change ' + k.text : 'Change this', onclick: e => { set(k.to || picks.slice(0, k.i), rest); keep(e); } }, k.text)), lead);
+    said.replaceChildren(...now.tokens.map((k, i) => el('button', { type: 'button', class: 'tok', 'data-c': 'tok:' + i, title: k.text.length > 18 ? 'Change ' + k.text : 'Change this', onclick: e => { set(k.to || picks.slice(0, k.i), rest); keep(e); } }, k.text)), lead);
     box.classList.toggle('typing', !!typed()); list.classList.toggle('found', search); back.hidden = !picks.length && !typed(); find.hidden = !!d; if (when) { quick.hidden = true; box.classList.remove('slim'); } badge.hidden = !d; if (!d) playing(false); foot.hidden = !d; doIt.disabled = false;
-    const form = !typed() && now.rows, back2 = hold2(form ? 'rows' : ''); /* the keyboard and the scroll stay on the same choice when only the playhead moved */
+    const form = !typed() && now.rows;
     rows.hidden = !form; rows.replaceChildren();
     if (form) for (const [label, choices] of form) {
       rows.append(el('div', { role: 'group', 'aria-label': label }, el('span', {}, label), ...choices.map(([text, to, on, spot, id]) =>
@@ -183,18 +188,29 @@ export function createAskUI(host) {
     list.hidden = !!when || !!form; strip.hidden = !when;
     if (box.classList.contains('folded')) { if (list.firstChild) list.replaceChildren(); tools = null; grid = list; } /* (nobody sees the tiles: they are made when it opens) */
     else if (!when && !form) paintTiles(search); else if (form) { list.replaceChildren(); quick.hidden = true; }
-    back2();
-    if (!editingNumber) left.replaceChildren(...(when ? whenRow() : d && now.num ? [numField(now.num.t, 'seconds long', v => set([...now.num.base, 's:' + v]))] : d && !form ? [el('span', { class: 'still' }, 'Nothing changes until you click Do it.')] : []));
+    paintLeft(when ? whenRow() : d && now.num ? [numField(now.num.t, 'seconds long', v => set([...now.num.base, 's:' + v]))] : d && !form ? [el('span', { class: 'still' }, 'Nothing changes until you click Do it.')] : []);
     if (when) paintStrip(); aimed = null; names(null);
   }
-  /* what is painted again: afterwards the same choice (by its id, two can have the same name) has the keyboard again, and the same list is where it was scrolled */
+  /* what is painted again: every button made again has a name of its own (data-c: a choice's is its id, two can have the same words). Afterwards the same one has the keyboard again, and the same
+     list is where it was scrolled. (A number that is being typed is never made again: paintLeft. The strip's handles: paintStrip) */
   let painted = '';
-  function hold2(form) {
-    const e = document.activeElement, id = e && e.dataset && e.dataset.c && box.contains(e) && e.matches(':focus-visible') ? e.dataset.c : null, sig = [form, form ? picks.slice(0, 2) : picks, typed(), all].join('|'), same = sig === painted, y = [rows.scrollTop, list.scrollTop, grid.scrollTop]; painted = sig;
+  function hold2() {
+    const e = document.activeElement, id = e && e.dataset && e.dataset.c && box.contains(e) && e.matches(':focus-visible') ? e.dataset.c : null, y = [rows.scrollTop, list.scrollTop, grid.scrollTop];
     return () => {
-      const b = id && [...box.querySelectorAll('[data-c]')].find(b => b.dataset.c === id && !b.hidden && b.offsetParent); if (b) b.focus({ preventScroll: same });
+      const form = !typed() && now.rows, sig = [form ? 'rows' : '', form ? picks.slice(0, 2) : picks, typed(), all].join('|'), same = sig === painted; painted = sig;
+      const b = id && document.activeElement !== e && [...box.querySelectorAll('[data-c]')].find(b => b.dataset.c === id && !b.hidden && b.offsetParent); if (b) b.focus({ preventScroll: same });
       if (same) { rows.scrollTop = y[0]; list.scrollTop = y[1]; if (grid !== list) grid.scrollTop = y[2]; }
     };
+  }
+  /* the times and what stands before them. The number that has the keyboard stays the very same field, whatever is painted again round it (a digit was typed, the playhead moved), so what is half typed in it stays */
+  const timesOf = () => String((now.when || now.num || {}).base);
+  function paintLeft(row) {
+    const i = document.activeElement, last = row[row.length - 1], kept = longer.parentNode === left && now.when ? [longer] : [];
+    if (!i || !i.sync || !left.contains(i) || i.of !== timesOf() || !last || !last.querySelector('input')) { left.replaceChildren(...kept, ...row); return; }
+    const prev = i.closest('.span') || i.closest('.num'), a = [...prev.querySelectorAll('input')], b = [...last.querySelectorAll('input')];
+    i.reconcile = a.length !== b.length; if (i.reconcile) return; /* (a time can turn a walk into sitting from the start, or back: the other field comes or goes once the whole number is typed) */
+    a.forEach((x, j) => { if (x === i) i.sync(b[j]); else x.replaceWith(b[j]); });
+    for (const x of [...left.children]) if (x !== prev && !kept.includes(x)) x.remove(); prev.before(...row.slice(0, -1));
   }
   /* the badge says it is only a preview; while something moves in it, it is also its pause and play button */
   function playing(film, on = true) {
@@ -216,7 +232,7 @@ export function createAskUI(host) {
     const t = opts.map((o, i) => tile(o, i, search)), n = typed() ? -1 : opts.findIndex(o => o.tool); tools = null; grid = list; quick.replaceChildren();
     if (n > 0) {
       grid = el('div', { class: 'things', role: 'group', 'aria-label': 'In the scene' }, ...t.slice(0, n)); tools = el('div', { class: 'tools', role: 'group', 'aria-label': 'General' }, ...t.slice(n));
-      quick.replaceChildren(...opts.slice(n).map(o => pointed(el('button', { type: 'button', class: 'icon', title: o.label, 'aria-label': o.label, onclick: e => choose(o, e) }, svg(host.icon(o.icon), 'ic')), o)));
+      quick.replaceChildren(...opts.slice(n).map(o => pointed(el('button', { type: 'button', class: 'icon', 'data-c': 'quick:' + o.picks.join('|'), title: o.label, 'aria-label': o.label, onclick: e => choose(o, e) }, svg(host.icon(o.icon), 'ic')), o)));
     }
     list.classList.toggle('two', n > 0); list.replaceChildren(...(n > 0 ? [grid, tools] : t)); list.scrollTop = 0; mark(search); fit(); pics();
   }
@@ -244,45 +260,31 @@ export function createAskUI(host) {
     if (all || scenes || !b.length || !list.offsetParent) return;
     const cols = columns(); if (b.length <= cols) return;
     b.slice(cols - 1).forEach(x => { x.hidden = true; });
-    grid.append(el('button', { type: 'button', class: 'more', onclick: e => { all = true; fit(); pics(); names(null); const x = b[cols - 1]; if (x && !e.detail) x.focus(); } }, svg(host.icon('more'), 'pic'), el('span', { class: 'cap' }, b.length - cols + 1 + ' more')));
+    grid.append(el('button', { type: 'button', class: 'more', 'data-c': 'more', onclick: e => { all = true; fit(); pics(); names(null); const x = b[cols - 1]; if (x && !e.detail) x.focus(); } }, svg(host.icon('more'), 'pic'), el('span', { class: 'cap' }, b.length - cols + 1 + ' more')));
   }
 
   /* ---- when: the shot as a strip, with what they do in it; the new part is orange and its start (and a walk's end) can be dragged ---- */
   const times = () => { const s = now.done.steps.find(x => ['walk', 'sit', 'pose'].includes(x.op)), go = s.go != null ? s.go : s.leave; return s.op === 'sit' && go != null ? { id: s.id, a: go, b: s.t, sit: (/ gets (in|on) /.exec(now.done.say) || [])[1] ? 'gets ' + / gets (in|on) /.exec(now.done.say)[1] : 'sits' } : { id: s.id, a: s.t0 != null ? s.t0 : s.t || 0, b: s.t1 != null ? s.t1 : null }; }; /* sit: they walk there first, a is when they leave and b when they sit */
   function setWhen(a, b, soon) { const c = v => Math.round(Math.max(0, Math.min(now.when.end, v)) * 100) / 100; picks = [...now.when.base, 't:' + c(a) + (b != null ? '-' + c(b) : '')]; draw(editingNumber ? false : soon); }
   function numField(v, unit, fn, label = unit, before = '') {
-    const i = el('input', { type: 'number', min: 0, step: 0.5, value: t1(v), 'aria-label': label }); let was = i.value; i.setTime = fn; /* (worked out from the other time as it was before the typing: "1" on the way to "12" moves nothing for good) */
-    i.addEventListener('focus', () => { /* typing starts here: from the times as they are now */
+    const i = el('input', { type: 'number', min: 0, step: 0.5, value: t1(v), 'aria-label': label }); let was = i.value, typing = false; i.of = timesOf(); i.setTime = fn; /* (worked out from the other time as it was before the typing: "1" on the way to "12" moves nothing for good) */
+    /* painted again while it has the keyboard: o is the field that would have come in its place. Not typed in: it says what o says */
+    i.sync = o => { if (!typing) { if (i.value !== o.value) i.value = o.value; was = i.value; } if (!typing || (now.when && picks.length === now.when.base.length)) i.setTime = o.setTime; };
+    i.addEventListener('focus', () => { typing = false; /* typing starts here: from the times as they are now */
       const row = now && now.when && i.closest('#askFoot') ? whenRow() : [], l = row.length ? [...row[row.length - 1].querySelectorAll('input')] : [], own = [...(i.closest('.span') || i.closest('.num')).querySelectorAll('input')]; if (l.length && l.length === own.length) i.setTime = l[own.indexOf(i)].setTime;
     });
     const done = () => { if (i.value !== '' && i.value !== was && isFinite(+i.value)) { was = i.value; i.setTime(+i.value); } };
-    /* Keep the actual number input under the caret, even while the time strip is refreshed.
-       Reconcile the other field and the preset buttons after a complete value. */
-    i.addEventListener('input', () => {
-      if (!now.when || !i.value || !Number.isFinite(+i.value)) return;
-      editingNumber = true;
-      try { done(); } finally { editingNumber = false; }
-      const row = whenRow(), next = row[row.length - 1], prev = i.closest('.span') || i.closest('.num');
-      const fields = [...next.querySelectorAll('input')], j = [...prev.querySelectorAll('input')].indexOf(i);
-      if (fields.length === prev.querySelectorAll('input').length) {
-        fields.forEach((other, k) => { if (j !== k) prev.querySelectorAll('input')[k].replaceWith(other); });
-        [...left.children].forEach(b => { if (b !== prev && !b.classList.contains('longer')) b.remove(); });
-        prev.before(...row.slice(0, -1));
-      }
-      /* A boarding time can turn a walk into sitting from the start, or vice versa.
-         Keep the input alive until the whole number (including a decimal) is typed. */
-      i.reconcile = fields.length !== prev.querySelectorAll('input').length;
-    });
-    i.addEventListener('blur', () => { if (i.isConnected && now.when && i.reconcile) left.replaceChildren(...whenRow()); });
+    i.addEventListener('input', () => { typing = true; if (!now.when || !i.value || !Number.isFinite(+i.value)) return; editingNumber = true; try { done(); } finally { editingNumber = false; } });
+    i.addEventListener('blur', () => { typing = false; if (i.isConnected && now.when && i.reconcile) left.replaceChildren(...whenRow()); });
     i.addEventListener('change', done); i.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); done(); doIt.focus(); } else if (e.key === 'Escape') { e.preventDefault(); doIt.focus(); } }); return el('label', { class: 'num' }, before || null, i, unit);
   }
   const cap = s => s[0].toUpperCase() + s.slice(1);
   function whenRow() {
     const w = times(), own = picks.length > now.when.base.length && w.b != null, at0 = o => { const m = /^t:([\d.]+)/.exec(o.picks[o.picks.length - 1]); return m ? +m[1] : null; }, on = opts.some(o => o.sel) ? null : opts.find(o => at0(o) != null && Math.abs(at0(o) - w.a) < 0.03);
     const start = o => { const t = at0(o); if (!own || t == null || t + 0.3 > now.when.end) set(o.picks, rest); else setWhen(t, Math.min(now.when.end, t + w.b - w.a)); }; /* another start keeps the length they gave it */
-    const row = (l, name, group, off) => (l ? [el('span', { class: 'seats', role: 'group', 'aria-label': group }, el('span', { class: 'num' }, name), ...l.map(o => el('button', { type: 'button', class: 'pre' + (o.sel ? ' sel' : ''), disabled: !!o.off, title: o.off ? off || o.off : null, 'aria-pressed': String(!!o.sel), onclick: e => { set(o.picks, rest); if (!e.detail) doIt.focus(); } }, o.label))), el('i', { class: 'brk' })] : []);
+    const row = (l, name, group, off) => (l ? [el('span', { class: 'seats', role: 'group', 'aria-label': group }, el('span', { class: 'num' }, name), ...l.map((o, i) => el('button', { type: 'button', class: 'pre' + (o.sel ? ' sel' : ''), 'data-c': name + ':' + i, disabled: !!o.off, title: o.off ? off || o.off : null, 'aria-pressed': String(!!o.sel), onclick: e => { set(o.picks, rest); if (!e.detail) doIt.focus(); } }, o.label))), el('i', { class: 'brk' })] : []);
     const seats = [...row(now.seats, 'Seat', 'Which seat', 'Somebody sits there'), ...row(now.crew, 'Driver', 'Who drives')];
-    return [...seats, ...opts.map(o => { const is = o.sel || o === on; return el('button', { type: 'button', class: 'pre' + (is ? ' sel' : ''), 'aria-pressed': String(!!is), onclick: e => { start(o); if (!e.detail) doIt.focus(); } }, o.label); }),
+    return [...seats, ...opts.map(o => { const is = o.sel || o === on; return el('button', { type: 'button', class: 'pre' + (is ? ' sel' : ''), 'data-c': 'start:' + o.label.split(',')[0], 'aria-pressed': String(!!is), onclick: e => { start(o); if (!e.detail) doIt.focus(); } }, o.label); }),
       w.b != null ? el('span', { class: 'span' }, numField(w.a, w.sit ? w.sit + ' at' : 'to', v => setWhen(v, w.sit && (!own || v > w.b - 0.5) ? v + w.b - w.a : Math.max(v + 0.2, w.b)), w.sit ? 'Leaves at, seconds' : 'Starts at, seconds', w.sit ? 'Leaves at' : ''), numField(w.b, 's', v => setWhen(w.sit && !own ? v : Math.min(w.a, v - 0.2), w.sit && !own ? null : v), w.sit ? cap(w.sit) + ' at, seconds' : 'Ends at, seconds')) : numField(w.a, 's', v => setWhen(v, null), 'Starts at, seconds')];
   }
   /* a line's words; in a seat without who they look at, so taking up a talk there never reads as if they got up and sat down again */
