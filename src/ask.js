@@ -156,7 +156,7 @@ function personNode(ctx, o) {
       goNode(ctx, o, true, others),
       node('point', 'Point…', { tok: 'points', words: 'show finger at', lead: 'At what?', kids: () => [node('ahead', 'Straight ahead', timed(ctx, o, pose('point', 'points'), false, t => ctx.can(o.id, 'point', t))), ...others(0).map(x => item(x, { tok: 'at ' + x.name, ...timed(ctx, o, pose('point', 'points at ' + x.name, [{ op: 'face', id: o.id, at: x.id, eyes: true }]), false, t => ctx.can(o.id, 'point', t)) }))] }),
       ...POSES.map(([k, label, says, words]) => node(k, label, { tok: theirs(says, o.body), words, ...timed(ctx, o, pose(k, says), false, t => ctx.can(o.id, k, t)) })),
-      o.path && !o.seated ? standNode(ctx, o) : null, !o.busy && node('enter', 'Enter…', { icon: 'walk', tok: 'enters', words: 'entrance arrive' }), colourNode(o), bodyNode(o), deleteNode(o),
+      o.path && !o.seated ? standNode(ctx, o) : null, node('enter', 'Enter…', { icon: 'walk', tok: 'enters', words: 'entrance arrive', off: o.busy || null }), colourNode(o), bodyNode(o), deleteNode(o),
     ],
   });
 }
@@ -170,7 +170,8 @@ function goNode(ctx, o, run, others, driver) {
         : { ...n, k: 'nobody', label: 'Nobody', tok: 'without a driver', icon: 'drive', words: 'alone empty' };
     };
     return node('walk', 'Drive…', { tok: 'drives', icon: 'drive', words: 'go move drives', lead: 'Who is at the wheel?',
-      kids: () => [...ctx.items.filter(x => x.person && !x.locked && !x.busy).map(make), make(null)] });
+      kids: () => { const no = x => (x.locked ? 'locked' : x.aboard === o.id ? null : x.busy), all = ctx.items.filter(x => x.person); /* (a passenger can take the wheel; whoever can't is shown with the reason) */
+        return [...all.filter(x => !no(x)).map(make), make(null), ...all.filter(no).map(x => item(x, { off: no(x) }))]; } });
   }
   const verb = o.vehicle ? 'drives' : run ? (o.animal && o.animal.gallops ? 'gallops' : 'runs') : 'walks', speed = o.vehicle ? 8 : o.animal ? (run ? o.animal.run : o.animal.walk) : run ? 3.6 : 1.4, up = upAt(ctx, o);
   const go = (more, to, dist) => ((a, b) => {
@@ -280,7 +281,9 @@ function pairNode(ctx, ps) {
   const [a, b] = ps, ids = ps.map(x => x.id);
   const both = (say, steps) => () => ({ say: a.name + ' and ' + b.name + ' ' + say, steps });
   const face = x => ps.map((p, j) => ({ op: 'face', eyes: true, id: p.id, at: x || ps[1 - j].id }));
-  const pose = k => ps.map(p => ({ op: 'pose', id: p.id, pose: k, t: 0 }));
+  /* a pose has a time, as for one person; not chosen: the playhead, for that is what is on the screen */
+  const now = ctx.T > 0.05 ? Math.min(ctx.T, Math.max(0, ctx.end - 0.3)) : 0;
+  const pose = (k, say) => timed(ctx, { acts: [], path: null }, t => { const s = snap(ctx, t == null ? now : t); return { say: a.name + ' and ' + b.name + ' ' + say + ' ' + at(s), when: at(s), steps: ps.map(p => ({ op: 'pose', id: p.id, pose: k, t: s })) }; }, false, t => k === 'stand' || ps.every(p => ctx.can(p.id, k, t)), { t: now, label: 'At the playhead' });
   return node('pair', '2 people', { tok: '2 people', lead: 'What should they do?', typed: true, kids: () => [
     node('dialogue', 'Talk to each other', { icon: 'talk', words: 'conversation dialogue' }),
     node('together', 'Walk together…', { icon: 'walk', tok: 'walk together', lead: 'Where to?', kids: () =>
@@ -290,8 +293,8 @@ function pairNode(ctx, ps) {
     node('face', 'Look at…', { lead: 'At who or what?', kids: () => [node('camera', 'The camera', { icon: 'i:camera', done: both('look at the camera', face('camera')) }),
       ...ctx.items.filter(o => !ids.includes(o.id)).map(o => item(o, { done: both('look at ' + o.name, face(o.id)) }))] }),
     frameBoth(ctx, ps),
-    node('stand', 'Stand up', { done: both('stand up', pose('stand')) }),
-    node('same', 'Same pose…', { icon: 'stand', lead: 'Which pose?', kids: () => [['wave', 'Wave'], ['talk', 'Talk'], ['point', 'Point'], ...POSES.slice(1)].map(([k, label]) => node(k, label, { done: both(label.toLowerCase(), pose(k)) })) })
+    node('stand', 'Stand up', pose('stand', 'stand up')),
+    node('same', 'Same pose…', { icon: 'stand', lead: 'Which pose?', kids: () => [['wave', 'Wave'], ['talk', 'Talk'], ['point', 'Point'], ...POSES.slice(1)].map(([k, label]) => node(k, label, pose(k, label.toLowerCase()))) })
   ] });
 }
 function frameBoth(ctx, ps) {
@@ -310,14 +313,14 @@ function actionRows(ctx, picks) {
   const form = (who, verb, rows, say, steps) => ({ picks, tokens: [{ text: who, i: 0 }, { text: verb, i: 1 }], lead: '', options: [], rows, done: { say, steps } });
   const row = (title, values, key, make) => [title, values.map(([v, text, spot]) => [text, make(v), key === v, spot])];
   if (root === 'pair' && action === 'dialogue' && pair.length === 2) {
-    const [a, b] = pair, mode = one || (pair.every(p => p.seated) ? 'sit' : 'stand'), camera = two || 'two', where = ctx.path ? three || ctx.half : 'whole';
-    const who = a.name + ' and ' + b.name, verb = 'talk to each other ' + ({ stand: 'standing', sit: 'sitting', walk: 'walking' })[mode];
+    const [a, b] = pair, mode = one || (pair.every(p => p.seated) ? 'sit' : 'stand'), camera = two || 'two', where = ctx.path ? three || ctx.half : 'whole', t = mode !== 'walk' && pair.some(p => p.timed) ? snap(ctx, ctx.T) : 0; /* (with something of their own in the shot: from the playhead on; else all through) */
+    const who = a.name + ' and ' + b.name, verb = 'talk to each other ' + ({ stand: 'standing', sit: 'sitting', walk: 'walking' })[mode] + (t > 0.05 ? ', ' + at(t) : '');
     const to = (m, c, w) => [root, action, m, c, w];
     return form(who, verb, [
       row('They', [['stand', 'stand'], ['sit', 'sit'], ['walk', 'walk side by side']], mode, k => to(k, camera, where)),
       row('Camera', [['two', 'Two-shot'], ['first', 'Over ' + a.name + "'s shoulder"], ['second', 'Over ' + b.name + "'s shoulder"], ['all', 'All three, as shots']], camera, k => to(mode, k, where)),
       ...(ctx.path ? [row('Frame', [['start', 'At the start'], ['end', 'At the end'], ['whole', 'Replace the move']], where, k => to(mode, camera, k))] : [])
-    ], who + ' ' + verb, [{ op: 'dialogue', ids: [a.id, b.id], mode, camera, where }]);
+    ], who + ' ' + verb, [{ op: 'dialogue', ids: [a.id, b.id], mode, camera, where, t }]);
   }
   const o = people.find(x => '#' + x.id === root);
   if (o && action === 'enter' && !o.locked && !o.busy) {

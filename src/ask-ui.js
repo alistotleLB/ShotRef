@@ -390,7 +390,7 @@ export function createAskUI(host) {
     /* the click on the floor a sentence waited for ([x, z]; null: called off, so it stands where it was) */
     spot: at => { const h = hold; hold = null; if (!h) return; set(at ? [...h, 'at:' + at.join()] : h, rest); },
     asks: () => (aims ? aims.asks : null), /* null: nothing in the scene can be picked now */ offer: id => (aims && aims.of.get(id)) || null, point, take,
-    open: p => { subject = host.subject(); set(p); }, /* starts the sentence there (Help's Show me), and the tile of a choice in it, if it shows */
+    open: p => { subject = host.subject(); set(p || subject); }, /* starts the sentence there (Help's Show me), and the tile of a choice in it, if it shows */
     tile: k => { const b = btns()[opts.findIndex(o => o.picks && o.picks[o.picks.length - 1] === k)]; return b && !b.hidden && b.offsetParent ? b : null; },
     setTab, typed: () => input.value, film, said: () => picks.slice() };
 }

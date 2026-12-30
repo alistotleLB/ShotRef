@@ -399,10 +399,11 @@ function buildMenu() {
     ] },
     { label: 'Help', submenu: [
       { label: 'How do I…', click: () => send('shotref:menu', 'help') }, /* the Help window, on its How do I... tab (TOUR_COPY.howTo.tab) */
-      /* the same two labels as TOUR_COPY.menu in src/tour-copy.js (this file cannot import the page's ES module) */
+      /* the same labels as TOUR_COPY.menu in src/tour-copy.js (this file cannot import the page's ES module) */
       { label: 'Take the quick tour', click: () => send('shotref:menu', 'tour-basic') },
       /* the hands-on tour is switched off for now (see handsTourOn in src/main.js): set HANDS_TOUR to true here as well to bring it back */
       { label: 'Try it hands-on', visible: HANDS_TOUR, click: () => send('shotref:menu', 'tour-hands') },
+      { label: 'Car chase demo', click: () => send('shotref:menu', 'demo') },
       { type: 'separator' },
       { label: 'Check for updates…', click: () => send('shotref:menu', 'check-updates') }, /* the page opens About and checks; the result shows there (queued until the page listens) */
       { label: 'Check for updates automatically', type: 'checkbox', checked: settings.autoUpdate, click: i => { settings.autoUpdate = i.checked; saveSettings(); } },
