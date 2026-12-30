@@ -18264,7 +18264,7 @@ function askRemove(l) {
     ctx: askCtx, at: askAt, find: askFind, subject: () => askSubject({ pair: selectedPair(), multi: isMulti(), sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), items: state.objects.filter(o => o.visible !== false && o.type !== 'image') }), pick: id => { if (!selIds.includes(id)) select(id, 'single'); }, lines: askLines, preview: askPreview, play: askPlay, icon: k => (k.startsWith('i:') ? IC[k.slice(2) === 'man' ? 'person' : k.slice(2)] || IC.box : ASK_ICONS[k] || IC.box), pics: itemPicsFor, scenePics: scenePicsFor, run: askRun, undo: () => undo(),
     selected: () => (selected === 'camera' || selected === 'target' ? ['camera'] : selIds.length ? selIds : selected ? [selected] : []),
     select: (id, t) => { if (id === 'camera') select('camera'); else select(id, 'single'); setTime(clamp(snapT(t), 0, lastT())); requestRender(); },
-    menu: (b, items) => { const r = b.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, items, b); }, lineMenu: askLineMenu, retime: askRetime, remove: askRemove, escFree: () => !!ask.drag || openModals().length > 0 || !$('#ctxMenu').hidden && !!$('#ctxMenu').offsetParent,
+    menu: (b, items) => { const r = b.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, items, b); }, lineMenu: askLineMenu, retime: askRetime, remove: askRemove, escFree: () => pictureOnly || !!ask.drag || openModals().length > 0 || !$('#ctxMenu').hidden && !!$('#ctxMenu').offsetParent,
     longer: askLonger,
     doc: () => platform.getDoc() + '|' + state.takeId, names: (ids, hot) => { if (hot === ask.hot && ids.length === ask.names.size && ids.every(i => ask.names.has(i))) return; ask.names = new Set(ids); ask.hot = hot; requestRender(); },
   });

@@ -165,19 +165,30 @@ export function createAskUI(host) {
     const d = now.done && !typed(), when = d && now.when;
     said.replaceChildren(...now.tokens.map(k => el('button', { type: 'button', class: 'tok', title: k.text.length > 18 ? 'Change ' + k.text : 'Change this', onclick: e => { set(k.to || picks.slice(0, k.i), rest); keep(e); } }, k.text)), lead);
     box.classList.toggle('typing', !!typed()); list.classList.toggle('found', search); back.hidden = !picks.length && !typed(); find.hidden = !!d; if (when) { quick.hidden = true; box.classList.remove('slim'); } badge.hidden = !d; if (!d) playing(false); foot.hidden = !d; doIt.disabled = false;
-    const form = !typed() && now.rows;
+    const form = !typed() && now.rows, back2 = hold2(form ? 'rows' : ''); /* the keyboard and the scroll stay on the same choice when only the playhead moved */
     rows.hidden = !form; rows.replaceChildren();
     if (form) for (const [label, choices] of form) {
-      rows.append(el('div', { role: 'group', 'aria-label': label }, el('span', {}, label), ...choices.map(([text, to, on, spot]) =>
-        el('button', { type: 'button', title: text, 'aria-pressed': String(!!on), onclick: e => {
+      rows.append(el('div', { role: 'group', 'aria-label': label }, el('span', {}, label), ...choices.map(([text, to, on, spot, id]) =>
+        el('button', { type: 'button', title: text, 'data-c': label + '|' + id, 'aria-pressed': String(!!on), onclick: () => {
           if (spot) { hold = to; host.run({ steps: [{ op: 'path', id: spot, t0: 0 }] }); return; }
-          set(to); if (!e.detail) rows.children[form.findIndex(x => x[0] === label)]?.querySelectorAll('button')[choices.findIndex(x => x[0] === text)]?.focus();
+          set(to);
         } }, text))));
     }
     list.hidden = !!when || !!form; strip.hidden = !when;
-    if (!when && !form) paintTiles(search); else if (form) { list.replaceChildren(); quick.hidden = true; }
+    if (box.classList.contains('folded')) { if (list.firstChild) list.replaceChildren(); tools = null; grid = list; } /* (nobody sees the tiles: they are made when it opens) */
+    else if (!when && !form) paintTiles(search); else if (form) { list.replaceChildren(); quick.hidden = true; }
+    back2();
     if (!editingNumber) left.replaceChildren(...(when ? whenRow() : d && now.num ? [numField(now.num.t, 'seconds long', v => set([...now.num.base, 's:' + v]))] : d && !form ? [el('span', { class: 'still' }, 'Nothing changes until you click Do it.')] : []));
     if (when) paintStrip(); aimed = null; names(null);
+  }
+  /* what is painted again: afterwards the same choice (by its id, two can have the same name) has the keyboard again, and the same list is where it was scrolled */
+  let painted = '';
+  function hold2(form) {
+    const e = document.activeElement, id = e && e.dataset && e.dataset.c && box.contains(e) && e.matches(':focus-visible') ? e.dataset.c : null, sig = [form, form ? picks.slice(0, 2) : picks, typed(), all].join('|'), same = sig === painted, y = [rows.scrollTop, list.scrollTop, grid.scrollTop]; painted = sig;
+    return () => {
+      const b = id && [...box.querySelectorAll('[data-c]')].find(b => b.dataset.c === id && !b.hidden && b.offsetParent); if (b) b.focus({ preventScroll: same });
+      if (same) { rows.scrollTop = y[0]; list.scrollTop = y[1]; if (grid !== list) grid.scrollTop = y[2]; }
+    };
   }
   /* the badge says it is only a preview; while something moves in it, it is also its pause and play button */
   function playing(film, on = true) {
@@ -186,7 +197,7 @@ export function createAskUI(host) {
     if (film) { badge.title = on ? 'Pause the preview' : 'Play the preview'; badge.setAttribute('aria-label', badge.title); } else { badge.removeAttribute('title'); badge.removeAttribute('aria-label'); }
   }
   function tile(o, i, search) {
-    const b = el('button', { type: 'button', role: 'option', id: 'askO' + i, class: 'opt' + (o.sel ? ' sel' : '') + (o.off ? ' off' : '') + (o.del ? ' del' : ''), 'aria-selected': String(search ? i === at : !!o.sel), 'aria-disabled': o.off ? 'true' : null, title: o.label.length > (o.pic ? 12 : 18) || (o.off && o.label.length > 9) ? o.label : null, onclick: e => choose(o, e) },
+    const b = el('button', { type: 'button', role: 'option', id: 'askO' + i, 'data-c': (o.picks || []).join('|'), class: 'opt' + (o.sel ? ' sel' : '') + (o.off ? ' off' : '') + (o.del ? ' del' : ''), 'aria-selected': String(search ? i === at : !!o.sel), 'aria-disabled': o.off ? 'true' : null, title: o.label.length > (o.pic ? 12 : 18) || (o.off && o.label.length > 9) ? o.label : null, onclick: e => choose(o, e) },
       o.hex ? el('i', { class: 'dot', style: 'background:' + o.hex }) : o.big ? el('b', { class: 'big' }, o.big) : svg(host.icon(o.icon), 'pic'), el('span', { class: 'cap' }, o.label), o.off ? el('span', { class: 'why' }, o.off) : null);
     return pointed(b, o);
   }
@@ -234,7 +245,10 @@ export function createAskUI(host) {
   const times = () => { const s = now.done.steps.find(x => ['walk', 'sit', 'pose'].includes(x.op)), go = s.go != null ? s.go : s.leave; return s.op === 'sit' && go != null ? { id: s.id, a: go, b: s.t, sit: (/ gets (in|on) /.exec(now.done.say) || [])[1] ? 'gets ' + / gets (in|on) /.exec(now.done.say)[1] : 'sits' } : { id: s.id, a: s.t0 != null ? s.t0 : s.t || 0, b: s.t1 != null ? s.t1 : null }; }; /* sit: they walk there first, a is when they leave and b when they sit */
   function setWhen(a, b, soon) { const c = v => Math.round(Math.max(0, Math.min(now.when.end, v)) * 100) / 100; picks = [...now.when.base, 't:' + c(a) + (b != null ? '-' + c(b) : '')]; draw(editingNumber ? false : soon); }
   function numField(v, unit, fn, label = unit, before = '') {
-    const i = el('input', { type: 'number', min: 0, step: 0.5, value: t1(v), 'aria-label': label }); let was = i.value; i.setTime = fn;
+    const i = el('input', { type: 'number', min: 0, step: 0.5, value: t1(v), 'aria-label': label }); let was = i.value; i.setTime = fn; /* (worked out from the other time as it was before the typing: "1" on the way to "12" moves nothing for good) */
+    i.addEventListener('focus', () => { /* typing starts here: from the times as they are now */
+      const row = now && now.when && i.closest('#askFoot') ? whenRow() : [], l = row.length ? [...row[row.length - 1].querySelectorAll('input')] : [], own = [...(i.closest('.span') || i.closest('.num')).querySelectorAll('input')]; if (l.length && l.length === own.length) i.setTime = l[own.indexOf(i)].setTime;
+    });
     const done = () => { if (i.value !== '' && i.value !== was && isFinite(+i.value)) { was = i.value; i.setTime(+i.value); } };
     /* Keep the actual number input under the caret, even while the time strip is refreshed.
        Reconcile the other field and the preset buttons after a complete value. */
@@ -245,7 +259,6 @@ export function createAskUI(host) {
       const row = whenRow(), next = row[row.length - 1], prev = i.closest('.span') || i.closest('.num');
       const fields = [...next.querySelectorAll('input')], j = [...prev.querySelectorAll('input')].indexOf(i);
       if (fields.length === prev.querySelectorAll('input').length) {
-        i.setTime = fields[j].setTime;
         fields.forEach((other, k) => { if (j !== k) prev.querySelectorAll('input')[k].replaceWith(other); });
         [...left.children].forEach(b => { if (b !== prev && !b.classList.contains('longer')) b.remove(); });
         prev.before(...row.slice(0, -1));

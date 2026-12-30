@@ -22026,6 +22026,7 @@ const askEsc = async p => { if (await p.isVisible('[data-role=ask-cancel]')) awa
 const askSearch = async (p, s) => { if (!(await p.isVisible('#askIn'))) await askEsc(p); await askType(p, s); await p.press('#askIn', 'Enter'); await settle(p, 250); };
 /* the time fields under the strip: askTime(p, 2) or, for a walk, askTime(p, 1, 3); one time for a seat they walk to is when they sit (the second field) */
 const askTime = async (p, ...t) => { const f = p.locator('#askFoot .num input'), set = async (i, v) => { await f.nth(i).fill(String(v)); await f.nth(i).press('Enter'); await settle(p, 250); }; if (t.length > 1) await set(1, t[1]); await set(t.length < 2 && await p.locator('#askFoot [aria-label^="Sits at"], #askFoot [aria-label^="Gets "]').count() ? 1 : 0, t[0]); };
+const askTiles = async p => { await openActions(p); return askLabels(p); }; /* (a folded box makes no tiles: UX2 fix C Q16) */
 const askLabels = p => p.$$eval('#askOpts .opt .cap, #askFoot .pre', l => l.filter(x => !x.closest('#askOpts[hidden]')).map(x => x.textContent));
 const askWords = p => p.$$eval('.wl', ls => ls.map(l => (l.className.replace('wl', '').replace(' on', '').trim() + ' ' + l.querySelector('.wt').textContent + ' ' + l.querySelector('.ws').textContent).trim()));
 
@@ -22754,12 +22755,12 @@ const askFinds = (p, from, q) => p.evaluate(([from, q]) => { const f = window.__
 const askSaid = p => p.$$eval('#askSaid .tok', l => l.map(x => x.textContent).join(' '));
 
 check('ask box: Get in and Get on are choices of their own where a vehicle has a seat, Get out or Get off comes first once inside, and Sit keeps to chairs', async ({ open }) => {
-  const p = await askOpen(open); ok(!(await askLabels(p)).some(l => /^Get/.test(l)), 'no vehicle, no Get in'); await askCars(p);
-  const a = await askLabels(p); ok(a.slice(0, 4).join() === 'Walk\u2026,Get in\u2026,Get on\u2026,Sit\u2026', 'the first tiles: ' + a.slice(0, 5));
-  await askPick(p, 'Sit\u2026'); ok((await askLabels(p)).join() === 'Chair 1', 'Sit offers ' + await askLabels(p)); await askEsc(p); await askPick(p, 'Get in\u2026'); ok((await askLabels(p)).sort().join() === 'Car 1,SUV 1', 'Get in offers ' + await askLabels(p));
-  await askPick(p, 'SUV 1', 'For the whole shot'); await askDoIt(p); ok((await askLabels(p))[0] === 'Get out', 'inside: ' + (await askLabels(p))[0]);
-  await askPick(p, 'Get out'); ok(/^Soon after the start/.test((await askLabels(p))[0]), 'when: ' + await askLabels(p)); await askDoIt(p); const w = await askWords(p); ok(w.some(l => /^0 to 1 s Woman 1 sits at the wheel of SUV 1$/.test(l)) && w.some(l => /^1 to .* Woman 1 gets out of SUV 1$/.test(l)), 'the shot: ' + w.join(' | '));
-  ok((await askLabels(p))[0] === 'Walk\u2026', 'out again'); await askPick(p, 'Get on\u2026', 'Bike 1'); await askDoIt(p); ok((await askLabels(p))[0] === 'Get off', 'on the bike: ' + (await askLabels(p))[0]); noErrors(p);
+  const p = await askOpen(open); const none = await askTiles(p); ok(none.length > 3 && !none.some(l => /^Get/.test(l)), 'no vehicle, no Get in'); await askCars(p);
+  const a = await askTiles(p); ok(a.slice(0, 4).join() === 'Walk\u2026,Get in\u2026,Get on\u2026,Sit\u2026', 'the first tiles: ' + a.slice(0, 5));
+  await askPick(p, 'Sit\u2026'); ok((await askTiles(p)).join() === 'Chair 1', 'Sit offers ' + await askTiles(p)); await askEsc(p); await askPick(p, 'Get in\u2026'); ok((await askTiles(p)).sort().join() === 'Car 1,SUV 1', 'Get in offers ' + await askTiles(p));
+  await askPick(p, 'SUV 1', 'For the whole shot'); await askDoIt(p); ok((await askTiles(p))[0] === 'Get out', 'inside: ' + (await askTiles(p))[0]);
+  await askPick(p, 'Get out'); ok(/^Soon after the start/.test((await askTiles(p))[0]), 'when: ' + await askTiles(p)); await askDoIt(p); const w = await askWords(p); ok(w.some(l => /^0 to 1 s Woman 1 sits at the wheel of SUV 1$/.test(l)) && w.some(l => /^1 to .* Woman 1 gets out of SUV 1$/.test(l)), 'the shot: ' + w.join(' | '));
+  ok((await askTiles(p))[0] === 'Walk\u2026', 'out again'); await askPick(p, 'Get on\u2026', 'Bike 1'); await askDoIt(p); ok((await askTiles(p))[0] === 'Get off', 'on the bike: ' + (await askTiles(p))[0]); noErrors(p);
 });
 
 check('ask box: every kind of vehicle can be added and is found by name and by everyday words; Delete is offered only to who types it', async ({ open }) => {
@@ -22816,12 +22817,12 @@ check('ask box: in a seat the Words menu offers what can be done there, with the
 });
 
 check('ask box: one name per pose, in the box, Settings and the Words menu; labels fit; the sentence from a thing reads in order', async ({ open }) => {
-  const p = await askOpen(open); const box = await askLabels(p); for (const n of ['Talk on the phone', 'Arms out', 'Arms folded', 'Hands in pockets', 'Hands behind back', 'Hands in front', 'Film with a phone', 'Carry something']) ok(box.includes(n), 'the box has no ' + n);
+  const p = await askOpen(open); const box = await askTiles(p); for (const n of ['Talk on the phone', 'Arms out', 'Arms folded', 'Hands in pockets', 'Hands behind back', 'Hands in front', 'Film with a phone', 'Carry something']) ok(box.includes(n), 'the box has no ' + n);
   await p.locator('.wl', { hasText: 'Woman 1 stands' }).locator('.ed').first().click(); await settle(p, 200); const words = await p.$$eval('#ctxMenu button', l => l.map(b => b.textContent.replace('\u2713', '').trim())); await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings')); await settle(p, 300); const set = await p.$$eval('#props .posegrid button', l => l.map(b => b.textContent));
   for (const n of ['Talk on the phone', 'Arms folded', 'Hands behind back', 'Film with a phone', 'Carry something']) ok(words.includes(n) && set.includes(n), n + ': ' + words + ' / ' + set);
   const over = await p.$$eval('#props .posegrid button', l => l.filter(b => b.scrollWidth > b.clientWidth || b.scrollHeight > b.clientHeight).map(b => b.textContent)); ok(!over.length, 'cut off in Settings: ' + over);
   const cut = () => p.$$eval('#askOpts .cap', l => l.filter(c => c.offsetParent && c.scrollHeight > c.clientHeight + 1).map(c => c.textContent)); await openActions(p); await p.click('#askOpts .more'); await settle(p, 200); ok(!(await cut()).length, 'cut off: ' + await cut());
-  await p.evaluate(() => window.__shotref.select('c')); await settle(p, 300); ok(!(await cut()).length && (await askLabels(p)).includes('Someone walks here\u2026'), 'a chair: ' + await askLabels(p)); await askPick(p, 'Someone walks here\u2026', 'Man 1'); ok(await askSaid(p) === 'Man 1 walks to Chair 1', 'the sentence: ' + await askSaid(p)); noErrors(p);
+  await p.evaluate(() => window.__shotref.select('c')); await settle(p, 300); ok(!(await cut()).length && (await askTiles(p)).includes('Someone walks here\u2026'), 'a chair: ' + await askTiles(p)); await askPick(p, 'Someone walks here\u2026', 'Man 1'); ok(await askSaid(p) === 'Man 1 walks to Chair 1', 'the sentence: ' + await askSaid(p)); noErrors(p);
 });
 
 check('ask box: a seat they walk to has a start too; the times say what they are, and another start keeps the length that was set', async ({ open }) => {
@@ -29852,6 +29853,44 @@ check('UX2 fix B 15: an entrance starts out of the picture on the side that was 
   await p.evaluate(() => window.__shotref.setView('top')); await settle(p, 400); await askPick(p, 'Enter…'); await fixRow(p, 'at a spot I click'); const c = await p.locator('#c').boundingBox(), mid = await p.evaluate(() => window.__shotref.topTarget()); await p.mouse.click(c.x + c.width / 2, c.y + c.height / 2); await settle(p, 400); ok(!await p.isDisabled('[data-role=ask-do]'), 'spot: ' + await askSay(p)); await askDoIt(p);
   const e = await at(end), a = await at(0); ok(a.out > 1.05 && Math.hypot(e.x - mid[0], e.z - mid[2]) < 0.3, 'the spot: ' + JSON.stringify([a, e, mid])); noErrors(p);
 });
+/* ---- UX2 fix C, helper Q: camera, framing, box and panels ---- */
+const fixType = async (p, i, s) => { const f = p.locator('#askFoot .num input').nth(i); await f.focus(); await p.keyboard.press('Control+a'); await p.keyboard.type(s, { delay: 40 }); await settle(p, 200); };
+const fixTimes = p => p.$$eval('#askFoot .num input', l => l.map(i => +i.value));
+check('UX2 fix C Q1: a time typed digit by digit leaves the other end where it was: several digits, decimals, a new value, sitting down and getting in', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.settings.duration = 20; s.objects.push(O('c', 'chair', 'Chair 1', 7, 0), O('k', 'car', 'Car 1', -3, 5)); }, 'w');
+  const is = async (want, what) => { const r = await fixTimes(p); ok(r.length === want.length && r.every((v, i) => near2(v, want[i], 0.051)), what + ': ' + JSON.stringify(r) + ', not ' + JSON.stringify(want)); };
+  await askPick(p, 'Walk\u2026', 'To the left'); await askTime(p, 4, 7); await is([4, 7], 'setup');
+  await fixType(p, 1, '12'); await is([4, 12], '12 in the end'); await fixType(p, 1, '10'); await is([4, 10], '10 over it'); await fixType(p, 1, '10.5'); await is([4, 10.5], 'a decimal');
+  await fixType(p, 0, '15'); await is([15, 15.5], 'a start past the end takes it along'); await fixType(p, 0, '1.5'); await is([1.5, 10.5], 'and gives it back when it is typed again');
+  await p.keyboard.press('Enter'); await fixType(p, 1, '12'); await is([1.5, 12], 'after Enter'); await askDoIt(p); let k = (await objOf(p, 'w')).keys.map(k => k.t); ok(near2(k[0], 1.5, 0.05) && near2(k[k.length - 1], 12, 0.05), 'stored: ' + k); await fixUndo(p);
+  for (const [what, picks] of [['Chair 1', ['Sit\u2026', 'Chair 1']], ['Car 1', ['Get in\u2026', 'Car 1']]]) {
+    await askPick(p, ...picks); await askTime(p, 5, 9); let f = await fixTimes(p); ok(f.length === 2 && f[0] === 5, what + ' setup: ' + f);
+    await fixType(p, 1, '12'); await is([5, 12], what + ', 12'); await fixType(p, 1, '10.5'); await is([5, 10.5], what + ', 10.5'); await fixType(p, 0, '3'); await is([3, 10.5], what + ', leaves at 3');
+    await askDoIt(p); const a = (await objOf(p, 'w')).acts.find(a => a.at); ok(near2(a.t, 10.5, 0.05), what + ' stored: ' + JSON.stringify(a)); await fixUndo(p);
+    /* untouched: when they leave goes with it, also when the first digit has them sit from the start */
+    await askPick(p, ...picks); await fixType(p, (await fixTimes(p)).length - 1, '12'); f = await fixTimes(p); await p.keyboard.press('Tab'); await settle(p, 200); f = await fixTimes(p); ok(f.length === 2 && f[0] > 6 && f[1] === 12, what + ', from the default: ' + f); await askEsc(p);
+  }
+  noErrors(p);
+});
+check('UX2 fix C Q14: Escape leaves Only the picture first, All actions stays open behind it', async ({ open }) => {
+  const p = await askOpen(open), only = () => p.evaluate(() => document.body.classList.contains('pictureOnly')); await p.click('#askAll'); await settle(p, 200); await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('v'); await settle(p, 200); ok(await only(), 'setup');
+  await p.keyboard.press('Escape'); await settle(p, 200); ok(!await only() && await p.isVisible('#askOpts'), 'the picture first'); await p.keyboard.press('Escape'); await settle(p, 200); ok(await p.isVisible('#askAll'), 'then the box'); noErrors(p);
+});
+check('UX2 fix C Q15: the playhead moves while a choice in the box has the keyboard: it keeps it, also with two of the same name, and the list stays where it was scrolled', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { for (let i = 0; i < 40; i++) s.objects.push(O('c' + i, 'chair', 'Chair', (i % 8) * 1.2 - 4, -2 - Math.floor(i / 8))); }, 'w');
+  const at = () => p.evaluate(() => { const e = document.activeElement, l = e.closest('#askRows,#askOpts'); return l ? [l.id, [...l.querySelectorAll('button')].indexOf(e), Math.round(l.scrollTop), l.scrollHeight > l.clientHeight + 40] : [e.tagName, -1, 0, false]; });
+  const scrub = async () => { for (const t of [1, 2]) { await p.evaluate(t => window.__shotref.setT(t), t); await settle(p, 200); } };
+  const to = async (sel, i, key) => { await p.locator(sel).nth(i - 1).focus(); await p.keyboard.press(key); await settle(p, 150); };
+  await askPick(p, 'Sit\u2026'); await p.click('#askOpts .more'); await settle(p, 200); await to('#askOpts .opt', 35, 'ArrowRight'); let a = await at(); ok(a[1] === 35 && a[2] > 0, 'setup, tiles: ' + a); await scrub(); ok(canon(await at()) === canon(a), 'tiles: ' + await at() + ' was ' + a); await askEsc(p);
+  await askLoad(p, (s, O) => { for (let i = 0; i < 40; i++) s.objects.push({ ...O('a' + i, 'person', 'Ann', (i % 8) * 1.2 - 4, -2 - Math.floor(i / 8)), opts: { body: 'man', pose: 'stand' } }); }, 'w');
+  await askPick(p, 'Enter\u2026'); await to('#askRows button', 30, 'Tab'); a = await at(); ok(a[1] === 30 && a[2] > 0 && a[3], 'setup: ' + a); await scrub(); ok(canon(await at()) === canon(a), 'rows: ' + await at() + ' was ' + a);
+  await p.keyboard.press('Enter'); await settle(p, 250); ok(canon(await at()) === canon(a) && await p.locator('#askRows button').nth(30).getAttribute('aria-pressed') === 'true', 'picked with the keyboard, one of many with that name: ' + await at()); noErrors(p);
+});
+check('UX2 fix C Q16: a folded box makes no tiles while the playhead moves, and has them all when it opens', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s, O) => { s.objects = Array.from({ length: 80 }, (_, i) => ({ ...O('p' + i, 'person', 'P' + i, (i % 10) * 1.1 - 5, Math.floor(i / 10) * 1.1 - 4), opts: { body: 'man', pose: 'stand' } })); }, 'p44'); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 700); ok(await p.isVisible('#askAll'), 'setup: folded');
+  const r = await p.evaluate(async () => { const S = window.__shotref; let n = 0; const o = new MutationObserver(l => { for (const m of l) n += m.addedNodes.length; }); o.observe(document.querySelector('#askOpts'), { childList: true, subtree: true }); const t0 = performance.now(); let work = 0; for (let i = 1; i <= 30; i++) { const a = performance.now(); S.setT(i / 24); await new Promise(r => requestAnimationFrame(r)); await new Promise(r => setTimeout(r)); work += performance.now() - a; } o.disconnect(); return { n, ms: work / 30 }; });
+  if (process.env.SHOTREF_SHOT) console.log('   ' + r.ms.toFixed(1) + ' ms a step, ' + r.n + ' tiles or parts made'); ok(r.n === 0, 'made while folded: ' + r.n); await p.click('#askAll'); await settle(p, 300); ok(await p.locator('#askOpts .opt').count() > 80, 'open: ' + await p.locator('#askOpts .opt').count()); await p.click('#askOpts .opt:has(.cap:text-is("P3"))'); await settle(p, 300); ok((await askSaid(p)) === 'P3', 'and they work'); noErrors(p);
+}, { serial: true });
 check('UX2 fix B look: the closed box line shows each action with its word, as many as fit, and the rest behind All actions', async ({ open }) => {
   const p = await fixCafe(open, [0]), seen = {};
   const read = () => p.evaluate(() => { const bar = document.querySelector('#askSlim'), B = bar.getBoundingClientRect(), l = [...bar.children].filter(b => b.offsetWidth); return { all: !!document.querySelector('#askAll').offsetWidth, w: innerWidth, b: l.map(b => { const s = b.classList.contains('who') ? b : b.querySelector('span:last-child'), i = b.querySelector('.ic'), r = b.getBoundingClientRect(); return { t: b.textContent.trim(), word: !!s && s.offsetWidth > 8, cut: !!s && s.scrollWidth > s.clientWidth + 1, icon: !!i && i.offsetWidth > 0, tool: b.classList.contains('tool'), who: b.classList.contains('who'), out: r.right > B.right + 1 }; }) }; });
