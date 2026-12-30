@@ -918,11 +918,9 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #askBox.folded #askFind{width:34px}
 #askBox.folded #askIn{background:transparent;border:0;padding:0;cursor:pointer}
 #askBox.folded #askIn::placeholder{color:transparent}
-#askSlim{overflow:hidden;display:flex;align-items:center;flex:1;min-width:0;gap:4px}
-#askSlim button,#askAll,#askEdit{display:flex;align-items:center;justify-content:center;gap:7px;height:32px;font-size:13px;min-width:0;padding:0 9px;color:var(--ink2);background:transparent}
-#askSlim .who,#askEdit{background:var(--ctl)}
+#askSlim{overflow:hidden;display:flex;align-items:center;flex:1;min-width:0;gap:6px;padding:4px;margin:-4px} /* (the padding: room for the keyboard's outline) each action is a button of its own; the name in front is a heading (Ali, 2026-12-30) */
+#askSlim button,#askAll,#askEdit{display:flex;align-items:center;justify-content:center;gap:7px;height:32px;font-size:13px;min-width:0;padding:0 9px;color:var(--ink);background:var(--panel2)}
 #askSlim button span:last-child,#askSlim .who,#askRows button{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#askSlim .who{max-width:25%;font-weight:600}
 #askAll,#askEdit{flex:none}
 #askAll:after{content:'▴';font-size:11px}
 #askSlim button:hover,#askAll:hover,#askEdit:hover,#askBox.folded #askIn:hover{background:var(--ctlh);color:var(--ink)}
@@ -932,9 +930,11 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
 #askRows button{max-width:min(100%,200px);min-height:32px}
 #askRows [aria-pressed=true]{background:var(--sel);box-shadow:var(--ring-on);color:var(--ink)}
 #askSlim button .ic{flex:none}
-#askSlim button{flex:none;max-width:150px;padding:0 6px}
+#askSlim button{flex:none;max-width:160px;padding:0 10px 0 8px}
+#askSlim .who{max-width:25%;padding:0 6px;font-weight:600;background:transparent}
 #askSlim.root button.tool .ic{display:none}
-#askSlim.words button{padding:0 5px;gap:0}
+#askSlim.root button.tool{padding:0 10px}
+#askSlim.words button:not(.who){padding:0 8px;gap:0}
 #askSlim.words .ic,#askSlim button[hidden]{display:none}
 #askRow{display:flex;align-items:center;gap:8px;min-height:34px}
 #askBack{flex:none;width:32px;height:32px;min-width:0;padding:0;display:grid;place-items:center;background:transparent;border:0;color:var(--ink2)}

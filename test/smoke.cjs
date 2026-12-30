@@ -30202,12 +30202,13 @@ check('UX2 fix E E18: Doing now says what is drawn on every frame, and right aft
 });
 check('UX2 fix B look: the closed box line shows each action with its word, as many as fit, and the rest behind All actions', async ({ open }) => {
   const p = await fixCafe(open, [0]), seen = {};
-  const read = () => p.evaluate(() => { const bar = document.querySelector('#askSlim'), B = bar.getBoundingClientRect(), l = [...bar.children].filter(b => b.offsetWidth); return { all: !!document.querySelector('#askAll').offsetWidth, w: innerWidth, b: l.map(b => { const s = b.classList.contains('who') ? b : b.querySelector('span:last-child'), i = b.querySelector('.ic'), r = b.getBoundingClientRect(); return { t: b.textContent.trim(), word: !!s && s.offsetWidth > 8, cut: !!s && s.scrollWidth > s.clientWidth + 1, icon: !!i && i.offsetWidth > 0, tool: b.classList.contains('tool'), who: b.classList.contains('who'), out: r.right > B.right + 1 }; }) }; });
+  const read = () => p.evaluate(() => { const bar = document.querySelector('#askSlim'), B = bar.getBoundingClientRect(), l = [...bar.children].filter(b => b.offsetWidth); return { all: !!document.querySelector('#askAll').offsetWidth, w: innerWidth, b: l.map(b => { const s = b.classList.contains('who') ? b : b.querySelector('span:last-child'), i = b.querySelector('.ic'), r = b.getBoundingClientRect(); return { t: b.textContent.trim(), word: !!s && s.offsetWidth > 8, cut: !!s && s.scrollWidth > s.clientWidth + 1, icon: !!i && i.offsetWidth > 0, tool: b.classList.contains('tool'), who: b.classList.contains('who'), out: r.right > B.right + 1, l: r.left, r: r.right, bg: getComputedStyle(b).backgroundColor }; }) }; });
   for (const [w, h] of [[1424, 835], [1280, 720], [1100, 700], [1024, 700]]) { await p.setViewportSize({ width: w, height: h }); await settle(p, 300);
     for (const [what, sel] of [['person', [0]], ['two', [0, 1]], ['camera', 'camera'], ['nothing', null]]) {
       await p.evaluate(sel => { const S = window.__shotref, ps = S.state.objects.filter(o => o.type === 'person'); if (!Array.isArray(sel)) S.select(sel); else sel.forEach((i, n) => S.select(ps[i].id, n ? 'toggle' : 'single')); }, sel); await settle(p, 350);
       const r = await read(), acts = r.b.filter(b => !b.who), icons = acts.filter(b => !b.tool).map(b => b.icon); seen[what + w] = acts.length;
-      ok(r.all && acts.length >= 2 && r.b.every(b => b.word && !b.cut && !b.out) && new Set(icons).size < 2, what + ' at ' + w + ': ' + JSON.stringify(r)); } }
+      ok(r.all && acts.length >= 2 && r.b.every(b => b.word && !b.cut && !b.out) && new Set(icons).size < 2, what + ' at ' + w + ': ' + JSON.stringify(r));
+      ok(acts.every(b => b.bg !== 'rgba(0, 0, 0, 0)') && r.b.every((b, i) => !i || b.l - r.b[i - 1].r >= 5), 'each action is a button of its own (Ali, 2026-12-30), ' + what + ' at ' + w + ': ' + JSON.stringify(r)); } }
   ok(seen.person1424 === 5 && seen.person1024 < 5, 'how many: ' + JSON.stringify(seen)); noErrors(p);
 });
 check('UX2 fix B look: Frame both is the camera\u2019s: "Camera frames Man 1 and Woman 1"', async ({ open }) => {

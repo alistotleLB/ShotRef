@@ -85,14 +85,15 @@ export function createAskUI(host) {
         svg(host.icon(o.icon), 'ic'), el('span', {}, short[o.label] || o.label.replace(/…$/, '')))));
     fitSlim();
   }
-  /* every action shown has its word: without the icons when only that makes them all fit, else fewer of them (the rest is behind All actions) */
+  /* every action shown has its word: without the icons when only that makes them all fit, else as many as fit, without the icons when that shows more of them (the rest is behind All actions) */
   function fitSlim() {
     if (bar.hidden || !bar.clientWidth) return;
     const l = [...bar.children].filter(b => !b.classList.contains('who')), over = () => bar.scrollWidth > bar.clientWidth;
     for (const b of l) b.hidden = false; bar.classList.remove('words'); if (!over()) return;
     bar.classList.add('words'); if (!over()) return; bar.classList.remove('words');
     if (bar.classList.contains('root')) { const tools = l.filter(b => b.classList.contains('tool')), things = l.filter(b => !b.classList.contains('tool')); l.length = 0; l.push(...[things[0], tools[0], things[1], tools[1], things[2], ...tools.slice(2)].filter(Boolean)); } /* (nothing selected: Camera and Add stay longer than the third thing) */
-    while (l.length > 1 && over()) l.pop().hidden = true;
+    const some = words => { bar.classList.toggle('words', words); for (const b of l) b.hidden = false; let n = l.length; while (n > 1 && over()) l[--n].hidden = true; return n; }, n = some(false);
+    if (some(true) <= n) some(false);
   }
   new ResizeObserver(fitSlim).observe(bar);
   input.addEventListener('focus', expand);
