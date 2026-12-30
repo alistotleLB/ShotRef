@@ -42,7 +42,7 @@ import { ASK_ICONS } from './ask-icons.js';
 import { askAt, askFind, askSubject, SAYS, POSE_NAMES, MOVE_NAMES, CAM_SAYS, theirs, secs } from './ask.js';
 import { createFindModel } from './find-model.js';
 import * as ROUTE from './ai/route.js';
-import { TEMPLATES, fillTemplate, SLIDE_WALK, isTemplate, templatePicTime } from './templates.js';
+import { TEMPLATES, fillTemplate, SLIDE_WALK, SLIDE_CLIP, isTemplate, templatePicTime } from './templates.js';
 import { CLIMB, CORNER, FOLLOW, cornerExcess, easeIn, excess, hiddenBy, levelMove, payJump, payLand, payNeed, payNone, payOwed, payStep, springStep, tiltLand, tiltStep } from './follow.js';
 import { createDofKit, lensBlur, lensSamples, lensPoints, fillScale, ANAMORPHIC } from './dof.js';
 import { analyzeTexture, paintTexture, partName, hexDist, PAINT_SIZE, PAINT_SMALL } from './paint.js';
@@ -11027,7 +11027,7 @@ function asideDraw(c, fn) {
     c.views = new Map(views); for (const v of c.views.values()) scene.remove(v.group);
     views.clear(); for (const [id, v] of mine) { views.set(id, v); v.group.visible = shown.get(id); }
     otherScene(); picSwap = null; state = keep.state; plateTex = keep.plateTex; plateKey = keep.plateKey; depthCache = keep.depthCache; swapping = false;
-    fly(); applyAll(keep.T); applyEnv(); requestRender();
+    fly(); applyAll(keep.T); applyEnv(); if (!c.often) requestRender(); /* often: drawn many times a second on a canvas of its own (the slides); the picture on screen is still right, and is drawn again once they are gone */
   }
   return out;
 }
@@ -11050,7 +11050,7 @@ function renderStarterPic(kind) {
 }
 /* ---- the first-start slides (src/slides.js) ---- */
 const slideSets = new Map(); /* set -> as asideSet, while the slides are being drawn */
-const slideSet = kind => { if (!slideSets.has(kind)) { const c = asideSet(kind); c.st.settings.aspect = '16:9'; /* (not what the person starts new projects with) */ slideSets.set(kind, c); } return slideSets.get(kind); };
+const slideSet = kind => { if (!slideSets.has(kind)) { const c = asideSet(kind); c.often = true; c.st.settings.aspect = '16:9'; /* (not what the person starts new projects with) */ slideSets.set(kind, c); } return slideSets.get(kind); };
 const slideDrop = c => { asideDrop(c); if (c.film) { disposeTree(c.film); c.film = null; } };
 /* a film camera on a tripod, in the shot camera's colour; slideCameraAt stands it on the floor under p (up: held that high over it), aimed at tg */
 function slideCamera() {
@@ -11085,20 +11085,21 @@ function slidePics(kind, list, { rain = 1, lift = null } = {}) {
       const out = list.map(({ cv, w, t, from, film }) => {
         const hh = Math.round(w * 9 / 16); st.camera = look(from); otherScene();
         if (film) { scene.add(c.film = c.film || slideCamera()); slideCameraAt(c.film, film, film.up); } else if (c.film) scene.remove(c.film);
-        renderExportFrame(r, Math.min(lastT(), t), w, hh); if (c.film) scene.remove(c.film);
+        renderExportFrame(r, t, w, hh); /* (past the last key everybody stands, and the rain goes on) */ if (c.film) scene.remove(c.film);
         if (cv.width !== w || cv.height !== hh) { cv.width = w; cv.height = hh; }
         cv.getContext('2d').drawImage(r.domElement, 0, H - hh, w, hh, 0, 0, w, hh);
         renderCam.updateMatrixWorld(true); const see = renderCam.projectionMatrix.clone().multiply(renderCam.matrixWorldInverse);
         return q => { const v = new THREE.Vector3(...q).applyMatrix4(see); return [(v.x + 1) / 2 * w, (1 - v.y) / 2 * hh]; };
       });
+      c.saw = list.map(({ t, from, film }) => ({ t, cam: from ? from.p.slice() : null, film: film ? film.p.slice() : null })); /* (tests) */
       return exLost(r) ? null : out; /* (the graphics card was reset: once more, with a new renderer) */
     });
     if (c.bad) { slideDrop(c); slideSets.delete(kind); throw new Error('The slide\'s scene could not be drawn.'); } /* (built again for the next slide: it may have been this one picture) */
     return seen;
   } finally { st.camera = own; if (wet) S.weather = wet; for (const [o, vis, base, keys] of back) Object.assign(o, { visible: vis, base, keys }); if (c.film) scene.remove(c.film); }
 }
-const slides = createSlides({ $, h, copy: TOUR_COPY.slides, assistant: () => hasFeature('assistant'), openModal, closeModal: id => closeModal($('#' + id)), pics: slidePics, camAt: slideCamAt, walk: smoothWay(SLIDE_WALK), calm: () => ask.calmMotion(),
-  drop: () => { for (const c of slideSets.values()) slideDrop(c); slideSets.clear(); /* (they have no files; those of My templates may be open behind) */ if (exRenderer) { clearTimeout(exReleaseTimer); exReleaseTimer = setTimeout(releaseExportMemory, 3000); } },
+const slides = createSlides({ $, h, copy: TOUR_COPY.slides, assistant: () => hasFeature('assistant'), openModal, closeModal: id => closeModal($('#' + id)), pics: slidePics, camAt: slideCamAt, walk: smoothWay(SLIDE_WALK), clip: SLIDE_CLIP, calm: () => ask.calmMotion(),
+  drop: () => { for (const c of slideSets.values()) slideDrop(c); slideSets.clear(); requestRender(); /* (they have no files; those of My templates may be open behind) */ if (exRenderer) { clearTimeout(exReleaseTimer); exReleaseTimer = setTimeout(releaseExportMemory, 3000); } },
   done: firstTime => { if (firstTime) openStarters(true); } });
 /* firstTime: a fresh install; the start window follows them */
 function openSlides(firstTime = false) {
@@ -20098,7 +20099,9 @@ async function boot() {
     tpls: { save: saveMyTemplate, rename: renameMyTemplate, drop: dropMyTemplate, add: addTemplateFile, file: id => tplFileText(myTpl(MY + id)), read: readMyTemplates, list: () => myTpls.map(({ text, ...t }) => ({ ...t, size: text.length })), aside: () => asideAssets.size,
       clip: async (id, n) => { const c = clipFor(MY + id); for (let i = 0; i < 400 && c.frames.length < Math.min(n, c.n) && !c.bad; i++) { clipDraw(c, 20); await sleep(10); } return { frames: c.frames.map(f => f.toDataURL()), n: c.n, bad: !!c.bad }; }, dropClips },
     /* the first-start slides: a moment of the one on screen, its last frame, and a set's items with where they stand in it and where they were drawn (null: not shown) */
-    slides: { now: () => slides.now(), seek: s => slides.seek(s), finish: () => slides.finish(), all: () => slides.all(), costs: () => slides.costs(), drawn: k => { const c = slideSet(k); return c.st.objects.map(o => { const v = c.views && c.views.get(o.id); return { type: o.type, at: o.keys.length ? null : o.base.p, drawn: v && v.group.visible ? v.group.position.toArray() : null }; }); } },
+    slides: { now: () => slides.now(), saw: k => slideSet(k).saw, stands: k => { /* what each thing of a set covers on the ground, up to 1.4 m: the corners of its own box, [x, z] */
+        const c = slideSet(k), q = new THREE.Vector3(); return c.st.objects.map(o => { const g = c.views.get(o.id).group, b = new THREE.Box3(), own = new THREE.Matrix4(); g.updateMatrixWorld(true); own.copy(g.matrixWorld).invert(); g.traverse(m => { const a = m.isMesh && m.geometry.attributes.position; if (a) for (let i = 0; i < a.count; i++) { q.fromBufferAttribute(a, i).applyMatrix4(m.matrixWorld); if (q.y < 1.4) b.expandByPoint(q.applyMatrix4(own)); } });
+          return { type: o.type, box: [[b.min.x, b.min.z], [b.max.x, b.min.z], [b.max.x, b.max.z], [b.min.x, b.max.z]].map(([x, z]) => { q.set(x, 0, z).applyMatrix4(g.matrixWorld); return [q.x, q.z]; }) }; }); }, seek: s => slides.seek(s), finish: () => slides.finish(), all: () => slides.all(), costs: () => slides.costs(), drawn: k => { const c = slideSet(k); return c.st.objects.map(o => { const v = c.views && c.views.get(o.id); return { type: o.type, at: o.keys.length ? null : o.base.p, drawn: v && v.group.visible ? v.group.position.toArray() : null }; }); } },
     clips: () => ({ playing: clipPlay && clipPlay.kind, shown: clipPlay ? clipPlay.shown : -1, kept: [...starterClips].map(([k, c]) => [k, c.frames.length, c.n]), canvas: document.querySelectorAll('#startGrid canvas.clip').length, sceneKids: scene.children.filter(x => x.name !== 'weather').length, wetKids: scene.children.filter(x => x.name === 'weather').length }),
     frameEditorView, frameStats, newShot, switchShot, deleteShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); keepAboveFloor(); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), topZoom: () => topCam.zoom, starterPics: () => Object.fromEntries(starterPics),
     editCamPos: () => edCam.position.toArray(), editCamTarget: () => edControls.target.toArray(), follow: { step: dt => followStep(dt), tick: (dt, played) => followTick(dt, played), reset: followReset, play: followPlayStart, sight: (e, q) => followSight(new THREE.Vector3().fromArray(e), new THREE.Vector3().fromArray(q)), info: followInfo, group: id => { const v = views.get(id); return v ? v.group : null; } }, detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),

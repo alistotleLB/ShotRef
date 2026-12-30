@@ -18,8 +18,8 @@ export const TOUR_COPY = {
     ask: { title: 'Ask the Assistant', text: 'Say what you want in your own words. It builds the scene and moves the camera for you.', note: 'It needs your own Anthropic key. Anthropic charges for each request.' },
     export: { title: 'Export for your AI video tool', text: 'Get the clip, a written prompt and the first and last frame in one file.' },
     // in the pictures
-    panel: { name: 'Assistant', said: 'A rainy street at night. Two police cars block the road, lights flashing. A man walks towards them. Circle him slowly.', did: ['Built a street with two police cars and a man', 'Night and rain, lights flashing', 'Camera circles him, 8 s'], field: 'Ask for a change' },
-    cards: { clip: 'Clip', prompt: 'Prompt', promptText: 'A man walks to a table. The camera moves around the pair.', frames: 'First and last frame' },
+    panel: { name: 'Assistant', said: 'A rainy street at night. Two police cars block the road, lights flashing. A man walks towards them. Circle him slowly.', did: ['Built a street with trees, two police cars and a man', 'Night and rain, lights flashing', 'Camera circles him, 5 s'], field: 'Ask for a change' },
+    cards: { clip: 'Clip', prompt: 'Prompt', promptText: 'A rainy street at night. A man walks towards two police cars, lights flashing. The camera circles him.', frames: 'First and last frame' },
     skip: 'Skip', back: 'Back', next: 'Next', start: 'Choose a shot', close: 'Close',
     of: (n, total) => `Slide ${n} of ${total}`,
   },
