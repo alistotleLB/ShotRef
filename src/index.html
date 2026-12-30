@@ -138,8 +138,10 @@ button.icon svg,.ib svg,.tp svg{width:17px;height:17px;stroke:currentColor;fill:
 #reverseInfo{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #bReverse{flex:none;color:var(--acc);background:none;font-weight:600}
 #bReverse:hover{background:#ffffff12}
-#hud{left:50%;top:46px;transform:translateX(-50%);display:flex;justify-content:center;gap:14px;font-size:12px;color:#d9dce0;background:rgba(15,16,19,.7);padding:3px 9px;border-radius:6px;width:max-content;max-width:calc(100% - 24px);white-space:nowrap;overflow:hidden}
+#hud{left:50%;top:46px;transform:translateX(-50%);display:flex;flex-wrap:wrap;box-sizing:border-box;height:24px;line-height:18px;justify-content:center;gap:14px;font-size:12px;color:#d9dce0;background:rgba(15,16,19,.7);padding:3px 9px;border-radius:6px;width:max-content;max-width:calc(100% - 24px);white-space:nowrap;overflow:hidden}
 #hud:empty{display:none!important}
+/* one line: what doesn't fit goes to a second line nobody sees, the hint first, then the focus; the size of the shot is cut last */
+#hud .lead{display:flex;gap:14px;min-width:0;max-width:100%}#hud .lead b{flex:none}#hud .shotdesc{overflow:hidden;text-overflow:ellipsis}#hud>span{order:2}#hud>.lead{order:0}#hud>:is(.rec,.playing){order:1}#hud>.how{order:3}
 #hud b{color:var(--acc2);font-weight:600}
 #hud .rec{color:var(--red)}
 #hud .playing{color:#e9ebee}
@@ -344,9 +346,6 @@ hr.div{border:0;border-top:1px solid var(--line);margin:8px 0 4px}
 #stripAll{flex:none}
 /* while a picture is looked at, Take picture and Replace beside "Looking at picture 3" give way */
 #app.looking #stripTake,#app.looking #stripReplace{visibility:hidden} /* hidden, not removed: the tiles stay where they are for a quick second click */
-/* the info pill: "Live set · from picture 2" stays whole, the shot description shortens if the pane is narrow */
-#app.still #hud>span:first-child{flex:none}
-#app.still #hud .shotdesc{overflow:hidden;text-overflow:ellipsis}
 /* looking at a picture: it covers the whole 3D view on a dark ground, fitted whole; the panels are dimmed (and inert) meanwhile */
 #lookView{position:absolute;inset:0;z-index:6;display:flex;flex-direction:column;background:#08090b}
 #lookView[hidden]{display:none}

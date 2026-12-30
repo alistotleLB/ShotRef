@@ -8894,7 +8894,7 @@ function tickUI() {
   const hint = $('#hint');
   putStyle(hint, 'display', pref('showHints') && !(camUI && askBoxOn()) ? '' : 'none'); /* (the camera view's top left holds the camera buttons) */
   if (camUI) {
-    putHTML($('#hud'), `<span><b>${aiPreview ? 'PREVIEW \u00b7 ' + esc(aiPreview.name) : askShows() ? 'PREVIEW' : isStill() ? liveLabel() : 'CAMERA'}</b></span><span class="shotdesc">${esc(describeShot(true))}</span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="playing">▶ Playing</span>' : ''}${askBoxOn() && pref('showHints') && !askShows() && !playing && getObj(selected) ? '<span class="how">Shift-drag: move it</span>' : ''}`); /* (the box covers the hint line, so this one is said here) */
+    putHTML($('#hud'), `<span class="lead"><b>${aiPreview ? 'PREVIEW \u00b7 ' + esc(aiPreview.name) : askShows() ? 'PREVIEW' : isStill() ? liveLabel() : 'CAMERA'}</b><span class="shotdesc">${esc(describeShot(true))}</span></span>${dofActive() ? `<span>f/${ensureDof().fstop.toFixed(1)} · focus ${focusDist(camState).toFixed(2)} m</span>` : ''}${focusPick ? '<span class="rec">Click to set focus</span>' : ''}${playing && !isStill() ? '<span class="playing">▶ Playing</span>' : ''}${askBoxOn() && pref('showHints') && !askShows() && !playing && getObj(selected) ? '<span class="how">Shift-drag: move it</span>' : ''}`); /* (the box covers the hint line, so this one is said here) */
     putStyle($('#hud'), 'display', 'flex');
   } else putStyle($('#hud'), 'display', 'none');
   /* the overlays sit over the half they belong to */

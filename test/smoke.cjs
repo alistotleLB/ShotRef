@@ -30202,3 +30202,13 @@ check('UX2 fix C P14: the time strip of something two people do shows what each 
   const p = await askOpen(open), strip = () => p.evaluate(() => [...document.querySelectorAll('#askStrip .blk')].map(b => b.title).join('|')); await fcLoad(p, (s, O, P) => s.objects.push(P('m', -1, 0, { acts: [{ t: 2, pose: 'wave' }] }), P('w', 1, 0, { acts: [{ t: 4, pose: 'cheer' }] })), ['m', 'w'], 1);
   await askPick(p, 'Same pose…', 'Crouch'); const s = await strip(); ok(/Man 1.*wave/.test(s) && /Woman 1.*cheers/.test(s), 'both: ' + s); await fcSel(p, 'm'); await askEsc(p); await askPick(p, 'Crouch'); ok(!/Man 1|Woman 1/.test(await strip()), 'one person, no name: ' + await strip()); noErrors(p);
 });
+
+check('UX2 fix D look: the line above the camera picture stays one line that nothing overlaps: the hint goes first, then the focus', async ({ open }) => {
+  const p = await open(); await p.setViewportSize({ width: 1100, height: 600 }); await p.evaluate(async () => { await window.__shotref.loadStarter('t-talk'); }); await settle(p, 700);
+  await p.evaluate(() => { const S = window.__shotref; S.setT(6); S.select(S.state.objects.find(o => o.type === 'person').id, 'single'); }); await p.click('#bSplit'); await settle(p, 500);
+  const read = () => p.evaluate(() => { const h = document.querySelector('#hud'), H = h.getBoundingClientRect(), l = [...h.querySelectorAll('b, .shotdesc, :scope > span:not(:has(b))')].map(e => ({ t: e.textContent, r: e.getBoundingClientRect(), cut: e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).textOverflow !== 'ellipsis' && getComputedStyle(e).display !== 'inline' })).filter(x => x.r.top < H.bottom - 2); return { h: H.height, l: l.map(x => [x.t, x.r.left, x.r.right, x.cut]), right: H.right }; });
+  const good = (x, at) => { ok(x.h <= 26, at + ': more than one line: ' + x.h); x.l.sort((a, b) => a[1] - b[1]).forEach((e, i) => { ok(e[2] <= x.right + 1 && !e[3], at + ': cut: ' + JSON.stringify(e)); if (i) ok(e[1] >= x.l[i - 1][2] - 1, at + ': "' + e[0] + '" lies over "' + x.l[i - 1][0] + '"'); }); ok(x.l.some(e => /shot/i.test(e[0])), at + ': the size of the shot is gone'); };
+  const a = await read(); good(a, 'split, 1100 wide'); ok(!a.l.some(e => /Shift-drag/.test(e[0])), 'no room, but the hint is there');
+  await p.setViewportSize({ width: 2100, height: 900 }); await settle(p, 500); const b = await read(); good(b, 'split, 2100 wide'); ok(b.l.some(e => /Shift-drag/.test(e[0])) && b.l.some(e => /focus/.test(e[0])), 'room for all: ' + JSON.stringify(b.l));
+  noErrors(p);
+});
