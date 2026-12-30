@@ -68,7 +68,7 @@ export function createAskUI(host) {
     if (!name) actions.push(...opts.filter(o => o.tool));
     bar.classList.toggle('root', !name);
     bar.classList.toggle('person', !!(name && picks[0][0] === '#' && ctx.items.find(x => '#' + x.id === picks[0])?.person));
-    const short = { 'Frame someone…': 'Frame', 'Point of view…': 'POV', 'Talk to each other': 'Talk', 'Look at each other': 'Look at each other' };
+    const short = { 'Frame someone…': 'Frame', 'Point of view…': 'POV', 'Talk to each other': 'Talk', 'Someone walks here…': 'Walk here' };
     bar.replaceChildren(...(name ? [el('button', { type: 'button', class: 'who', title: name, onclick: () => set([]) }, name)] : []),
       ...actions.map(o => el('button', { type: 'button', title: o.label, 'aria-label': o.label, class: o.tool ? 'tool' : '', onclick: e => choose(o, e) },
         svg(host.icon(o.icon), 'ic'), el('span', {}, short[o.label] || o.label.replace(/…$/, '')))));

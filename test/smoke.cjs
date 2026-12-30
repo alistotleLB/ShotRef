@@ -29871,7 +29871,7 @@ check('UX2 fix B look: the camera panel shows the framing of the shot that is op
   const read = () => p.evaluate(() => ({ on: [...document.querySelectorAll('#props .posegrid button')].filter(b => /^Over/.test(b.textContent)).map(b => b.classList.contains('on')), rows: [...document.querySelectorAll('#props .row')].filter(r => /^(Face|Over the shoulder of)/.test(r.textContent)).map(r => r.querySelector('select').selectedOptions[0].textContent) }));
   const is = async (what, face, near) => { await settle(p, 350); const r = await read(); ok(face ? r.on[0] && r.rows.join() === [face, near].join() : !r.on[0], what + ': ' + JSON.stringify(r)); }, go = i => p.evaluate(i => { const S = window.__shotref; S.switchShot(S.state.shots[i].id); S.select('camera', 'single'); }, i);
   await p.evaluate(a => { const S = window.__shotref; S.setView('camera'); S.select('camera', 'single'); S.setPref('camTab', 'shot'); S.cam2.frameShot('ots', a); }, ids[0]); await is('first', names[0], names[1]);
-  await p.click('#bReverse'); await is('the other way', names[1], names[0]); await go(0); await is('back to shot 1', names[0], names[1]); await go(1); await is('shot 2 again', names[1], names[0]); ok(await p.isVisible('#bReverse'), 'the offer goes on from there');
+  await p.click('#bReverse'); await is('the other way', names[1], names[0]); await go(0); await is('back to shot 1', names[0], names[1]); await go(1); await is('shot 2 again', names[1], names[0]); ok(!await p.isVisible('#bReverse'), 'no offer: both angles are there (a third shot would copy the first)');
   await go(0); for (let i = 0; i < 4; i++) await fixUndo(p); ok(await p.evaluate(() => (window.__shotref.state.shots || []).length < 2), 'one shot again'); await p.evaluate(() => window.__shotref.select('camera', 'single')); await is('undone', names[0], names[1]);
   await p.evaluate(ids => { const S = window.__shotref; S.setView('editor'); S.select(ids[0], 'single'); S.select(ids[1], 'toggle'); }, ids); await settle(p, 300); await askPick(p, 'Talk to each other'); await fixRow(p, 'All three, as shots'); await askDoIt(p);
   await go(0); await is('all three: the two', null); await go(1); await is('all three: the second', names[1], names[0]); await go(2); await is('all three: the third', names[0], names[1]); noErrors(p);
@@ -29900,3 +29900,11 @@ check('UX2 fix B look: the View menu\u2019s words start in one line, with the ti
     const t = await p.evaluate(() => { const b = document.querySelector('#ctxMenu [data-cmd=snap]'), c = b.querySelector('.ck'); return { on: b.getAttribute('aria-checked'), t: c.textContent, right: b.getBoundingClientRect().right - c.getBoundingClientRect().right }; }); ok(t.on === String(on) && t.t === (on ? '\u2713' : '') && t.right < 14, 'tick: ' + JSON.stringify(t)); await p.keyboard.press('Escape'); await settle(p, 300); } noErrors(p);
 });
 /* end of UX2 fix B */
+check('UX2 fix B look: the other angle is offered once, not again in the shot it made nor in the first while that one is there', async ({ open }) => {
+  const p = await cam2Open(open); await p.selectOption('#props .row:has-text("Person") select', 'w'); await cam2Size(p, 'Over shoulder');
+  ok(await p.isVisible('#bReverse'), 'setup: offered'); await p.click('#bReverse'); await settle(p, 450);
+  ok(!await p.isVisible('#bReverse'), 'offered again: it would only copy the first shot');
+  await p.evaluate(() => { const S = window.__shotref; S.switchShot(S.state.shots[0].id); }); await settle(p, 350); ok(!await p.isVisible('#bReverse'), 'offered in the first shot while its other angle exists');
+  for (let i = 0; i < 3 && await p.evaluate(() => (window.__shotref.state.shots || []).length > 1); i++) { await p.click('#bUndo'); await settle(p, 350); }
+  ok(await p.evaluate(() => (window.__shotref.state.shots || []).length < 2), 'setup: undone'); ok(await p.isVisible('#bReverse'), 'back after Undo'); noErrors(p);
+});

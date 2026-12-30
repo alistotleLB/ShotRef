@@ -10461,7 +10461,9 @@ function rememberAngle(face, near) {
 function canReverse() {
   if (!otsOn() || isStill() || playing || rec || exporting || selected === 'export' || lineOn() || pathMode || placing || askShows() || aiPreview || looking !== null) return false;
   return [shotPerson, shoulder].every(id => { const o = getObj(id); return o && o.type === 'person' && o.visible !== false; }) &&
-    shotPerson !== shoulder && otsAt === angleStamp();
+    shotPerson !== shoulder && otsAt === angleStamp() &&
+    /* another shot already has that angle (the one this came from, or the one it made): a second one would only copy it */
+    !(state.shots || []).some(x => { const A = x.id !== camShot() && angles.get(angleKey(x.id)); return A && A.face === shoulder && A.near === shotPerson; });
 }
 function angleOffer(camera, x, width, top) {
   const row = $('#reverseAngle'), on = canReverse();
