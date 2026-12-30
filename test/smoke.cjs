@@ -106,7 +106,7 @@ async function main() {
       await ctx.addInitScript(NO_PICKERS);
       if (!firstLaunch) await ctx.addInitScript(SEEN);
       /* the rare panel sections start folded; most checks work inside them, so they start open here unless a check asks for the real default */
-      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; for (const k of ['Animation', 'Attach', 'Save as set', 'Mount']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('rightTab' in p)) p.rightTab = 'settings'; /* the settings panel in front: the Words tab is there on a first start */ if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
+      if (!keepFolds) await ctx.addInitScript(() => { try { const p = JSON.parse(localStorage.getItem('shotref.prefs') || '{}'), c = p.closedSecs || {}; /* Also open the new folded detail cards for existing control checks. */ for (const k of ['Animation', 'Attach', 'Save as set', 'Mount', 'Man', 'Woman', 'Child', 'Real look']) if (!(k in c)) c[k] = false; p.closedSecs = c; if (!('rightTab' in p)) p.rightTab = 'settings'; /* the settings panel in front: the Words tab is there on a first start */ if (!('sceneMore' in p)) p.sceneMore = true; /* the Scene panel's sky, clouds, ground and sun (folded by default) */ localStorage.setItem('shotref.prefs', JSON.stringify(p)); } catch (e) { } });
       contexts.push(ctx);
       return ctx;
     };
@@ -183,11 +183,13 @@ const noErrors = (page, what) => ok(page.__errors.length === 0, (what || 'page')
 /* uncaught exceptions only (a deliberate console.error is allowed) */
 const noPageErrors = (page, what) => { const e = page.__errors.filter(x => x.startsWith('pageerror:')); ok(e.length === 0, (what || 'page') + ' threw ' + e.length + ' uncaught error(s): ' + (e[0] || '').slice(0, 100)); };
 const stateOf = page => page.evaluate(() => JSON.parse(JSON.stringify(window.__shotref.state)));
-/* menu helpers: open a dropdown button, then pick an item by its data-cmd (File menu #bFile, gear menu #bMenu) */
+/* UX2: the gear opens Preferences directly, the web Help button owns the guide and tours. */
+/* menu helpers: open a dropdown button, then pick an item by its data-cmd (File menu #bFile, Help menu #bHelp) */
 const menuCmd = async (p, opener, cmd) => { await p.click(opener); await p.click('#ctxMenu [data-cmd="' + cmd + '"]'); };
 /* on the desktop (fake bridge) the page has no File button: send the menu command the Windows menu would */
 const fileCmd = async (p, cmd) => { if (await p.evaluate(() => !!window.__dsk)) return p.evaluate(c => window.__dsk.menu({ saveas: 'save-as', savetpl: 'save-template' }[c] || c), cmd); return menuCmd(p, '#bFile', cmd); };
-const gearCmd = (p, cmd) => menuCmd(p, '#bMenu', cmd);
+/* The gear now opens Preferences. Help (including the demo) has its own menu. */
+const gearCmd = (p, cmd) => cmd === 'settings' ? p.click('#bMenu') : menuCmd(p, '#bHelp', cmd);
 /* the project's frame rate: the Export panel, Change (both modes) */
 const FPS_SEL = '#xoFormat .row:has(label:text-is("Frame rate")) select';
 const setFps = async (p, n) => { await p.evaluate(() => window.__shotref.select('export')); await p.waitForSelector('#xoChange'); if (await p.getAttribute('#xoChange', 'aria-expanded') !== 'true') await p.click('#xoChange'); await p.selectOption(FPS_SEL, String(n)); await p.waitForTimeout(250); };
@@ -1380,7 +1382,7 @@ check('clicking outside a dialog returns focus', async ({ open }) => {
   await p.mouse.click(4, 450);
   ok(!(await isOpen(p, 'mHelp')), 'clicking the dark backdrop did not close Help');
   const a = await p.evaluate(() => document.activeElement && document.activeElement.id);
-  ok(a === 'bMenu', 'focus went to "' + a + '", not back to the gear button the guide was opened from');
+  ok(a === 'bHelp', 'focus went to "' + a + '", not back to the Help button the guide was opened from');
 });
 
 check('selecting an object does not resize the view', async ({ open }) => {
@@ -2227,11 +2229,12 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   const p = await open();
   ok(await p.$('#vpTools') === null, 'the old tool group is still there');
   const info = await p.evaluate(() => [...document.querySelectorAll('#vpRight .ib')].map(b => ({ id: b.id || b.dataset.g, tip: b.dataset.tip, shown: b.getClientRects().length > 0 })));
-  ok(info.length === 10 && info.every(i => i.tip), 'expected 10 icon buttons with tooltips: ' + JSON.stringify(info));
-  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bSnapGrid,bFocus,bHome,bGrid,bPip,bCamHere,bViewCam', 'Simple should show Snap, Zoom to, Reset view, Grid, Preview, Camera here, Look from the camera: ' + info.filter(i => i.shown).map(i => i.id));
-  await p.hover('#bFocus');
-  const tip = await p.evaluate(() => { const t = document.querySelector('#tip'); return t.classList.contains('show') ? t.textContent : 'none'; });
-  ok(/Zoom to the selection/.test(tip), 'no tooltip on hover: ' + tip);
+  /* The five commands with names now live together in View. Precise tools still appear on demand. */
+  ok(info.length === 5 && info.every(i => i.tip), 'icon tooltips: ' + JSON.stringify(info));
+  ok(info.filter(i => i.shown).map(i => i.id).join() === 'bGrid,bPip', 'grid and preview');
+  await p.click('#bViewMenu');
+  ok((await p.locator('#ctxMenu button').allTextContents()).join('|') === 'Zoom to the selectionF|Reset viewHome|Look from the shot camera|Put the shot camera here|Snap to the grid', 'all five with shortcuts');
+  await p.keyboard.press('Escape');
   await goAdvanced(p);
   ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g]')].every(b => b.getClientRects().length === 0)), 'Advanced hides Move, Rotate, Scale until Precise move is on');
   await p.evaluate(() => { const S = window.__shotref; S.setView('editor'); S.select(S.state.objects.find(o => o.type !== 'mark').id); }); await settle(p, 300);
@@ -2240,7 +2243,7 @@ check('viewport has one icon toolbar with tooltips; Simple hides the arrows', as
   await p.click('#vpRight [data-g=rotate]');
   ok(await p.evaluate(() => document.querySelector('#vpRight [data-g=rotate]').classList.contains('on')), 'Rotate button did not light up');
   await p.keyboard.press('c');
-  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g], #bSnapGrid, #bFocus, #bPip, #bCamHere')].every(b => b.getClientRects().length === 0)), 'Camera view should hide the editor tools');
+  ok(await p.evaluate(() => [...document.querySelectorAll('#vpRight [data-g], #bViewMenu, #bPip, #bGrid')].every(b => b.getClientRects().length === 0)), 'Camera view should hide the editor tools');
   const cam = await p.evaluate(() => ({ ed: !!document.querySelector('#vpRight').getClientRects().length, tools: [...document.querySelectorAll('#camTools .ib')].filter(b => b.getClientRects().length && b.dataset.tip).map(b => b.id).join() }));
   ok(!cam.ed && cam.tools === 'bAspect,bGuides', 'the camera view shows only the framing tools (aspect chip, guides) with tooltips: ' + JSON.stringify(cam));
 });
@@ -2709,9 +2712,11 @@ check('people: Eyeline panel, selection toolbar and right-click menu set where t
   const p = await open(); await p.waitForTimeout(400);
   const id = await idOfType(p, 'person'), xy = await starterXY(p);
   await p.mouse.click(...xy.person); await p.waitForTimeout(250);
-  const opts = await p.evaluate(() => { const s = [...document.querySelectorAll('#props .sec')].find(x => x.querySelector('h3').textContent.replace(/\?$/, '') === 'Eyeline'); return s ? [...s.querySelectorAll('option')].map(o => o.textContent) : null; });
-  ok(opts && opts[0].startsWith('Ahead') && opts[1] === 'Camera' && opts.length >= 3, 'Eyeline options: ' + JSON.stringify(opts));
-  await p.selectOption('#props .sec:has(h3:text-matches("^Eyeline[?]?$")) select', 'camera');
+  /* Eyeline now opens on the dotted direction in Doing now. */
+  await p.click('#props .doing:last-of-type .nowWord, #props .doing:has([data-change=look]) .nowWord');
+  const opts = await p.locator('#props .sec:has(.doing) select option').allTextContents();
+  ok(opts[0].startsWith('Ahead') && opts[1] === 'Camera' && opts.length >= 3, 'Eyeline options: ' + JSON.stringify(opts));
+  await p.selectOption('#props .sec:has(.doing) select', 'camera');
   ok((await objOf(p, id)).opts.lookAt === 'camera', 'the panel sets look-at the camera');
   await p.waitForTimeout(200);
   ok(/eyeline/.test(await undoTitle(p)), 'undo names it: ' + await undoTitle(p));
@@ -2805,7 +2810,7 @@ check('people: picking a pose at the playhead adds a blue action tag; drag retim
   ok(await p.evaluate(() => /Pose for the whole shot/.test(document.querySelector('#props').textContent)), 'at 0 s the panel says Pose for the whole shot');
   await p.evaluate(() => window.__shotref.setT(2)); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await p.waitForTimeout(250);
   ok(/Pose for the whole shot/.test(await p.textContent('#props')), 'at 2 s with no change of action the panel still says Pose for the whole shot (UX 1.13): ' + (await p.textContent('#props')).slice(0, 200));
-  await p.click('#props .posegrid button:has-text("Wave")'); await p.waitForTimeout(300);
+  await exactPoses(p); await p.click('#props .posegrid button:has-text("Wave")'); await p.waitForTimeout(300);
   ok(/Pose from 0:02\.00/.test(await p.textContent('#props')), 'after Wave at 2 s the panel says Pose from 0:02.00: ' + (await p.textContent('#props')).slice(0, 200));
   let o = await objOf(p, id);
   ok(o.acts && o.acts.length === 1 && o.acts[0].pose === 'wave' && Math.abs(o.acts[0].t - 2) < 0.05 && o.opts.pose === 'stand', 'an action, not a new start pose: ' + JSON.stringify([o.acts, o.opts.pose]));
@@ -2840,7 +2845,7 @@ check('people: sitting as an action goes to the nearest seat; list edits, One po
   const id = await placeAt(p, 0.4, 0.2); await addChair(p, 1, 0.2);
   await p.evaluate(i => window.__shotref.select(i), id); await p.waitForTimeout(250);
   await p.evaluate(() => { window.__shotref.setT(2); }); await p.keyboard.press('ArrowRight'); await p.keyboard.press('ArrowLeft'); await p.waitForTimeout(200);
-  await p.click('#props .posegrid button:has-text("Sit")'); await p.waitForTimeout(250);
+  await exactPoses(p); await p.click('#props .posegrid button:has-text("Sit")'); await p.waitForTimeout(250);
   let o = await objOf(p, id);
   ok(o.acts && o.acts[0].pose === 'sit' && o.acts[0].at && Math.abs(o.acts[0].at.p[0] - 1) < 0.01, 'sit action has the seat: ' + JSON.stringify(o.acts));
   const r1 = await rigAt(p, id, 1), r4 = await rigAt(p, id, 4);
@@ -5506,16 +5511,16 @@ check('first run start screen is skipped for restored and embedded sessions', as
 
 check('Help heading in the gear menu starts both tours; Quick start page has both buttons', async ({ open }) => {
   const p = await open(); await settle(p, 300);
-  await p.click('#bMenu');
+  await p.click('#bHelp');
   const m = await p.evaluate(() => ({ head: [...document.querySelectorAll('#ctxMenu .head')].map(e => e.textContent), cmds: [...document.querySelectorAll('#ctxMenu [data-cmd]')].map(e => e.dataset.cmd), role: document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('role') }));
   ok(m.head.includes('Help'), 'no Help heading: ' + m.head);
-  ok(m.cmds.join() === 'settings,demo,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
+  ok(m.cmds.join() === 'demo,tour-basic,help,about', 'items (hands-on tour switched off): ' + m.cmds.join());
   ok(m.role === 'menuitemcheckbox', 'the tour item has no tick slot');
   await p.click('#ctxMenu [data-cmd="tour-basic"]');
   ok(await p.evaluate(() => window.__shotref.tour.active()), 'the gear menu item did not start the basic tour');
   await p.evaluate(() => window.__shotref.tour.end());
   ok(await p.evaluate(() => window.__shotref.getPref('tourBasicDone', false)) === true, 'ending the tour did not set tourBasicDone');
-  await p.click('#bMenu');
+  await p.click('#bHelp');
   ok(await p.evaluate(() => document.querySelector('#ctxMenu [data-cmd="tour-basic"]').getAttribute('aria-checked')) === 'true', 'no tick after the tour');
   await p.keyboard.press('Escape');
   /* switched off: no hands-on item, no hands-on button on the Quick start page */
@@ -6124,7 +6129,7 @@ check('the hands-on tour is switched off: the quick tour ends with one-tour word
   for (let i = 0; i < 12 && id !== 'b-bye'; i++) { await p.click('#tourNext'); await settle(p, 120); id = await p.evaluate(() => (window.__shotref.tour.current() || { stop: {} }).stop.id); }
   ok(id === 'b-bye', 'never reached the last stop');
   const txt = await p.evaluate(() => document.querySelector('#tour .tour-bubble').textContent);
-  ok(!/hands-on/i.test(txt) && /gear button, top right/.test(txt) && !/Help menu/.test(txt), 'last stop text: ' + txt);
+  ok(!/hands-on/i.test(txt) && /Help, top right/.test(txt) && !/Help menu/.test(txt), 'last stop text: ' + txt);
   await p.click('#tourNext'); await settle(p, 200);
   noErrors(p);
 });
@@ -6365,7 +6370,9 @@ check('sky: advanced adds amount, edges and direction, and one sky section holds
   await p.evaluate(() => { __shotref.setSimple(false); __shotref.setClouds({ cover: 0.5, drift: 'slow' }); });
   await p.waitForTimeout(300);
   const sky = p.locator('#props .sec').filter({ has: p.locator('h3', { hasText: /^Sky[?]?$/ }) });
-  for (const t of ['Amount', 'Edges', 'Fog / haze', 'Fog amount', 'Sky colour'])
+  /* Fog's switch and density are now a single Weather range, including zero. */
+  ok(await p.locator('#props .sec:has(.wxstrip) input[aria-label=Fog][min="0"][max="0.08"]').count() === 1 && !await sky.getByText('Fog').count(), 'Fog outside Sky');
+  for (const t of ['Amount', 'Edges', 'Sky colour'])
     if (!(await sky.getByText(t).count())) throw new Error('missing in Advanced: ' + t);
   if (await p.locator('#props h3', { hasText: /^Sky & ground$/ }).count()) throw new Error('old Sky & ground section still there');
   /* the chip for 50% is the nearest one, Scattered */
@@ -6511,7 +6518,7 @@ check('declutter: Frame with camera selects the camera with that person picked',
   ok(await p.evaluate(() => __shotref.selected) === 'camera', 'camera not selected');
   const v = await p.evaluate(() => { const s = [...document.querySelectorAll('#props select')].find(x => [...x.options].some(o => /^(Man|Woman|Child) [0-9]/.test(o.text))); return s && s.value; });
   ok(v === ids[1], 'the person was not picked: ' + v);
-  ok((await p.innerText('#props')).includes('Shot size'), 'Shot tab not open');
+  ok((await p.innerText('#props')).includes('Framing'), 'Shot tab not open');
 });
 check('declutter: the Export panel folds the format behind a summary line and hides All shots with one shot', async ({ open }) => {
   const p = await open();
@@ -6800,12 +6807,16 @@ check('lens preview: hover a chip zooms the shot to that focal length', async ({
   ok(!lab2.includes('→') && lab2.startsWith('35mm'), 'same-lens label: ' + lab2);
   noErrors(p);
 });
+/* Exact poses and their animated previews open on the dotted action. */
+async function exactPoses(p) {
+  if (!await p.isVisible('#props .poseChoices')) await p.click('#props .doing:has([data-change=action]) .nowWord');
+}
 const poseBtn = name => '#props .posegrid button:has-text("' + name + '")';
 check('pose preview: hover a pose shows the selected person doing it', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); S.select(o.id, 'single'); }); await settle(p, 600);
   const before = await p.evaluate(() => ({ s: JSON.stringify(window.__shotref.state), h: window.__shotref.history.length, d: window.__shotref.docInfo().dirty }));
-  await p.hover(poseBtn('Wave'));
+  await exactPoses(p); await p.hover(poseBtn('Wave'));
   await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.frames > 10; }, null, { timeout: 8000 });
   const k = await peekOf(p);
   ok(k.src === 'pose' && k.arg === 'wave', 'wrong source: ' + JSON.stringify(k));
@@ -6821,7 +6832,7 @@ check('pose preview: hover a pose shows the selected person doing it', async ({ 
   ok(after.h === before.h && after.d === before.d, 'the preview changed the undo history or the unsaved mark');
   await p.mouse.move(700, 450); await settle(p, 150);
   ok((await peekOf(p)).open === false, 'the preview stayed open after the mouse left');
-  await p.hover(poseBtn('Sit'));
+  await exactPoses(p); await p.hover(poseBtn('Sit'));
   await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.frames > 3; }, null, { timeout: 8000 });
   const k2 = await peekOf(p);
   ok(k2.src === 'pose' && k2.arg === 'sit', 'wrong source for Sit: ' + JSON.stringify(k2));
@@ -6831,7 +6842,7 @@ check('pose preview: hover a pose shows the selected person doing it', async ({ 
 check('pose preview: walk stays on the spot', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   await p.evaluate(() => { const S = window.__shotref, o = S.addObject('person'); S.select(o.id, 'single'); }); await settle(p, 600);
-  await p.hover(poseBtn('Walk'));
+  await exactPoses(p); await p.hover(poseBtn('Walk'));
   await p.waitForFunction(() => { const k = window.__shotref.peek(); return k.open && k.frames > 2 && Array.isArray(k.poseRoot); }, null, { timeout: 8000 });
   const r0 = (await peekOf(p)).poseRoot, a = await p.evaluate(() => document.querySelector('#movePeek canvas').toDataURL());
   await sleep(1000);
@@ -7421,11 +7432,11 @@ check('tooltips: a removed button takes its tooltip away, an empty title clears 
   ok(!u.show || u.txt === u.own, 'a stale tip is on screen: ' + JSON.stringify(u));
   noErrors(p);
 });
-check('first run: the end-of-tour words on the web page point to the gear button, not a Help menu', async ({ open }) => {
+check('first run: the end-of-tour words on the web page point to Help at top right, not a desktop menu', async ({ open }) => {
   const p = await open(); await settle(p, 400);
   const t = await p.evaluate(() => JSON.stringify(window.__shotref.basicStops ? window.__shotref.basicStops() : []));
   ok(t.length > 10, 'no basicStops hook: ' + t);
-  ok(/gear button, top right/.test(t) && !/Help menu/.test(t), 'tour words: ' + t);
+  ok(/Help, top right/.test(t) && !/Help menu/.test(t), 'tour words: ' + t);
   noErrors(p);
 });
 
@@ -7471,7 +7482,7 @@ check('one home: the camera panel has exactly Shot, Move, Lens; the photo is on 
   const s0 = await sec();
   ok(s0 && s0.closed, 'the Location photo section should be on the Shot tab and folded with no photo: ' + JSON.stringify(s0));
   const heads = await p.evaluate(() => [...document.querySelectorAll('#props .sec > h3')].map(h => h.firstChild.textContent.trim()));
-  ok(heads.indexOf('Shot size') < heads.indexOf('Subject') && heads.indexOf('Subject') < heads.indexOf('Location photo') && heads.indexOf('Location photo') < heads.indexOf('Mount'), 'order Shot size, Subject, Location photo, Mount: ' + heads.join());
+  ok(heads[0] === 'Framing' && heads.indexOf('Framing') < heads.indexOf('Subject') && heads.indexOf('Subject') < heads.indexOf('Location photo') && heads.indexOf('Location photo') < heads.indexOf('Mount'), 'order Shot size, Subject, Location photo, Mount: ' + heads.join());
   ok(!/Aspect|Guides|Render style/.test(await p.innerText('#props')), 'Aspect, Guides or Render style are still in the camera panel');
   await p.setInputFiles('#fPlate', path.join(FIX, 'location.jpg'));
   await p.waitForFunction(() => window.__shotref.state.plate, null, { timeout: 5000 }); await settle(p, 400);
@@ -7743,7 +7754,7 @@ check('fold: the step pills, keys 1/2/3, the View buttons, C, T and Look through
   await key('t'); await expect('T (nothing selected: Build)', 236);
   await p.evaluate(() => { window.__shotref.setView('editor'); window.__shotref.select('camera'); }); await settle(p, 300);
   await expect('camera selected (no re-decide)', 236);
-  await p.click('#props button:has-text("Look through camera")'); await settle(p, 300); await expect('Look through camera', 44);
+  await p.click('#viewSeg [data-v=camera]'); /* the Camera view button replaces the removed shortcut */ await settle(p, 300); await expect('Look through camera', 44);
   noErrors(p);
 });
 
@@ -7861,7 +7872,7 @@ check('fold: the quick tour ended by a scene swap puts the panel back; practice 
 check('final wave: gear wording on the web, one Copy prompt wording, "✓ Start" not orange, the camera bar before its tools, no double error announcement', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const g = await p.evaluate(() => { const b = document.querySelector('#bMenu'), st = window.__shotref.basicStops().find(x => x.id === 'b-gear'); return { label: b.getAttribute('aria-label'), tip: b.dataset.tip, stop: st.title }; });
-  ok(g.label === 'Settings and help' && g.tip === 'Settings and help' && g.stop === 'Advanced, Settings and help', 'the web gear wording changed: ' + JSON.stringify(g));
+  ok(g.label === 'Preferences' && g.tip === 'Preferences' && g.stop === 'Advanced, Preferences and Help', 'the web gear wording changed: ' + JSON.stringify(g));
   await p.evaluate(() => { navigator.clipboard.writeText = () => Promise.resolve(); window.__shotref.select('export'); }); await settle(p, 400);
   await p.click('#xoCopyPrompt'); await settle(p, 200);
   const tt = await p.evaluate(() => document.querySelector('#toast').textContent);
@@ -9736,7 +9747,7 @@ check('still: a project with no animation is always at time 0 in Still mode', as
   ok(await p.evaluate(() => window.__shotref.history.length + ':' + window.__shotref.history.at + ':' + window.__shotref.docInfo().dirty) === histBefore, 'switching added an undo step or marked the project unsaved');
   const id = await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.setView('editor'); S.select(o.id, 'single'); return o.id; }); await settle(p, 500);
   await p.evaluate(TOAST_LOG);
-  await p.click(poseBtn('Wave')); await settle(p, 300);
+  await exactPoses(p); await p.click(poseBtn('Wave')); await settle(p, 300);
   const w = await p.evaluate(i => { const o = window.__shotref.state.objects.find(q => q.id === i); return { pose: o.opts.pose, acts: o.acts || null }; }, id);
   ok(w.pose === 'wave' && !(w.acts && w.acts.length), 'the Wave pose was not the starting pose: ' + JSON.stringify(w));
   const a = await p.evaluate(() => window.__shotref.still.take().id);
@@ -9767,7 +9778,7 @@ check('still: messages in Still mode name no key and no time', async ({ open }) 
     await p.click('#props .posegrid button:text-is("Medium")'); await settle(p, 300); if (!still) { await p.click('button:text-is("Use it")'); await settle(p, 300); } /* (since the 1.21 review: in Still for the picture only, in Video it asks where in the move it belongs) */
     out.shot = await p.evaluate(() => window.__toasts.filter(t => /^Medium (?:on|of|for)/.test(t)).pop() || null);
     await p.evaluate(() => { const S = window.__shotref, o = S.state.objects.find(q => q.type === 'person'); S.setT(1.5); S.select(o.id, 'single'); }); await settle(p, 500);
-    await p.click(poseBtn('Wave')); await settle(p, 300);
+    await exactPoses(p); await p.click(poseBtn('Wave')); await settle(p, 300);
     out.pose = await p.evaluate(() => window.__toasts.filter(t => /switches to|Wave/i.test(t)).pop() || null);
     return out;
   };
@@ -11106,7 +11117,7 @@ check('follow: the starting distance is kept by a loop, cleared by a reset and b
   const fr = await p.evaluate(() => {
     const S = window.__shotref, f = S.follow, out = {};
     S.setT(0); f.reset(); f.step(1 / 60); out.before = f.info().depth0;
-    S.select('camera'); document.querySelector('#bFocus').click(); out.focus = f.info().depth0;
+    S.select('camera'); document.querySelector('#bViewMenu').click(); document.querySelector('#ctxMenu [data-cmd=zoom]').click(); out.focus = f.info().depth0;
     /* the camera may sit behind the view Focus made (its pose is from the last drawn frame): the distance is measured once the camera is in front */
     for (let i = 0; i < 180 && f.info().depth0 == null; i++) f.step(1 / 60);
     out.measured = f.info().depth0; S.addObject('person'); S.changed(true, true); S.frameEditorView(); out.framed = f.info().depth0; /* a stage with someone on it */
@@ -12090,7 +12101,7 @@ check('drive pose: a seated rider stays seated and keeps riding in the car', asy
   const sat = await jointsOf(p, man, 0);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
   ok(await poseBtnL(p, 'Drive').count() === 1, 'no Drive button in the pose list');
-  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Drive').click(); await settle(p, 300);
   o = await objOf(p, man);
   ok(o.opts.pose === 'drive' && o.opts.seated === car && o.parent === car, 'driving at 0 s lost the seat: ' + JSON.stringify([o.opts.pose, o.opts.seated, o.parent]));
   ok(await p.locator('#props button:has-text("Stand up")').count() > 0, 'a driver should still offer Stand up');
@@ -12105,7 +12116,7 @@ check('drive pose: a seated rider stays seated and keeps riding in the car', asy
   ok(Math.abs(drv.lHand[0] - drv.rHand[0]) > 0.2 && Math.abs(drv.lHand[0] - drv.rHand[0]) < 0.4, 'hands should be about 0.3 m apart: ' + (drv.lHand[0] - drv.rHand[0]));
   /* Sit at 0 s, Drive from 2 s: the seat stays */
   await p.evaluate(i => { const S = window.__shotref, m = S.state.objects.find(x => x.id === i); m.opts.pose = 'sit'; S.changed(true, true); S.setT(2); }, man); await settle(p, 300);
-  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Drive').click(); await settle(p, 300);
   o = await objOf(p, man);
   ok(o.opts.pose === 'sit' && o.acts && o.acts.length === 1 && o.acts[0].pose === 'drive', 'no Drive action at 2 s: ' + JSON.stringify(o.acts));
   ok(o.opts.seated === car && o.parent === car && o.acts[0].at, 'the action at 2 s lost the seat: ' + JSON.stringify([o.opts.seated, o.parent, o.acts[0].at]));
@@ -12122,7 +12133,7 @@ check('drive pose: deleting the car stands the driver up', async ({ open }) => {
   const p = await open(); await settle(p, 300);
   const { car, man } = await sitDriver(p);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
-  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Drive').click(); await settle(p, 300);
   ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: not driving');
   await p.evaluate(i => { const S = window.__shotref; S.select(i); document.activeElement && document.activeElement.blur(); }, car);
   await p.keyboard.press('Delete'); await settle(p, 500);
@@ -12141,14 +12152,14 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   for (const l of ['Drive', 'Duck', 'Film with a phone', 'Talk on the phone']) ok(await poseBtnL(p, l).count() === 1, 'no "' + l + '" button in the pose list');
   const lowest = async () => Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, man)));
   for (const [label, key] of [['Duck', 'duck'], ['Film with a phone', 'film']]) {
-    await poseBtnL(p, label).click(); await settle(p, 300);
+    await exactPoses(p); await poseBtnL(p, label).click(); await settle(p, 300);
     ok((await objOf(p, man)).opts.pose === key, label + ' did not set the pose');
     ok(Math.abs(await lowest()) < 0.02, label + ': the feet are off the floor: ' + await lowest());
   }
-  await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
   const j = await jointsOf(p, man, 0);
   ok(j.rHand[1] > j.head[1] - 0.1 && j.rHand[1] < j.head[1] + 0.2 && j.rHand[2] > j.head[2] + 0.25 && j.rHand[2] < j.head[2] + 0.5, 'Film: the phone hand is not in front of the face: hand ' + j.rHand + ' head ' + j.head);
-  await poseBtnL(p, 'Duck').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Duck').click(); await settle(p, 300);
   const d = await jointsOf(p, man, 0);
   ok(d.head[1] < 1.5 && d.lHand[1] > d.head[1] - 0.05 && d.rHand[1] > d.head[1] - 0.05, 'Duck: crouched with the hands over the head: head ' + d.head + ' hands ' + d.lHand + ' ' + d.rHand);
   const text = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
@@ -12158,7 +12169,7 @@ check('duck and film poses show in the pose list, save and reopen', async ({ ope
   ok((await objOf(p, id)).opts.pose === 'duck', 'the Duck pose did not survive reopening');
   ok(Math.abs(Math.min(...(await p.evaluate(i => { const S = window.__shotref; S.applyAll(0); return S.soles(i).map(s => s[1]); }, id)))) < 0.02, 'after reopening the feet are off the floor');
   await p.evaluate(i => window.__shotref.select(i), id); await settle(p, 300);
-  await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Film with a phone').click(); await settle(p, 300);
   const text2 = await p.evaluate(() => JSON.stringify({ app: 'ShotRef', version: 2, state: window.__shotref.stateForSave(), assets: {} }));
   await p.evaluate(() => { const S = window.__shotref; S.state.objects.length = 0; S.changed(true, true); });
   await openFile(p, 'film.shotref.json', text2); await settle(p, 400);
@@ -12302,7 +12313,7 @@ check('convertible: the driver holds the wheel sitting upright', async ({ open }
   const p = await open(); await settle(p, 300);
   const { car, man } = await sitDriver(p);
   await p.evaluate(i => window.__shotref.select(i), man); await settle(p, 300);
-  await poseBtnL(p, 'Drive').click(); await settle(p, 300);
+  await exactPoses(p); await poseBtnL(p, 'Drive').click(); await settle(p, 300);
   ok((await objOf(p, man)).opts.pose === 'drive', 'test setup: not driving');
   const j = await jointsOf(p, man, 0), w = await p.evaluate(i => window.__shotref.viewOf(i).steer, car);
   ok(w && w.R > 0.15 && w.R < 0.19, 'the car has no steering wheel: ' + JSON.stringify(w));
@@ -19759,11 +19770,12 @@ check('UX 1.13: a selected person\'s walk points are handles: "Drag to move this
 });
 check('UX 1.13: Reset view (Home) in the view toolbar puts the editor view back', async ({ open }) => {
   const p = await open(); await settle(p, 400);
-  ok(await p.getAttribute('#bHome', 'data-tip') === 'Reset view (Home)', 'button tip: ' + await p.getAttribute('#bHome', 'data-tip'));
-  await p.click('#bHome'); await settle(p, 200);
+  await p.click('#bViewMenu'); ok(await p.innerText('#ctxMenu [data-cmd=reset] kbd') === 'Home', 'Reset shortcut in View');
+  await p.keyboard.press('Escape');
+  await menuCmd(p, '#bViewMenu', 'reset'); await settle(p, 200);
   const home = await p.evaluate(() => window.__shotref.editCamPos());
   await p.evaluate(() => window.__shotref.setEditCam([20, 9, -14], [3, 0, 3])); await settle(p, 200);
-  await p.click('#bHome'); await settle(p, 200);
+  await menuCmd(p, '#bViewMenu', 'reset'); await settle(p, 200);
   const a = await p.evaluate(() => window.__shotref.editCamPos());
   ok(a.every((v, i) => Math.abs(v - home[i]) < 1e-3), 'the button did not reset the view: ' + JSON.stringify([home, a]));
   await p.evaluate(() => window.__shotref.setEditCam([20, 9, -14], [3, 0, 3])); await blurAll(p); await settle(p, 200);
@@ -20260,7 +20272,7 @@ check('UX 1.13 batch 3b: a person\'s right-click menu says Look into the lens, T
 
 check('UX 1.13 batch 3b follow-ups: the gear menu says Help; How do I… has its note; the first-run start screen shows the three steps', async ({ open, freshContext }) => {
   const p = await open();
-  const items = await p.evaluate(() => { document.querySelector('#bMenu').click(); return [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent); });
+  const items = await p.evaluate(() => { document.querySelector('#bHelp').click(); return [...document.querySelectorAll('#ctxMenu button')].map(b => b.dataset.cmd + '=' + b.firstElementChild.textContent); });
   await p.keyboard.press('Escape');
   ok(items.includes('help=Help') && !items.some(x => /Quick start and shortcuts/.test(x)), 'gear menu: ' + JSON.stringify(items));
   await gearCmd(p, 'help'); await settle(p, 200);
@@ -20812,10 +20824,11 @@ check('panels: Placement is the first section of an item panel in both modes, ab
   await p.evaluate(() => window.__shotref.setSimple(false)); await settle(p, 300);
   ok(await first() === 'Placement', 'Advanced item panel: ' + JSON.stringify(await heads()));
   await p.evaluate(() => { const S = window.__shotref; S.select(S.addObject('person').id); }); await settle(p, 300);
-  ok(await first() === 'Placement', 'Advanced person panel: ' + JSON.stringify(await heads()));
+  /* Ali chose Appearance first for people alone. The redundant camera heading is gone. */
+  ok((await heads()).slice(0,3).join() === 'Appearance,Doing now,Position', 'Advanced person panel: ' + JSON.stringify(await heads()));
   for (const tab of ['shot', 'move', 'lens']) {
     await p.evaluate(t => { const S = window.__shotref; S.setPref('camTab', t); S.select('camera'); }, tab); await settle(p, 300);
-    ok(await first() === 'Shot camera' && (await heads()).pop() === 'Placement', 'camera ' + tab + ' tab: ' + JSON.stringify(await heads()));
+    ok(await first() === ({ shot: 'Framing', move: 'Camera move', lens: 'Lens' })[tab] && (await heads()).pop() === 'Placement', 'camera ' + tab + ' tab: ' + JSON.stringify(await heads()));
   }
   ok((await heads()).filter(x => x === 'Placement').length === 1, 'the camera Placement shows once');
   await p.evaluate(() => window.__shotref.setSimple(true)); await settle(p, 300);
@@ -20906,15 +20919,15 @@ check('camera preview right-click offers the aspect (and the usual size once res
   await p.locator('#ctxMenu').getByText('Preview at its usual size').click(); await settle(p, 200);
   ok(await p.evaluate(() => window.__shotref.getPref('pipScale', null)) === null, 'the usual size is back');
   /* Look from the shot camera */
-  ok(await p.locator('#bViewCam').isVisible(), 'the build view has the button');
-  await p.click('#bViewCam'); await settle(p, 400);
+  ok(await p.locator('#bViewMenu').isVisible(), 'the build view has the button');
+  await menuCmd(p, '#bViewMenu', 'from'); await settle(p, 400);
   const r = await p.evaluate(() => { const S = window.__shotref, c = S.evalCam(S.T), e = S.edView(); return { c: c.p, tg: c.tg, e }; });
   ok(!r.e.body, 'the camera body hides while the view stands in it');
   ok(Math.hypot(r.e.tg[0] - r.tg[0], r.e.tg[1] - r.tg[1], r.e.tg[2] - r.tg[2]) < 0.01, 'it looks at the aim point: ' + JSON.stringify(r));
   ok(Math.hypot(r.e.p[0] - r.c[0], r.e.p[1] - r.c[1], r.e.p[2] - r.c[2]) < 0.01, 'the build view stands at the camera: ' + JSON.stringify(r));
   ok(/looks from the shot camera/.test(await p.evaluate(() => document.querySelector('#toast').textContent)), 'no message');
   await p.evaluate(() => window.__shotref.setView('camera')); await settle(p, 200);
-  ok(!(await p.locator('#bViewCam').isVisible()), 'the button hides in the camera view');
+  ok(!(await p.locator('#bViewMenu').isVisible()), 'the button hides in the camera view');
   noErrors(p);
 });
 check('assistant: roads take a length (add and change, metres as they stand, kept in range), only roads take it, and the scene text says how long a road is', async ({ open }) => {
@@ -22001,7 +22014,9 @@ const askScene = () => ({ app: 'ShotRef', version: 2, state: { v: 2, settings: {
 const askOpen = async (open, opts) => { const p = await open(opts); await settle(p, 300); await openFile(p, 'ask.shotref', JSON.stringify(askScene())); await settle(p, 300); await p.evaluate(() => { const S = window.__shotref; S.setPref('rightTab', 'words'); S.setView('editor'); S.select('w', 'single'); }); await p.waitForSelector('#askIn', { state: 'visible' }); await settle(p, 200); return p; };
 const askType = async (p, s) => { await p.fill('#askIn', s); await settle(p, 350); };
 /* clicks the choices with these labels, one after another: a tile (opening More when one waits there) or, once it has a time, one of the times under the strip */
-const askPick = async (p, ...labels) => { for (const l of labels) { const re = new RegExp('^' + l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'), when = p.locator('#askFoot .pre').filter({ hasText: re }); if (await when.count()) { await when.first().click(); await settle(p, 250); continue; } const b = p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: re }) }).first(); if (!(await b.isVisible()) && await p.$('#askOpts .more')) await p.click('#askOpts .more'); await b.click(); await settle(p, 250); } };
+/* The full tiles open from the new slim row. Keep testing them, including More and their hover previews. */
+const openActions = async p => { if (await p.isVisible('#askAll')) { await p.click('#askAll'); await settle(p, 160); } };
+const askPick = async (p, ...labels) => { for (const l of labels) { await openActions(p); if (l === 'Edit its path') { await p.click('#askEdit'); await settle(p, 250); continue; } const re = new RegExp('^' + l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'), when = p.locator('#askFoot .pre').filter({ hasText: re }); if (await when.count()) { await when.first().click(); await settle(p, 250); continue; } const b = p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: re }) }).first(); if (!(await b.isVisible()) && await p.$('#askOpts .more')) await p.click('#askOpts .more'); await b.click(); await settle(p, 250); } };
 const askDoIt = async p => { await p.click('[data-role=ask-do]'); await settle(p, 350); };
 const askMake = async (p, ...labels) => { await askPick(p, ...labels); await askDoIt(p); };
 /* back to the start: Cancel when a sentence is ready, else Esc in the search */
@@ -22017,7 +22032,8 @@ check('ask box: there on a first start, without experimental features; its switc
   const p = await (await freshContext({ keepFolds: true })).open(); await settle(p, 300);
   const vis = () => p.evaluate(() => ['#askBox', '#rightTabs', '#words', '#props'].map(s => !!document.querySelector(s).offsetParent));
   ok((await vis()).join() === 'true,true,true,false', 'on by default, with Words first: ' + await vis());
-  await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); ok((await vis()).join() === 'true,true,false,true', 'the Settings tab shows the panel as it was: ' + await vis());
+  /* No selection has Scene instead of Settings. */
+  await p.click('#rightTabs [data-rt=scene]'); await settle(p, 200); ok((await vis()).join() === 'true,true,false,true', 'the Settings tab shows the panel as it was: ' + await vis());
   await p.click('#stepbar [data-step=export], [data-step=export]'); await settle(p, 400); ok((await vis()).join() === 'false,false,false,true', 'Export shows only its own panel: ' + await vis());
   await p.click('[data-step=build]'); await settle(p, 300); ok((await vis())[0], 'back in Build the box is there');
   await p.evaluate(() => window.__shotref.still.set(true)); await settle(p, 400); ok((await vis()).slice(0, 3).join() === 'false,false,false', 'Still mode hides it: ' + await vis());
@@ -22032,6 +22048,8 @@ check('ask box: the camera picture keeps its place at the top right: pulled by i
   const a = await rect('#pipFrame'), g = await rect('#pipGrip'), x = (g[0] + g[2]) / 2, y = (g[1] + g[3]) / 2;
   await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + 60, y - 30, { steps: 4 }); await p.mouse.up(); await settle(p, 300);
   const b = await rect('#pipFrame'); ok(b[1] === a[1] && b[2] === a[2] && b[2] - b[0] < a[2] - a[0] - 20, 'pulled smaller, its top right corner stays: ' + JSON.stringify([a, b]));
+  // UX2: the person's path tools start folded under Move & face.
+  if (await p.isVisible('#props .sec.closed:has-text("Move & face")')) await p.click('#props .sec.closed:has-text("Move & face") > h3');
   await p.locator('#props').getByRole('button', { name: /Draw .*path/ }).click(); await settle(p, 300);
   ok(!(await p.isVisible('#askBox')) && String(await rect('#pipFrame')) === String(b), 'drawing a path moved it: ' + JSON.stringify([b, await rect('#pipFrame')]));
   await p.keyboard.press('Escape'); await settle(p, 300);
@@ -22161,7 +22179,7 @@ check('ask box: the box, the camera picture and the hint never cover each other,
     await p.setViewportSize({ width: w, height: h }); await p.evaluate(([ar, v]) => { const S = window.__shotref; S.state.settings.aspect = ar; S.changed(true, true); S.setView(v); }, [ar, v]); await p.evaluate(() => window.__shotref.select('w', 'single')); await settle(p, 200);
     const look = () => p.evaluate(() => { const q = s => { const e = document.querySelector(s); if (!e || !e.offsetParent && getComputedStyle(e).position !== 'fixed') return null; const b = e.getBoundingClientRect(); return b.width ? b : null; }, hit = (a, b) => a && b && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1; const box = q('#askBox'), vp = q('#vp'), pip = q('#pipFrame'), hint = q('#hint'); return { box: !!box, inside: box && box.left >= vp.left && box.right <= vp.right && box.top >= vp.top, pip: hit(box, pip), hint: hit(box, hint), hp: hit(hint, pip) || hit(hint, q('#vpRight')), wide: document.querySelector('#words').scrollWidth > document.querySelector('#right').clientWidth, cut: [...document.querySelectorAll('#askBox .cap')].filter(x => x.offsetParent && x.scrollHeight > x.clientHeight + 1 && !/very long/.test(x.textContent)).map(x => x.textContent).join() }; });
     const see = async s => { const r = await look(); if (!r.box || !r.inside || r.pip || r.hint || r.hp || r.wide || r.cut) bad.push(w + 'x' + h + ' ' + ar + ' ' + v + ' ' + s + ' ' + JSON.stringify(r)); };
-    await see('tiles'); await p.click('#askOpts .more'); await settle(p, 200); await see('all tiles'); await askSearch(p, 'walk to table'); await settle(p, 250); await see('strip'); await askEsc(p);
+    await see('slim row'); await openActions(p); await see('tiles'); await p.click('#askOpts .more'); await settle(p, 200); await see('all tiles'); await askSearch(p, 'walk to table'); await settle(p, 250); await see('strip'); await askEsc(p);
   }
   ok(!bad.length, bad.join(' ; ')); ok(!(await p.evaluate(() => window.__pwn)), 'a name ran as markup'); noErrors(p);
 });
@@ -22285,7 +22303,7 @@ check('ask box: a preview never starts over or goes missing: pointed at and then
 
 check('ask box: what is on the screen is what gets done: a choice with no preview never leaves the last one playing, and Enter never does what is not shown', async ({ open }) => {
   const p = await askOpen(open), g = () => askGhost(p), tile = t => p.locator('#askOpts .opt').filter({ has: p.locator('.cap', { hasText: new RegExp('^' + t + '$') }) }).first(), over = async t => { const b = await tile(t).boundingBox(); await p.mouse.move(b.x + 8, b.y + 8); await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 3 }); await settle(p, 450); };
-  await over('Wave'); ok((await g()).figures === 1, 'Wave is shown'); await over('Point\u2026'); ok((await g()).figures === 0, 'and gone on the next choice: ' + JSON.stringify(await g()));
+  await openActions(p); await over('Wave'); ok((await g()).figures === 1, 'Wave is shown'); await over('Point\u2026'); ok((await g()).figures === 0, 'and gone on the next choice: ' + JSON.stringify(await g()));
   await p.evaluate(() => window.__shotref.setView('camera')); await askPick(p, 'Wave'); const cv = await (await p.$('#c')).boundingBox(), was = await p.evaluate(() => JSON.stringify(window.__shotref.state)); await p.mouse.move(cv.x + cv.width / 2, cv.y + 160); await p.mouse.down(); await p.mouse.move(cv.x + cv.width / 2 + 80, cv.y + 170, { steps: 4 }); await p.mouse.up(); await p.mouse.wheel(0, 200); await settle(p, 250); ok(await p.evaluate(() => JSON.stringify(window.__shotref.state)) === was && /This is a preview/.test(await p.textContent('#toast')), 'the camera view moved the real scene behind the preview'); await askEsc(p); await p.evaluate(() => window.__shotref.setView('editor')); await settle(p, 250);
   await askPick(p, 'Delete Woman 1'); await p.focus('[data-role=ask-do]'); await over('Wave'); ok((await g()).figures === 1 && !(await g()).gone.length, 'pointing at Wave shows a wave'); await p.keyboard.press('Enter'); await settle(p, 300); ok(await p.evaluate(() => !!window.__shotref.state.objects.find(o => o.id === 'w')), 'Enter deleted her while a wave was on the screen'); ok((await g()).gone.join() === 'w', 'it shows the delete instead'); await p.keyboard.press('Enter'); await settle(p, 350); ok(await p.evaluate(() => !window.__shotref.state.objects.find(o => o.id === 'w')), 'and the next Enter does it');
   /* a chair somebody sits on */
@@ -22321,8 +22339,9 @@ check('ask box: a seat in a moving car holds when the car is sent another way, w
 });
 
 check('ask box: Enter pressed twice on a time first shows that time; a camera move worked out while the shot plays is the one that was shown', async ({ open }) => {
-  const p = await askOpen(open); await askPick(p, 'Walk\u2026', 'Table 1'); const n = await p.evaluate(() => window.__shotref.history.length), f = p.locator('#askFoot .num input').first(); await f.fill('2'); await p.evaluate(() => { const i = document.querySelector('#askFoot .num input'); i.focus(); const k = el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); k(i); document.querySelector('[data-role=ask-do]').click(); });
-  ok(await p.evaluate(() => window.__shotref.history.length) === n && (await askGhost(p)).play.t0 > 1.5, 'not done unseen: ' + JSON.stringify(await askGhost(p))); await settle(p, 200); await askEsc(p);
+  const p = await askOpen(open); await askPick(p, 'Walk\u2026', 'Table 1'); const n = await p.evaluate(() => window.__shotref.history.length), f = p.locator('#askFoot .num input').first(); await f.fill('2'); ok((await askGhost(p)).play.t0 > 1.5 && await p.evaluate(() => window.__shotref.history.length) === n, 'the new time is already previewed'); await p.evaluate(() => { const i = document.querySelector('#askFoot .num input'); i.focus(); const k = el => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); k(i); document.querySelector('[data-role=ask-do]').click(); });
+  /* The input event already showed the new time, so one Do it commits that exact walk. */
+  await settle(p, 250); ok(await p.evaluate(() => window.__shotref.history.length) === n + 1 && (await objOf(p,'w')).keys.some(k => k.t === 2), 'committed once at the previewed time');
   await askLoad(p, s => { const k = (t, x) => ({ t, p: [x, 1.7, 7], tg: [x, 0.9, 0], f: 30, roll: 0, fd: 6 }); s.camera = { base: k(0, 0), keys: [k(0, -3), k(6, 3)] }; }, null); await askPick(p, 'Camera\u2026', 'Move\u2026', 'Dolly in'); const trials = (await askGhost(p)).trials; await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('Space'); await settle(p, 900); ok((await askGhost(p)).trials === trials, 'playing does not plan it again');
   const shown = await askGhost(p); await p.keyboard.press('Space'); await settle(p, 350); ok((await askGhost(p)).trials === trials, 'nor does stopping'); await askDoIt(p); const a = await p.evaluate(t => window.__shotref.evalCam(t).p, shown.play.t); ok(Math.hypot(...a.map((v, i) => v - shown.play.eye[i])) < 0.12, 'the camera goes the way it was shown: ' + a + " / " + shown.play.eye); noErrors(p);
 });
@@ -22403,8 +22422,8 @@ check('ask box: a tile that stands for something in the scene shows that very th
 });
 
 check('ask box: the first row keeps what is in the scene (people, vehicles, the rest) apart from Camera, Add, Templates and Shot settings, which never move; a narrow box has them by the search', async ({ open }) => {
-  const p = await askOpen(open), row = () => p.evaluate(() => { const t = l => [...document.querySelectorAll(l)].filter(b => b.offsetParent), x = b => Math.round(b.getBoundingClientRect().x), txt = b => b.querySelector('.cap').textContent; return { things: t('#askOpts .things button').map(txt), tools: t('#askOpts .tools button').map(b => [txt(b), x(b)]), quick: t('#askQuick button').map(b => b.getAttribute('aria-label')), wide: document.querySelector('#askBox').scrollWidth <= document.querySelector('#askBox').clientWidth }; });
-  const fill = (...l) => askLoad(p, (s, o) => { s.objects = l.map(([type, name], i) => o('i' + i, type, name, i * 2 - 6, 0)); }, null), TOOLS = ['Camera\u2026', 'Add\u2026', 'Templates\u2026', 'Shot settings\u2026'];
+  const p = await askOpen(open), row = () => openActions(p).then(() => p.evaluate(() => { const t = l => [...document.querySelectorAll(l)].filter(b => b.offsetParent), x = b => Math.round(b.getBoundingClientRect().x), txt = b => b.querySelector('.cap').textContent; return { things: t('#askOpts .things button').map(txt), tools: t('#askOpts .tools button').map(b => [txt(b), x(b)]), quick: t('#askQuick button').map(b => b.getAttribute('aria-label')), wide: document.querySelector('#askBox').scrollWidth <= document.querySelector('#askBox').clientWidth }; }));
+  const fill = (...l) => askLoad(p, (s, o) => { s.objects = l.map(([type, name], i) => o('i' + i, type, name, i * 2 - 6, 0)); }, null), TOOLS = ['Camera\u2026', 'Add\u2026', 'Templates\u2026', 'Length and size\u2026'];
   await fill(['chair', 'Chair 1'], ['person', 'Ann'], ['car', 'Car 1'], ['person', 'Bob']); const few = await row();
   ok(few.things.join() === 'Ann,Bob,Car 1,Chair 1', 'people, vehicles, the rest: ' + few.things); ok(few.tools.map(t => t[0]).join() === TOOLS.join() && !few.quick.length, 'then the tools: ' + JSON.stringify(few));
   await fill(...Array.from({ length: 14 }, (_, i) => ['box', 'Box ' + i])); const many = await row(); ok(/more$/.test(many.things[many.things.length - 1]) && JSON.stringify(many.tools) === JSON.stringify(few.tools), 'a full scene: More ends the scene items, the tools stay where they were: ' + JSON.stringify(many));
@@ -22413,7 +22432,7 @@ check('ask box: the first row keeps what is in the scene (people, vehicles, the 
   await p.setViewportSize({ width: 1100, height: 640 }); await settle(p, 500); const low = await row(); ok(!low.tools.length && low.quick.join() === TOOLS.join() && low.things.length >= 5 && low.wide, 'a narrow box: ' + JSON.stringify(low));
   await p.click('#askQuick button >> nth=1'); await settle(p, 250); ok((await askLabels(p)).includes('Man') && !(await row()).quick.length, 'its Add button does what the tile does: ' + (await askLabels(p))); await askEsc(p);
   await p.setViewportSize({ width: 1440, height: 900 }); await settle(p, 500); ok((await row()).tools.length === 4 && !(await row()).quick.length, 'wide again: tiles again');
-  await fill(); const none = await askLabels(p); ok(none.join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Shot settings\u2026'].join(), 'an empty stage starts with Templates or Add: ' + none); noErrors(p);
+  await fill(); const none = await askLabels(p); ok(none.join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Length and size\u2026'].join(), 'an empty stage starts with Templates or Add: ' + none); noErrors(p);
 });
 
 check('ask box: a new thing can be dragged to its place before Do it: in the editor, the top view and the camera picture, onto a table, several at once; Escape puts it back', async ({ open }) => {
@@ -22425,10 +22444,10 @@ check('ask box: a new thing can be dragged to its place before Do it: in the edi
   ok(!near(e.from.p, e.mid[0].p, 0.3) && near(e.mid[0].p, e.to[0].p) && Math.abs(e.mid[0].x - e.from.x - 130) < 6 && Math.abs(e.mid[0].y - e.from.y - 40) < 6, 'it stays under the pointer and where it was let go: ' + JSON.stringify(e)); ok(await said() === 'Add a chair here', 'the sentence: ' + await said()); ok(await snap() === s0, 'the project is untouched until Do it');
   const esc = await drag(-90, 20, 'esc'); ok(near(esc.to[0].p, e.to[0].p) && !near(esc.mid[0].p, e.to[0].p, 0.2) && await said() === 'Add a chair here', 'Escape puts it back: ' + JSON.stringify(esc));
   await askDoIt(p); const c = await p.evaluate(() => { const o = window.__shotref.state.objects.slice(-1)[0]; return [o.type, o.base.p, window.__shotref.state.objects.length]; }); ok(c[0] === 'chair' && near(c[1], e.to[0].p) && c[2] === 5, 'Do it puts it there: ' + JSON.stringify(c)); await p.keyboard.press('Control+z'); await settle(p, 300); ok(JSON.parse(await snap())[0].length === 4, 'one undo');
-  for (const v of ['top', 'camera']) { await p.evaluate(v => { window.__shotref.setView(v); window.__shotref.select(null); }, v); await settle(p, 400); await askEsc(p).catch(() => {}); await p.evaluate(() => window.__shotref.ask.made()); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Add\u2026', 'Man'); const r = await drag(70, 15); ok(near(r.mid[0].p, r.to[0].p) && !near(r.from.p, r.to[0].p, 0.1) && await said() === 'Add a man here', v + ': ' + JSON.stringify(r)); const cam = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera)); ok(cam === JSON.stringify(JSON.parse(s0)[1]), v + ': the camera stays'); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } }
+  for (const v of ['top', 'camera']) { await p.evaluate(v => { window.__shotref.setView(v); window.__shotref.select(null); }, v); await settle(p, 400); await askEsc(p).catch(() => {}); await p.evaluate(() => window.__shotref.ask.made()); await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Add\u2026', 'Man'); const r = await drag(70, 15); ok(near(r.mid[0].p, r.to[0].p) && !near(r.from.p, r.to[0].p, 0.1) && await said() === 'Add a man here', v + ': ' + JSON.stringify(r)); const cam = await p.evaluate(() => JSON.stringify(window.__shotref.state.camera)); ok(cam === JSON.stringify(JSON.parse(s0)[1]), v + ': the camera stays'); await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } }
   await p.evaluate(() => { window.__shotref.setView('editor'); window.__shotref.select(null); }); await settle(p, 400);
   await askSearch(p, 'add 3 men'); const t0 = await made(); ok(t0.length === 3, 'three: ' + t0.length); const m3 = await drag(60, 30), gap = l => Math.hypot(l[0].p[0] - l[1].p[0], l[0].p[2] - l[1].p[2]); ok(m3.to.length === 3 && m3.to.every((q, i) => near(q.p, m3.mid[i].p) && Math.abs(q.r[1] - t0[i].r[1]) < 0.1) && Math.abs(gap(m3.to) - gap(t0)) < 0.01, 'they move together: ' + JSON.stringify([t0, m3.mid, m3.to]));
-  while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); }
+  await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); }
   const k = await p.evaluate(() => { const S = window.__shotref, L = S.ask.at(['add', 'chair', 'at:0,0,0.75']).done.steps; S.ask.step({ ...L[0], type: 'ball' }); return S.state.objects.slice(-1)[0].base.p; }); ok(k[1] > 0.6, 'what was dropped on the table stays on it: ' + k); noErrors(p);
 });
 
@@ -22436,12 +22455,12 @@ check('ask box: an empty stage offers templates, each with its own picture; one 
   const p = await askOpen(open); await askLoad(p, s => { s.objects = []; }, null);
   const cam = () => p.evaluate(() => { const S = window.__shotref; return JSON.stringify([S.state.objects.length, S.state.settings, S.state.camera]); }), hint = () => p.evaluate(() => getComputedStyle(document.querySelector('#emptyHint')).display);
   const ed = () => p.evaluate(() => { return window.__shotref.edView().p.map(v => +v.toFixed(2)).join(); });
-  ok((await askLabels(p)).join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Shot settings\u2026'].join(), 'the first row: ' + await askLabels(p)); const s0 = await cam(), e0 = await ed(); ok(await hint() === 'block', 'the empty stage says what to do');
+  ok((await askLabels(p)).join() === ['Templates\u2026', 'Add\u2026', 'Camera\u2026', 'Length and size\u2026'].join(), 'the first row: ' + await askLabels(p)); const s0 = await cam(), e0 = await ed(); ok(await hint() === 'block', 'the empty stage says what to do');
   await askPick(p, 'Templates\u2026'); await p.waitForFunction(() => { const l = [...document.querySelectorAll('#askOpts .opt')]; return l.length > 4 && l.every(b => b.querySelector('img')); }, null, { timeout: 15000 });
   const pics = await p.$$eval('#askOpts .opt img', l => l.map(i => i.src)); ok(pics.every(s => s.startsWith('data:image/')) && new Set(pics).size === pics.length, 'every template has a picture of its own'); ok(await p.evaluate(() => { const l = document.querySelector('#askOpts'); return l.scrollWidth <= l.clientWidth; }), 'the pictures fit the box'); ok(await cam() === s0, 'making them changes nothing');
   await askPick(p, 'Conversation'); const g = await askGhost(p); ok(g.play && g.play.on && g.play.t1 > 4, 'the template plays: ' + JSON.stringify(g.play)); ok(await cam() === s0 && await hint() === 'none', 'only a preview, and no word about an empty stage');
   await p.mouse.move(5, 5); await askHeldAt(p, 2.4); const a = await askPic(p), e1 = await ed(); await askEsc(p); ok(await cam() === s0 && await ed() === e0 && await hint() === 'block', 'Cancel: all as it was, the view too: ' + await ed() + ' / ' + e0);
-  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Templates\u2026', 'Conversation'); await askDoIt(p); await settle(p, 500); const made = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').length); ok(made === 2, 'Do it opens it: ' + made + ' people');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await askPick(p, 'Templates\u2026', 'Conversation'); await askDoIt(p); await settle(p, 500); const made = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').length); ok(made === 2, 'Do it opens it: ' + made + ' people');
   ok(await ed() === e1 && e1 !== e0, 'seen from where it opens: ' + await ed() + ' / ' + e1); await p.evaluate(() => window.__shotref.setT(2.4)); const d = await askDiff(p, a, await askPic(p)); ok(d < 0.01, 'the preview picture is what opened: ' + (d * 100).toFixed(2) + '%');
   await p.evaluate(() => window.__shotref.select(null)); await settle(p, 300); const was = await cam(); await askPick(p, 'Templates\u2026', 'Enter and sit'); ok((await p.textContent('#askSaid')).startsWith('Replace this scene with'), 'it says that it replaces the scene'); await askDoIt(p); ok(!(await p.isVisible('#mConfirm')) && await cam() !== was, 'no second question'); await p.click('#toast .tact'); await settle(p, 400); ok(await cam() === was, 'Undo brings the scene back');
   noErrors(p);
@@ -22800,7 +22819,7 @@ check('ask box: one name per pose, in the box, Settings and the Words menu; labe
   await p.locator('.wl', { hasText: 'Woman 1 stands' }).locator('.ed').first().click(); await settle(p, 200); const words = await p.$$eval('#ctxMenu button', l => l.map(b => b.textContent.replace('\u2713', '').trim())); await p.keyboard.press('Escape'); await p.evaluate(() => window.__shotref.setPref('rightTab', 'settings')); await settle(p, 300); const set = await p.$$eval('#props .posegrid button', l => l.map(b => b.textContent));
   for (const n of ['Talk on the phone', 'Arms folded', 'Hands behind back', 'Film with a phone', 'Carry something']) ok(words.includes(n) && set.includes(n), n + ': ' + words + ' / ' + set);
   const over = await p.$$eval('#props .posegrid button', l => l.filter(b => b.scrollWidth > b.clientWidth || b.scrollHeight > b.clientHeight).map(b => b.textContent)); ok(!over.length, 'cut off in Settings: ' + over);
-  const cut = () => p.$$eval('#askOpts .cap', l => l.filter(c => c.offsetParent && c.scrollHeight > c.clientHeight + 1).map(c => c.textContent)); await p.click('#askOpts .more'); await settle(p, 200); ok(!(await cut()).length, 'cut off: ' + await cut());
+  const cut = () => p.$$eval('#askOpts .cap', l => l.filter(c => c.offsetParent && c.scrollHeight > c.clientHeight + 1).map(c => c.textContent)); await openActions(p); await p.click('#askOpts .more'); await settle(p, 200); ok(!(await cut()).length, 'cut off: ' + await cut());
   await p.evaluate(() => window.__shotref.select('c')); await settle(p, 300); ok(!(await cut()).length && (await askLabels(p)).includes('Someone walks here\u2026'), 'a chair: ' + await askLabels(p)); await askPick(p, 'Someone walks here\u2026', 'Man 1'); ok(await askSaid(p) === 'Man 1 walks to Chair 1', 'the sentence: ' + await askSaid(p)); noErrors(p);
 });
 
@@ -22814,7 +22833,7 @@ check('ask box: a seat they walk to has a start too; the times say what they are
 
 check('ask box: a template replaces the scene without a second question, and its Undo brings back everything: every shot, the takes, and the file it was saved in', async ({ freshContext }) => {
   const p = await askOpen(() => desktopPage(freshContext)); const all = () => p.evaluate(() => { const S = window.__shotref, { aiNotes, ...s } = JSON.parse(JSON.stringify(S.state)); return JSON.stringify(s, (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(x => [x, v[x]])) : v)); }), title = () => p.evaluate(() => window.__shotref.docInfo().path);
-  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.applyMove('orbitL'); }); await settle(p, 400); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await fileCmd(p, 'saveas'); await p.waitForFunction(() => window.__shotref.docInfo().path); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].color = '#2a8f5b'; S.changed(true, true); }); await settle(p, 300); const a = await all(), n = await title(); ok(JSON.parse(a).shots.length === 2 && /\.shotref$/.test(n) && await p.evaluate(() => window.__shotref.docInfo().dirty), 'setup: two shots, saved in a file, then changed: ' + n);
+  await p.evaluate(() => { const S = window.__shotref; S.newShot(false); S.applyMove('orbitL'); }); await settle(p, 400); await p.evaluate(() => window.__shotref.select(null)); await settle(p, 200); await openActions(p); while (await p.isVisible('#askBack')) { await p.click('#askBack'); await settle(p, 150); } await fileCmd(p, 'saveas'); await p.waitForFunction(() => window.__shotref.docInfo().path); await p.evaluate(() => { const S = window.__shotref; S.state.objects[0].color = '#2a8f5b'; S.changed(true, true); }); await settle(p, 300); const a = await all(), n = await title(); ok(JSON.parse(a).shots.length === 2 && /\.shotref$/.test(n) && await p.evaluate(() => window.__shotref.docInfo().dirty), 'setup: two shots, saved in a file, then changed: ' + n);
   await askPick(p, 'Templates\u2026', 'Conversation'); ok((await askSaid(p)).startsWith('Replace this scene with'), 'the sentence: ' + await askSaid(p)); await askDoIt(p); await settle(p, 300); ok(!(await p.isVisible('#mConfirm')) && await all() !== a && !(await title()), 'done at once, as a scene with no file: ' + await title());
   await p.click('#toast .tact'); await settle(p, 400); ok(await all() === a, 'Undo brings the scene and both shots back'); ok(await title() === n, 'and the file: ' + await title() + ' / ' + n); ok(await p.evaluate(() => window.__shotref.docInfo().dirty), 'still marked as not saved'); noErrors(p);
 });
@@ -22838,7 +22857,7 @@ check('ask box: in the camera view left and right are the picture\u2019s; in the
 });
 
 check('ask box: the remove button can be seen, dark colours have a light ring, the field shows its key, and a message never covers the view tools', async ({ open }) => {
-  const p = await askOpen(open); ok(await p.textContent('#askFind .key') === '/' && await p.isVisible('#askFind .key'), 'the key'); await p.focus('#askIn'); ok(!(await p.isVisible('#askFind .key')), 'gone once typing'); await askPick(p, 'Wave'); await askTime(p, 2); await askDoIt(p);
+  const p = await askOpen(open); await openActions(p); /* UX2: the search hint is in the expanded row. */ ok(await p.textContent('#askFind .key') === '/' && await p.isVisible('#askFind .key'), 'the key'); await p.focus('#askIn'); ok(!(await p.isVisible('#askFind .key')), 'gone once typing'); await askPick(p, 'Wave'); await askTime(p, 2); await askDoIt(p);
   await p.hover('.wl:has(.wx)'); const x = await p.evaluate(() => { const b = document.querySelector('.wl .wx'), s = getComputedStyle(b); return [parseFloat(s.fontSize), s.opacity, s.color]; }); ok(x[0] >= 18 && x[1] === '1' && Math.min(...x[2].match(/\d+/g).slice(0, 3).map(Number)) > 140, 'the button: ' + x);
   await askPick(p, 'Wear\u2026'); const r = await p.$$eval('#askOpts .dot', l => getComputedStyle(l[0]).borderTopColor); ok(/25[0-5], 25[0-5], 25[0-5]/.test(r), 'the ring: ' + r); await askEsc(p);
   for (const s of ['Saved', 'Woman 1 walks to the red convertible and gets in, 2.5 to 7 s']) { await p.evaluate(s => window.__shotref.toast(s), s); await settle(p, 300); const hit = await p.evaluate(() => { const t = document.querySelector('#toast').getBoundingClientRect(); return ['#vpRight', '#pipFrame'].filter(q => { const r = document.querySelector(q).getBoundingClientRect(); return r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top; }); }); ok(!hit.length, '"' + s + '" covers ' + hit); } noErrors(p);
@@ -23372,7 +23391,7 @@ check('simple and advanced: a fresh scene in Simple shows none of the Advanced c
     await p.evaluate(k => window.__shotref.pickEnv(k), look); await settle(p, 250);
     ok(!(await p.$('#props [data-role=put-back], #props .morerow .tdot')), look + ' shows a way back');
     const t = await panelRows(p); ok(!t.some(x => /Amount|Edges|Wind direction|Look|Drift|Fog amount|Sky colour|Colour|Softness|Shadow depth|Sun strength|Sun colour/.test(x)), look + ': ' + t.join(' | '));
-    ok(t.includes('Sky/Fog / haze'), look + ' has no Fog / haze');
+    ok(t.includes('Weather/Fog') && !t.includes('Sky/Fog / haze'), look + ' needs one Fog row in Weather');
   }
   await camTab(p, 'Lens');
   const l = (await panelRows(p)).join(' | '); ok(!/Aperture|Strength|f\/|Dutch roll|Natural motion|Anamorphic|Distance/.test(l) && /Cinematic/.test(l) && /Handheld/.test(l), 'Lens tab: ' + l);
@@ -23402,7 +23421,10 @@ check('simple and advanced: light and sky set by hand show in Simple, with a dot
   ok(await p.locator('#props').getByText('Look', { exact: true }).count() === 1, 'Look is hidden');
   ok(await hasRow(p, 'Amount'), 'Amount is hidden');
   await p.evaluate(() => [...document.querySelectorAll('#props .row')].find(r => r.querySelector('.shuffle')).querySelector('[data-role=put-back]').click()); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.state.settings.clouds.seed) === 1 && !(await p.$('#props .shuffle')), 'the shuffled clouds stay');
-  for (const l of ['Edges', 'Wind direction', 'Fog amount', 'Colour', 'Softness', 'Shadow depth', 'Sun strength', 'Sun colour']) { await putBack(p, l); ok(!(await hasRow(p, l)), l + ' still shows after its reset'); }
+  /* Its own zero end now removes hand-set fog. The slider remains reachable. */
+  ok(/Thick/.test(await rowText(p, 'Fog')), 'thick fog'); await setRange(p, 'Fog', 0); await settle(p, 220);
+  ok(!await p.evaluate(() => window.__shotref.state.settings.fog) && /Off/.test(await rowText(p, 'Fog')), 'Fog off');
+  for (const l of ['Edges', 'Wind direction', 'Colour', 'Softness', 'Shadow depth', 'Sun strength', 'Sun colour']) { await putBack(p, l); ok(!(await hasRow(p, l)), l + ' still shows after its reset'); }
   await p.locator('#props').getByRole('button', { name: 'Fluffy', exact: true }).click(); await p.locator('#props').getByRole('button', { name: 'Few', exact: true }).click(); await settle(p, 250);
   ok(!(await p.$('#props .morerow .tdot')) && !(await p.$('#props [data-role=put-back]')), 'something is still marked: ' + (await panelRows(p)).join(' | '));
   /* a little cloud still reads Clear, but it is drawn: its amount shows */
@@ -25597,7 +25619,7 @@ check('camera path ease: seconds that no longer fit are said, and come back in a
 });
 check('camera path ease: Edit path comes first where a move exists (the box, the right-click menu, the bar); without one it is Draw', async ({ open }) => {
   const p = await open(); await auditKeys(p, evenly(AL4)); await p.evaluate(() => { const S = window.__shotref; S.line.close(); S.select(null); }); await settle(p, 200);
-  const tiles = () => p.evaluate(() => [...document.querySelectorAll('#askBox button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim())); await askPick(p, 'Camera…'); let t = await tiles(); const a = t.findIndex(x => /Edit its path/.test(x)), b = t.findIndex(x => /Draw a new path/.test(x)); ok(a >= 0 && b > a && a < t.findIndex(x => /^Move/.test(x)), 'the box: ' + t);
+  const tiles = () => p.evaluate(() => [...document.querySelectorAll('#askBox button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim())); await askPick(p, 'Camera…'); let t = await tiles(); const a = t.findIndex(x => /Edit its path/.test(x)), b = t.findIndex(x => /Draw its path/.test(x)); ok(a >= 0 && b > a && a < t.findIndex(x => /^Move/.test(x)), 'the box: ' + t);
   await askPick(p, 'Edit its path'); await settle(p, 300); ok(await p.evaluate(() => window.__shotref.line.on()) && canon((await lineKeys(p)).map(k => k.p)) === canon(AL4), 'opens it and changes nothing');
   const bar = await p.evaluate(() => [...document.querySelectorAll('#lineBar button')].map(b => [b.textContent.trim(), b.classList.contains('primary')])), names = bar.map(x => x[0]); ok(!bar.some(x => x[1]) && names.indexOf('Fit path') >= 0 && names.indexOf('Fit path') < names.indexOf('Draw a new path') && names[names.length - 1] === 'Done', 'the bar: ' + JSON.stringify(bar));
   await p.click('#lineBar button:has-text("Draw a new path")'); await settle(p, 150); ok(/Click to place stops/.test(await p.textContent('#lineBar')), 'the other one starts over'); await p.keyboard.press('Escape'); noErrors(p);
@@ -27531,6 +27553,7 @@ check('audit A42: a release is only the files of one packaging run, built from t
 /* Find a model's drawer on its own, with libraries that answer from a script: each search is noted in window.__asks, and answers come from window.__reply(q, opts) */
 const drawerPage = async freshContext => {
   const p = await (await freshContext()).ctx.newPage();
+  p.__errors = []; p.on('pageerror', e => p.__errors.push(e.message));
   await p.addScriptTag({ type: 'module', content: fs.readFileSync(path.join(ROOT, 'src', 'find-model.js'), 'utf8') + `
     const h = (t, a, ...k) => { const e = document.createElement(t); for (const [n, v] of Object.entries(a || {})) if (v == null) continue; else if (n === 'html') e.innerHTML = v; else if (n.startsWith('on')) e[n] = v; else e.setAttribute(n, v); e.append(...k.flat().filter(x => x != null)); return e; };
     window.__asks = []; const api = site => ({ available: () => true, status: async () => ({ signedIn: true, name: '' }), onProgress() {}, open() {}, thumb: async () => null, search: async (q, o) => { window.__asks.push([q, o.next || o.page || 0]); await new Promise(r => setTimeout(r, 20)); return window.__reply(q, o, site); } });
@@ -27682,7 +27705,7 @@ check('UX2 seated: a pose that can\'t be done sitting still gets them up, and sa
 check('UX2 seated: the chair deleted, they stand up, another chair, a copy: the gesture goes along or is done standing', async ({ open }) => {
   const { p, w } = await uxCafe(open); const chairs = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'chair').map(o => o.id)); await askPick(p, 'Talk to…', 'Man 1'); await askTime(p, 2); await askDoIt(p); const text = await p.evaluate(() => window.__shotref.projectText()), seat = (await uxOne(p, w)).opts.seated;
   await p.evaluate(([w, seat]) => { const S = window.__shotref; S.select(seat, 'single'); }, [w, seat]); await p.keyboard.press('Delete'); await settle(p, 250); let o = await uxOne(p, w); ok(!o.opts.seated && o.opts.pose === 'stand' && o.acts.length === 1 && o.acts[0].pose === 'talk' && !o.acts[0].at, 'chair gone: ' + JSON.stringify([o.opts, o.acts]));
-  await openFile(p, 'a.shotref', text); await settle(p, 300); await p.evaluate(w => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.select(w, 'single'); S.setT(0); }, w); await settle(p, 200); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); await p.locator('button', { hasText: /^Stand up$/ }).last().click(); await settle(p, 250); o = await uxOne(p, w); ok(!o.opts.seated && o.acts[0].pose === 'talk' && !o.acts[0].at, 'stood up: ' + JSON.stringify(o.acts));
+  await openFile(p, 'a.shotref', text); await settle(p, 300); await p.evaluate(w => { const S = window.__shotref; S.setPref('rightTab', 'settings'); S.select(w, 'single'); S.setT(0); }, w); await settle(p, 200); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); /* UX2: Stand up is in the exact action picker under Doing now. */ await exactPoses(p); await p.locator('#props .poseChoices button', { hasText: /^Stand up$/ }).click(); await settle(p, 250); o = await uxOne(p, w); ok(!o.opts.seated && o.acts[0].pose === 'talk' && !o.acts[0].at, 'stood up: ' + JSON.stringify(o.acts));
   await openFile(p, 'a.shotref', text); await settle(p, 300); await p.evaluate(w => window.__shotref.select(w, 'single'), w); await p.evaluate(() => { const S = window.__shotref; S.ai.run('add_items', { items: [{ type: 'sofa', x: 4, z: 0, name: 'Sofa 1' }] }); S.changed(true, true); S.setPref('rightTab', 'words'); }); await p.click('#rightTabs [data-rt=words]'); await settle(p, 250); await uxMenu(p, /Woman 1 sits/, /Chair/, /^Sofa 1$/); const n = await uxOne(p, w); ok(n.opts.pose === 'sit' && n.acts && n.acts[0].pose === 'sit+talk' && n.acts[0].at.on === n.opts.seated && n.opts.seated !== seat, 'another seat: ' + JSON.stringify([n.opts.seated, n.acts])); ok((await uxHips(p, w, 0)).join() === (await uxHips(p, w, 3)).join(), 'they stay on the sofa'); ok(chairs.length === 2, 'setup'); noErrors(p);
 });
 check('UX2 seated: at the wheel one hand stays on it, on a bike there is no phone; getting in, the ride and getting out go on as before', async ({ open }) => {
@@ -27711,12 +27734,12 @@ check('UX2 arrival: dragged on the timeline or changed in Words, the sitting dow
   await p.evaluate(m => { const S = window.__shotref; S.ai.run('add_action', { id: m, t: 4, pose: 'cheer' }); S.changed(true, true); }, m); await settle(p, 200); const h = await dia(); await p.mouse.move(h.x, h.y); await p.mouse.down(); await p.mouse.move(h.x + h.w * 0.2, h.y, { steps: 4 }); await p.mouse.move(h.x + h.w * 0.36, h.y, { steps: 4 }); await p.mouse.up(); await settle(p, 300); const a4 = await at(); /* (review round 1, A2: it stops before what they do next, where it used to jump back) */ ok(a4[1] < 4 && a4[1] > 3.8 && Math.abs(a4[1] - a4[0] - a3[1] + a3[0]) < 0.05 && /It stops there: Man 1 has something else to do then/.test((await askToast(p)).text), 'stops there: ' + a4 + ' ' + (await askToast(p)).text); noErrors(p);
 });
 check('UX2 walk: Walk and Run in the Pose panel ask where to; on the way they only change the gait; Advanced and a switched-off box can still walk on the spot', async ({ open }) => {
-  const p = await open(); await settle(p, 300); const { m } = await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); const tile = async (l, k = 0) => { await p.locator('#props .posegrid button', { hasText: new RegExp('^' + l + '$') }).nth(k).click(); await settle(p, 300); };
+  const p = await open(); await settle(p, 300); const { m } = await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); const tile = async (l, k = 0) => { await exactPoses(p); await p.locator('#props .posegrid button', { hasText: new RegExp('^' + l + '$') }).nth(k).click(); await settle(p, 300); };
   await tile('Walk'); let o = await uxOne(p, m); ok(o.opts.pose === 'stand' && !o.keys.length, 'nothing yet: ' + o.opts.pose); ok(await askSaid(p) === 'Man 1 walks' && (await askLabels(p)).includes('Chair 1'), 'asks where to: ' + await askSaid(p)); await tile('Run'); ok(await askSaid(p) === 'Man 1 runs', await askSaid(p));
   await askPick(p, 'To the left'); await askDoIt(p); await p.evaluate(() => window.__shotref.setT(0)); await settle(p, 200); await tile('Walk'); o = await uxOne(p, m); ok(o.opts.pose === 'walk' && o.keys.length > 1, 'on the way: only the gait: ' + o.opts.pose);
-  await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); ok(!(await p.locator('#props button', { hasText: 'on the spot' }).count()), 'not in Simple'); await goAdvanced(p); await settle(p, 300); await p.locator('#props button', { hasText: 'Walk on the spot' }).click(); await settle(p, 250); ok(await p.evaluate(() => window.__shotref.state.objects.find(o => o.name === 'Man 1').opts.pose) === 'walk', 'Advanced: on the spot');
+  await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); ok(!(await p.locator('#props button', { hasText: 'on the spot' }).count()), 'not in Simple'); await goAdvanced(p); await settle(p, 300); await exactPoses(p); await p.locator('#props button', { hasText: 'Walk on the spot' }).click(); await settle(p, 250); ok(await p.evaluate(() => window.__shotref.state.objects.find(o => o.name === 'Man 1').opts.pose) === 'walk', 'Advanced: on the spot');
   const f = await p.evaluate(() => window.__shotref.shotCheck ? JSON.stringify(window.__shotref.shotCheck()) : JSON.stringify(window.__shotref.ai.run('check_shot', {}))); ok(/on the spot/.test(f), 'Check my shot: ' + f.slice(0, 600));
-  await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await p.evaluate(() => window.__shotref.setPref('askBox', false)); await settle(p, 300); await p.locator('#props .posegrid button', { hasText: /^Walk$/ }).first().click(); await settle(p, 250); ok(await p.evaluate(() => window.__shotref.state.objects.find(o => o.name === 'Man 1').opts.pose) === 'walk', 'the box is off: as before'); noErrors(p);
+  await uxWalkSit(p, 180); await p.click('#rightTabs [data-rt=settings]'); await p.evaluate(() => window.__shotref.setPref('askBox', false)); await settle(p, 300); await exactPoses(p); await p.locator('#props .posegrid button', { hasText: /^Walk$/ }).first().click(); await settle(p, 250); ok(await p.evaluate(() => window.__shotref.state.objects.find(o => o.name === 'Man 1').opts.pose) === 'walk', 'the box is off: as before'); noErrors(p);
 });
 check('UX2 words: the menu behind "walks" on the spot has Walk (ticked), Run and Walk somewhere first; somebody standing can walk from there too', async ({ open }) => {
   const p = await open(); await settle(p, 300); const { m } = await uxWalkSit(p, 180); await p.evaluate(m => { const S = window.__shotref; S.state.objects.find(o => o.id === m).opts.pose = 'walk'; S.changed(true, true); }, m); await settle(p, 250);
@@ -27747,7 +27770,7 @@ check('UX2 sit: a walk to a chair from behind goes round to the front and says s
   const p = await open(); await settle(p, 300); let { m, c } = await uxWalkSit(p, 0); await settle(p, 250);
   await askPick(p, 'Sit\u2026', 'Chair 1'); ok(/Man 1 walks round to the front of Chair 1/.test(await askSay(p)), 'said before: ' + await askSay(p)); await askDoIt(p); let r = await uxRound(p, m, c); ok(r.near > 0.45 && r.front > 0.3, 'the box: ' + JSON.stringify(r)); ok(/walks round to the front of Chair 1/.test((await askToast(p)).text), (await askToast(p)).text);
   await p.evaluate(c => { const S = window.__shotref, x = S.state.objects.find(o => o.id === c); x.base.r = [0, 90, 0]; S.changed(true, true); }, c); r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3, 'the chair turned later: ' + JSON.stringify(r));
-  ({ m, c } = await uxWalkSit(p, 0)); await settle(p, 200); await askPick(p, 'Walk\u2026', 'Chair 1'); await askDoIt(p); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); await p.locator('#props .posegrid button', { hasText: /^Sit$/ }).first().click(); await settle(p, 300); r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3 && /walks round to the front of Chair 1/.test((await askToast(p)).text), 'walk, then Sit: ' + JSON.stringify(r) + (await askToast(p)).text);
+  ({ m, c } = await uxWalkSit(p, 0)); await settle(p, 200); await askPick(p, 'Walk\u2026', 'Chair 1'); await askDoIt(p); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 200); await exactPoses(p); await p.locator('#props .posegrid button', { hasText: /^Sit$/ }).first().click(); await settle(p, 300); r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3 && /walks round to the front of Chair 1/.test((await askToast(p)).text), 'walk, then Sit: ' + JSON.stringify(r) + (await askToast(p)).text);
   ({ m, c } = await uxWalkSit(p, 0)); await p.evaluate(([m, c]) => { const S = window.__shotref; S.ai.run('set_path', { id: m, points: [{ x: 0, z: 0, t: 0 }, { x: 0, z: 2.4, t: 2.5 }] }); S.ai.run('add_action', { id: m, t: 3, pose: 'sit', on: c }); S.changed(true, true); }, [m, c]); r = await uxRound(p, m, c); ok(r.near > 0.4 && r.front > 0.3, 'the assistant: ' + JSON.stringify(r));
   ({ m, c } = await uxWalkSit(p, 180)); await settle(p, 200); await askPick(p, 'Sit\u2026', 'Chair 1'); ok(!/round/.test(await askSay(p)), await askSay(p)); await askDoIt(p); ok(!(await uxOne(p, m)).keys.some(k => k.by), 'straight from the front');
   ({ m, c } = await uxWalkSit(p, 0)); await p.evaluate(() => { const S = window.__shotref; S.ai.run('add_items', { items: [{ type: 'table', x: 0, z: 3.85, name: 'Table 1' }] }); S.changed(true, true); }); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1'); await askDoIt(p); const w = await p.evaluate(m => { const S = window.__shotref, a = S.state.objects.find(o => o.id === m).acts.find(a => a.at), T = S.state.objects.find(o => o.name === 'Table 1').base.p; let n = 0; for (let t = 0; t < a.t; t += 1 / 24) { const q = S.shownObj(m, t).p; if (Math.abs(q[0] - T[0]) < 0.6 && Math.abs(q[2] - T[2]) < 0.35) n++; } return [n, S.shownObj(m, 4.5).p]; }, m); ok(w[0] === 0 && Math.abs(w[1][2] - 3) < 0.1, 'the table: ' + w); noErrors(p);
@@ -28874,7 +28897,7 @@ check('UX2 review people S6: an older file\u2019s dog or horse that starts sitti
 check('UX2 review people S8: no clear way round to the front of a seat: the walk they had stays and nothing is said of a way round', async ({ open }) => {
   /* a chair with its back to him, and walls all round the place in front of it */
   const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }, { type: 'chair', x: 0, z: 3, name: 'Chair 1' }], () => { const S = window.__shotref; for (const [n, x, z, w, d] of [['W1', -0.75, 3.7, 0.1, 1.8], ['W2', 0.75, 3.7, 0.1, 1.8], ['W3', 0, 4.6, 1.6, 0.1], ['W4', -0.5, 2.8, 0.5, 0.1], ['W5', 0.5, 2.8, 0.5, 0.1]]) { S.ai.run('add_items', { items: [{ type: 'box', x, z, name: n }] }); const o = S.state.objects.find(o => o.name === n); o.base.p = [x, 0, z]; o.base.s = [w, 2, d]; } S.select(S.state.objects.find(o => o.name === 'Man 1').id, 'single'); });
-  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.name === 'Man 1').keys = [0, 2.4].map((z, i) => ({ t: i * 2.5, p: [0, 0, z], r: [0, 0, 0], s: [1, 1, 1] })); S.changed(true, true); }); const was = (await ux2One(p, 'Man 1')).keys; await p.evaluate(() => { const S = window.__shotref; S.setT(3); }); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); await p.locator('#props .posegrid button', { hasText: /^Sit$/ }).first().click(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o => o.name === 'Man 1').keys = [0, 2.4].map((z, i) => ({ t: i * 2.5, p: [0, 0, z], r: [0, 0, 0], s: [1, 1, 1] })); S.changed(true, true); }); const was = (await ux2One(p, 'Man 1')).keys; await p.evaluate(() => { const S = window.__shotref; S.setT(3); }); await p.click('#rightTabs [data-rt=settings]'); await settle(p, 250); await exactPoses(p); await p.locator('#props .posegrid button', { hasText: /^Sit$/ }).first().click(); await settle(p, 300);
   const o = await ux2One(p, 'Man 1'), t = await askToast(p); ok(o.acts.some(a => a.at), 'they sit: ' + JSON.stringify(o.acts)); ok(JSON.stringify(o.keys) === JSON.stringify(was), 'the walk: ' + JSON.stringify(o.keys.map(k => k.p)) + ' was ' + JSON.stringify(was.map(k => k.p))); ok(!/round/.test(t.text), t.text);
   await p.evaluate(() => { const S = window.__shotref; S.undo(); S.undo(); S.setPref('rightTab', 'words'); S.setT(0); }); await p.click('#rightTabs [data-rt=words]'); await settle(p, 250); await askPick(p, 'Sit\u2026', 'Chair 1'); ok(!/round/.test(await askSay(p)), 'the box: ' + await askSay(p)); await askDoIt(p); ok(!/round/.test((await askToast(p)).text), (await askToast(p)).text);
   /* the walls gone: round to the front again */
@@ -28882,7 +28905,7 @@ check('UX2 review people S8: no clear way round to the front of a seat: the walk
 });
 check('UX2 review people S9: Walk and Run ask where to in a wait before, between and after walks; only during one they change the gait', async ({ open }) => {
   const p = await ux2Set(open, [{ type: 'person', x: 0, z: 0, name: 'Man 1' }], () => { const S = window.__shotref, o = S.state.objects[0], k = (t, x) => ({ t, p: [x, 0, 0], r: [0, 90, 0], s: [1, 1, 1] }); o.opts.pose = 'walk'; o.keys = [k(1, 0), k(2, 1.5), k(3, 1.5), k(4, 3)]; S.setPref('rightTab', 'settings'); S.select(o.id, 'single'); }); await p.click('#rightTabs [data-rt=settings]');
-  for (const [t, asks] of [[0.5, true], [1.5, false], [2.5, true], [3.5, false], [4.6, true]]) { const was = JSON.stringify(await ux2One(p, 'Man 1')); await p.evaluate(t => window.__shotref.setT(t), t); await settle(p, 200); await p.locator('#props .posegrid button', { hasText: /^Run$/ }).first().click(); await settle(p, 300); const said = await p.locator('#askSaid').count() ? await askSaid(p) : '', same = JSON.stringify(await ux2One(p, 'Man 1')) === was; ok(asks ? same && /Man 1 runs/.test(said) : !same, t + ' s: ' + said + ' ' + same); if (asks) await askEsc(p); else await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); }
+  for (const [t, asks] of [[0.5, true], [1.5, false], [2.5, true], [3.5, false], [4.6, true]]) { const was = JSON.stringify(await ux2One(p, 'Man 1')); await p.evaluate(t => window.__shotref.setT(t), t); await settle(p, 200); await exactPoses(p); await p.locator('#props .posegrid button', { hasText: /^Run$/ }).first().click(); await settle(p, 300); const said = await p.locator('#askSaid').count() ? await askSaid(p) : '', same = JSON.stringify(await ux2One(p, 'Man 1')) === was; ok(asks ? same && /Man 1 runs/.test(said) : !same, t + ' s: ' + said + ' ' + same); if (asks) await askEsc(p); else await p.evaluate(() => window.__shotref.undo()); await settle(p, 200); }
   noErrors(p);
 });
 check('UX2 review people A2: an arrival with corners on the way, dragged earlier, keeps the way round the chair; it never passes where they set off', async ({ open }) => {
@@ -29314,4 +29337,207 @@ check('UX2 round 2 focus: Preview of a focus change ends inside the shot after a
   const p = await open(); await focusScene(p); await p.evaluate(() => { const S = window.__shotref; S.setFps(60); S.focus.start('ann'); S.focus.pull(1, 'bo', 0.5); }); await settle(p, 200);
   const start = async () => { await p.evaluate(() => { const S = window.__shotref, s = S.state.settings; S.setT((Math.round(s.duration * s.fps) - 1) / s.fps); }); await p.click('[data-role=pull-preview]'); await settle(p, 200); ok(await p.evaluate(() => window.__shotref.playing), 'setup: it plays'); }, end = async what => { await p.waitForFunction(() => !window.__shotref.playing, null, { timeout: 6000 }).catch(() => {}); const r = await p.evaluate(() => [window.__shotref.playing, window.__shotref.T, window.__shotref.state.settings.fps]); ok(!r[0] && r[1] <= await r1Last(p) + 1e-6 && Math.abs(r[1] * r[2] - Math.round(r[1] * r[2])) < 1e-6, what + ': ' + r + ' / ' + await r1Last(p)); };
   await start(); await p.evaluate(() => window.__shotref.setFps(24)); await end('another frame rate'); await p.evaluate(() => { const S = window.__shotref; S.state.settings.duration = 3; S.changed(true, true); S.state.settings.duration = 9; S.changed(true, true); }); await start(); await p.evaluate(() => window.__shotref.undo()); await end('Undo'); await start(); await p.evaluate(() => window.__shotref.newProject(true)); await settle(p, 300); if (await p.isVisible('#mConfirm')) await p.click('#cfYes').catch(() => {}); await settle(p, 300); await end('a new project'); noErrors(p);
+});
+
+/* UX2 clear layout. Exercise the visible controls, including an empty and an occupied set. */
+const layoutTab = async (p, k) => { await p.click('#rightTabs [data-rt=' + k + ']'); await settle(p, 220); };
+const layoutHeads = p => p.$$eval('#props>.sec>h3', hs => hs.map(h => h.firstChild.textContent));
+check('UX2 panels 15 16 31: one person, two changes and the exact pose picker when the box is off', async ({ open }) => {
+  const p = await askOpen(open); await layoutTab(p, 'settings');
+  ok((await layoutHeads(p)).slice(0, 3).join() === 'Appearance,Doing now,Position', (await layoutHeads(p)).join());
+  ok(!await p.isVisible('#props .posegrid') && await p.locator('#props .doing [data-change]').count() === 2, 'no second set of poses');
+  await p.click('[data-change=look]'); await settle(p, 250); ok((await askLabels(p)).includes('The camera'), 'look targets');
+  await askEsc(p); await p.click('[data-change=action]'); await settle(p, 220); ok((await askLabels(p)).includes('Wave'), 'all actions');
+  await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox', false); S.changed(true, true); }); await settle(p, 250);
+  await p.click('[data-change=action]'); await p.click('.posegrid button:text-is("Wave")'); await settle(p, 250);
+  ok(await p.evaluate(() => window.__shotref.state.objects.find(x => x.id === 'w').opts.pose === 'wave'), 'at the playhead'); noErrors(p);
+});
+check('UX2 panels 20 26 31: Scene holds the selection, Words stays open and a new subject starts at the top', async ({ open }) => {
+  const p = await askOpen(open);
+  const name = '🎬 مرحبا <b>name</b>'.repeat(15);
+  await p.evaluate(name => { const S = window.__shotref; S.state.objects.find(x => x.id === 'w').name = name; S.changed(true, true); }, name); await settle(p, 250);
+  ok(await p.isVisible('#words') && await p.getAttribute('[data-rt=settings]', 'data-tip') === name && !await p.$('[data-rt=settings] b'), 'safe name');
+  await layoutTab(p, 'scene'); ok((await layoutHeads(p))[0] === 'Scene look' && await p.isVisible('.wxstrip'), 'weather without clearing');
+  await layoutTab(p, 'settings'); await p.evaluate(() => { const S = window.__shotref; document.querySelector('#right').scrollTop = 450; S.select('m', 'single'); }); await settle(p, 250);
+  ok(await p.evaluate(() => !document.querySelector('#right').scrollTop), 'back at top');
+  await p.evaluate(() => window.__shotref.select('w', 'toggle')); await settle(p, 220); ok(await p.innerText('[data-rt=settings]') === '2 items', 'pair');
+  await p.evaluate(() => window.__shotref.select(null)); await settle(p, 220); ok(!await p.isVisible('[data-rt=settings]') && await p.isVisible('[data-rt=scene]'), 'empty selection'); noErrors(p);
+});
+check('UX2 panels 33 34: framing groups and a live lens', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.select('camera'); S.setPref('camTab','shot'); }); await layoutTab(p,'settings');
+  ok((await layoutHeads(p))[0] === 'Framing' && (await p.locator('.posehead').allTextContents()).join() === 'Size,Angle,Two people', 'framing groups');
+  await p.click('#props button:text-is("Lens")'); await p.click('#props button:text-is("85mm")'); await settle(p, 300);
+  ok(await p.innerText('#props .chips button[aria-pressed=true]') === '85mm', '85 only'); noErrors(p);
+});
+check('UX2 panels 36 37: one Fog slider and a night clock that yields to a hand change', async ({ open }) => {
+  const p = await askOpen(open); await layoutTab(p, 'scene'); await p.click('#props button:has-text("Night")'); await settle(p, 250);
+  if (await p.getAttribute('[data-role=scene-more]', 'aria-expanded') === 'false') await p.click('[data-role=scene-more]'); await settle(p, 300);
+  ok(await p.locator('#props [aria-label=Fog]').count() === 1 && /22:00.*Moonlight/s.test(await p.innerText('#props')), await p.innerText('#props'));
+  await p.evaluate(() => { const S = window.__shotref; S.state.settings.sunEl = 14; S.changed(true,true); }); await settle(p, 220); ok((await p.innerText('#props')).includes('Custom'), 'custom light'); noErrors(p);
+});
+check('UX2 panels 53: material codes are unnamed, meaningful material names stay', async () => {
+  const { partName } = await import('../src/paint.js');
+  ok(['a1a1a1', '#a1a1a1', 'A1a1a', 'ff0000.001'].every(v => !partName(v)) && partName('Leather') === 'Leather', 'colour names');
+});
+
+check('UX2 box 17 21: slim choices, live typed seconds, one click, Esc, empty and undo', async ({ open }) => {
+  const p = await askOpen(open), slim = () => p.isVisible('#askAll');
+  ok(await slim() && (await p.locator('#askBox').boundingBox()).height < 62, 'one line');
+  await p.click('#askSlim button:has-text("Wave")'); await settle(p, 250);
+  const before = await p.evaluate(() => window.__shotref.history.length);
+  await p.fill('#askFoot input','2'); await settle(p, 200);
+  /* The gesture preview starts 0.6 s before the selected time. */
+  ok((await askGhost(p)).play.t0 === 1.4 && (await askSaid(p)).endsWith('at 2 s') && await p.evaluate(() => window.__shotref.history.length) === before, 'preview only');
+  await askDoIt(p); ok(await slim() && (await objOf(p,'w')).acts.some(a => a.pose === 'wave' && a.t === 2), 'first click');
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 250); ok(!(await objOf(p,'w')).acts?.length, 'undo');
+  await p.click('#askAll'); await p.keyboard.press('Escape'); await settle(p, 200); ok(await slim(), 'Esc');
+  await p.evaluate(() => window.__shotref.loadStarter('empty')); await settle(p, 350); ok(!await slim() && await p.isVisible('#askOpts'), 'empty'); noErrors(p);
+});
+check('UX2 box 27 31 35: tool names, cast first and an edit button outside a stable camera row', async ({ open }) => {
+  const p = await askOpen(open);
+  await askLoad(p, (s,O) => { s.objects.unshift(O('floor','plane','Floor',0,0),O('pet','animal','Cat',0,1)); }, null);
+  const labels = await askLabels(p); ok(labels.slice(0,3).join() === 'Man 1,Woman 1,Cat' && labels.at(-1) === 'Length and size…', labels.join());
+  await askPick(p,'Camera…'); const first = await askLabels(p);
+  await askPick(p,'Move…','Dolly in'); await askDoIt(p);
+  await p.evaluate(() => window.__shotref.select('camera')); await settle(p, 250); await openActions(p);
+  ok(await p.isVisible('#askEdit') && (await askLabels(p)).join() === first.join(), 'camera order'); noErrors(p);
+});
+check('UX2 box 19 ideas 1 3: two people talk sitting, preview then three shots, one undo and frame both', async ({ open }) => {
+  const p = await askOpen(open);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); const ps = S.state.objects.filter(o => o.type === 'person'); S.select(ps[0].id,'single'); S.select(ps[1].id,'toggle'); }); await settle(p, 350);
+  await askPick(p,'Talk to each other'); await p.click('#askRows button:text-is("sit")'); await p.click('#askRows button:text-is("All three, as shots")'); await settle(p, 300);
+  const count = () => p.evaluate(() => window.__shotref.state.shots?.length || 1);
+  ok(await count() === 1 && !(await p.isDisabled('[data-role=ask-do]')), 'preview: ' + await askSaid(p)); await askDoIt(p);
+  ok(await count() === 3 && await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').every(o => o.opts.seated && /talk/.test(o.opts.pose) && o.opts.lookAt)), 'seated dialogue');
+  await p.evaluate(() => window.__shotref.undo()); await settle(p, 250); ok(await count() === 1, 'one undo');
+  await askPick(p,'Frame both','Close'); ok(!await p.isDisabled('[data-role=ask-do]'), 'choose size'); await askDoIt(p); noErrors(p);
+});
+check('UX2 box 44: choose a driver or nobody before driving', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p, (s,O) => { s.objects = [s.objects[0],O('auto','car','Car',0,0)]; }, 'auto');
+  await askPick(p,'Drive…'); ok((await askLabels(p)).join() === 'Man 1,Nobody', 'driver first');
+  await askPick(p,'Man 1','Straight ahead'); ok(!(await objOf(p,'m')).opts.seated, 'preview'); await askDoIt(p);
+  ok((await objOf(p,'m')).opts.seated === 'auto' && (await objOf(p,'auto')).keys.length >= 2, 'driving'); noErrors(p);
+});
+check('UX2 box idea 5: enter from picture left, Cancel or keep a path', async ({ open }) => {
+  const p = await askOpen(open); await askPick(p,'Enter…'); ok(await p.isVisible('#askRows') && !(await objOf(p,'w')).keys.length, 'only preview'); await askEsc(p);
+  ok(!(await objOf(p,'w')).keys.length, 'Cancel'); await askPick(p,'Enter…'); await askDoIt(p);
+  ok((await objOf(p,'w')).keys.length >= 2, 'entry'); noErrors(p);
+});
+
+check('UX2 view 18: a split path keeps its camera, panels can be reopened, resizing restores the layout', async ({ open }) => {
+  const p = await open(); await settle(p, 250);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setView('editor'); S.select('camera'); S.applyMove('orbitL'); S.line.open(); });
+  await p.click('#bSplit'); await settle(p, 350);
+  if (!await p.isVisible('#stopRow')) await p.click('#lineBar .stops');
+  for (const [width, height] of [[1424,835],[1280,720],[1024,700],[1100,700],[1920,1080]]) {
+    await p.setViewportSize({ width, height }); await settle(p, 450);
+    const c = await p.locator('#camFrame').boundingBox(), b = await p.locator('#lineBar').boundingBox();
+    ok(c.width >= 318 && c.height >= 178 && b.x + b.width < c.x && b.y + b.height <= (await p.locator('#stopRow').boundingBox()).y, JSON.stringify([width,c,b]));
+    ok(await p.isVisible('#rightStrip') === (width < 1200), 'fold ' + width);
+    if (width === 1024) { await p.click('#rightStrip'); await settle(p, 200); ok(await p.isVisible('#props'), 'open'); await p.click('#rightClose'); }
+  }
+  noErrors(p);
+});
+check('UX2 view 28: placing hides the model drawer and Back restores this same search', async ({ freshContext }) => {
+  const p = await drawerPage(freshContext); await p.evaluate(() => { window.__reply = q => ({ ok:true, results:[{ id:'1', title:q, site:'polypizza' }] }); });
+  await p.fill('#fmQ','chair'); await p.press('#fmQ','Enter'); await p.waitForSelector('.fmTile:not(.ghost)');
+  const before = await drawerSees(p); await p.evaluate(() => window.fm.fold()); ok(!await p.isVisible('#fmQ'), 'clear floor');
+  await p.evaluate(() => window.fm.open()); ok(await p.inputValue('#fmQ') === 'chair' && canon(await drawerSees(p)) === canon(before), 'no new search'); noErrors(p);
+});
+check('UX2 view 29: item tools avoid names and the camera picture', async ({ open }) => {
+  const p = await open(); await settle(p, 300);
+  await p.evaluate(() => { const S = window.__shotref; S.loadStarter('cafe'); S.setView('editor'); S.select(S.state.objects.find(o => o.type === 'person').id,'single'); }); await settle(p, 400);
+  const checkBar = () => p.evaluate(() => { const r = document.querySelector('#selBar').getBoundingClientRect();
+    return r.width > 0 && [...document.querySelectorAll('#pipFrame,.lbl3d')].every(e => { const q = e.getBoundingClientRect(); return !q.width || q.bottom <= r.top || q.top >= r.bottom || q.left >= r.right || q.right <= r.left; }); });
+  ok(await checkBar(), 'single');
+  await p.setViewportSize({width:1280,height:720}); await settle(p,400);
+  ok(await checkBar() && await p.evaluate(() => { const b=document.querySelector('#selBar').getBoundingClientRect(), l=document.querySelector('.lbl3d.sel').getBoundingClientRect(); return b.bottom < l.top || b.right < l.left || b.left > l.right; }), 'clear of the selected person as well as their name');
+  await p.evaluate(() => { const S = window.__shotref; S.select(S.state.objects.filter(o => o.type === 'person')[1].id,'toggle'); }); await settle(p, 300); ok(await checkBar(), 'pair'); noErrors(p);
+});
+check('UX2 view 30 32: View by keyboard, Preferences directly, Help has the demo', async ({ open }) => {
+  const p = await open(); await settle(p, 300); await p.focus('#bViewMenu'); await p.keyboard.press('Enter'); await p.keyboard.press('Tab');
+  ok(await p.evaluate(() => document.activeElement.dataset.cmd === 'zoom'), 'first item'); await p.keyboard.press('Escape');
+  ok(await p.evaluate(() => document.activeElement.id === 'bViewMenu'), 'returns');
+  await menuCmd(p,'#bViewMenu','snap'); await p.click('#bViewMenu'); ok(await p.getAttribute('#ctxMenu [data-cmd=snap]', 'aria-checked') === 'true', 'snap'); await p.keyboard.press('Escape');
+  await p.click('#bMenu'); ok(await p.isVisible('#mSettings') && await p.innerText('#mSettingsT') === 'Preferences', 'direct'); await p.keyboard.press('Escape');
+  await p.click('#bHelp'); ok(await p.isVisible('#ctxMenu [data-cmd=demo]'), 'demo'); noErrors(p);
+});
+
+check('UX2 idea 6: reverse keeps the same side, makes one independent shot after this one and undoes together', async ({ open }) => {
+  const p = await cam2Open(open);
+  await p.evaluate(() => window.__shotref.setPref('askBox', false));
+  await p.selectOption('#props .row:has-text("Person") select', 'w'); await cam2Size(p,'Over shoulder');
+  const before = await cam2Now(p);
+  ok(await p.isVisible('#bReverse') && /Man 1.*Woman 1/.test(await p.textContent('#reverseInfo')), 'names even with the box off');
+  await p.focus('#bReverse'); await p.keyboard.press('Enter'); await settle(p,450);
+  const after = await cam2Now(p), shots = await p.evaluate(() => window.__shotref.state.shots);
+  ok(shots.length === 2 && canon(shots[0].camera.base) === canon(before.base) && after.n === before.n + 1, 'original unchanged');
+  ok(after.e.p[2] * before.e.p[2] > 0 && after.e.p[0] > 0.7 && after.e.tg[0] < -0.6 && after.e.f === before.e.f, JSON.stringify([before.e,after.e]));
+  await p.click('#bUndo'); await settle(p,300); ok(canon((await cam2Now(p)).base) === canon(before.base),'undo');
+  await p.click('#bRedo'); await settle(p,300); ok(canon((await cam2Now(p)).base) === canon(after.base),'redo');
+  await cam2Mode(p,true); ok(!await p.isVisible('#bReverse'),'no new video shot in Still'); noErrors(p);
+});
+check('UX2 idea 6: framing from the box, a changed frame and a missing person', async ({ open }) => {
+  const p = await cam2Open(open);
+  await askMake(p,'Frame someone…','Over the shoulder','Woman 1');
+  ok(await p.isVisible('#bReverse'), 'also from the box');
+  await cam2Size(p,'Medium'); ok(!await p.isVisible('#bReverse'),'no stale angle');
+  await cam2Size(p,'Over shoulder'); ok(await p.isVisible('#bReverse'),'back');
+  await p.evaluate(() => window.__shotref.select('m')); await p.click('#props [data-role="frame-cam"]'); await settle(p,300);
+  ok(!await p.isVisible('#bReverse'), 'picking a new face is not a committed reverse');
+  await cam2Size(p,'Over shoulder'); ok(await p.isVisible('#bReverse'),'new pair committed');
+  await p.evaluate(() => { const S = window.__shotref; S.state.objects.find(o=>o.id==='m').visible=false; S.changed(true,true); });
+  await settle(p,350); ok(!await p.isVisible('#bReverse'),'no hidden partner'); noErrors(p);
+});
+
+check('UX2 box 19: same pose lists complete choices, walk side by side and a pending preview stays up', async ({ open }) => {
+  const p = await askOpen(open);
+  await p.evaluate(() => { const S = window.__shotref; S.select('m','toggle'); }); await settle(p,300);
+  await askPick(p,'Same pose…'); ok((await askLabels(p)).includes('Wave') && (await askLabels(p)).includes('Talk') && (await askLabels(p)).includes('Point'), 'named choices');
+  await askPick(p,'Wave'); const before = await p.evaluate(() => window.__shotref.history.length);
+  const b = await p.locator('#c').boundingBox(); await p.mouse.click(b.x + 80, b.y + b.height / 2); await settle(p,300);
+  ok(await p.isVisible('[data-role=ask-do]') && (await askGhost(p)).figures === 2,'pending until confirmed');
+  await askDoIt(p); ok((await objOf(p,'m')).opts.pose === 'wave' && (await objOf(p,'w')).opts.pose === 'wave' && await p.evaluate(() => window.__shotref.history.length) === before+1,'both in one step');
+  await p.evaluate(() => { const S = window.__shotref; S.undo(); S.select('w','single'); S.select('m','toggle'); }); await settle(p,300);
+  await askPick(p,'Talk to each other'); await p.click('#askRows button:text-is("walk side by side")'); await settle(p,300); ok(!await p.isDisabled('[data-role=ask-do]'), await askSaid(p)); await askDoIt(p);
+  const ends = await p.evaluate(() => window.__shotref.state.objects.filter(o => o.type === 'person').map(o => o.keys.at(-1).p));
+  ok(Math.abs(Math.hypot(ends[0][0]-ends[1][0],ends[0][2]-ends[1][2])-1.1)<.05,'together '+JSON.stringify(ends)); noErrors(p);
+});
+check('UX2 box 31: length and size offers the output size and keeps it on undo', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => window.__shotref.select(null)); await settle(p,200);
+  const size = () => p.evaluate(() => window.__shotref.state.settings.size), old = await size();
+  await askPick(p,'Length and size…'); ok((await askLabels(p)).includes('Size…'), 'output sizes'); await askPick(p,'Size…','720p'); ok(await size()===old,'preview only');
+  await askDoIt(p); ok(await size()===1280,'720p'); await p.click('#bUndo'); await settle(p,250); ok(await size()===old,'restored'); noErrors(p);
+});
+
+check('UX2 view 28: real placement flow with a local model and a stand-in desktop search', async ({ freshContext, fixtures }) => {
+  const fc = await freshContext();
+  const bytes = fs.readFileSync(path.join(fixtures,'cube.glb')).toString('base64');
+  await fc.ctx.addInitScript(FAKE_DESKTOP + '(' + (data => {
+    const model = { id:'busstop', site:'polypizza', title:'Bus stop', licence:'CC0', free:true, creator:'Fixture' };
+    window.__queries = []; window.shotrefDesktop.models = {
+      search: async q => { window.__queries.push(q); return { ok:true, total:1, results:[model] }; },
+      status:async () => ({ok:true}), thumb:async () => null, onProgress() {},
+      get:async () => ({ok:true, model, bytes:Uint8Array.from(atob(data), c=>c.charCodeAt(0)).buffer})
+    };
+  }).toString() + ')(' + JSON.stringify(bytes) + ')');
+  const p = await fc.open(); await settle(p,400); await p.click('#bFindModel'); await p.fill('#fmQ','bus'); await p.press('#fmQ','Enter'); await settle(p,500);
+  const before = await p.evaluate(() => [window.__shotref.state.objects.length,window.__queries.join()]);
+  await p.click('.fmTile[data-id=busstop]'); await p.waitForSelector('#modeBar button:text-is("Back to the search")');
+  ok(!await p.isVisible('#fmQ') && await p.evaluate(()=>window.__shotref.state.objects.length)===before[0]+1,'only the floor');
+  await p.click('#modeBar button:text-is("Back to the search")'); await settle(p,300);
+  ok(await p.isVisible('#fmQ') && await p.inputValue('#fmQ')==='bus' && canon(await p.evaluate(()=>[window.__shotref.state.objects.length,window.__queries.join()]))===canon(before),'same results without leaving the model behind'); noErrors(p);
+});
+
+check('UX2 box 17: with the box off, All actions opens for one action and returns to the selection', async ({ open }) => {
+  const p = await askOpen(open); await p.evaluate(() => { const S = window.__shotref; S.setPref('askBox',false); S.changed(true,true); }); await settle(p,300);
+  const once = async () => { ok(!await p.isVisible('#askBox') && await p.isVisible('#props'), 'off'); await p.click('#props button:text-is("All actions…")'); await settle(p,250); ok(await p.isVisible('#askOpts'), 'open once'); };
+  await once(); await askPick(p,'Wave'); await askEsc(p); await once(); await askPick(p,'Wave'); await askTime(p,2); await askDoIt(p);
+  ok(!await p.isVisible('#askBox') && await p.isVisible('#props') && !(await p.evaluate(()=>window.__shotref.getPref('askBox'))) && (await objOf(p,'w')).acts.some(a=>a.pose==='wave' && a.t===2), 'stays off'); noErrors(p);
+});
+check('UX2 box 44: drive an empty car and undo without inventing a driver', async ({ open }) => {
+  const p = await askOpen(open); await askLoad(p,(s,O)=>{s.objects=[O('car','car','Car 1',0,0)];},'car');
+  await askPick(p,'Drive…'); ok((await askLabels(p)).join()==='Nobody','nobody available'); await askMake(p,'Nobody','Straight ahead');
+  ok((await objOf(p,'car')).keys.length>1 && await p.evaluate(()=>window.__shotref.state.objects.length)===1,'one car');
+  await p.click('#bUndo'); await settle(p,300); ok(!(await objOf(p,'car')).keys.length,'undo'); noErrors(p);
 });

@@ -33,7 +33,7 @@ export const TOUR_COPY = {
     'g-export': 'Click 3 Export, then Export for AI to get the video, prompt and first and last frames in one zip.',
     // after a template: the shot is finished, so nothing here asks for a change
     'g-play': 'This shot is ready. Press Play to watch it.',
-    'g-box': 'Want to change something? Say what here. You see it play before you click Do it.',
+    'g-box': 'Pick an action or open All actions to see more. Preview the change before you click Do it.',
     // a message once the third step is done
     done: "That's your first reference clip. The full tour is in Help.",
   },
@@ -61,7 +61,7 @@ export const TOUR_COPY = {
     ],
   },
 
-  // Gear menu heading and items (the desktop Help menu reuses quick and hands; demo is in the gear menu on every platform).
+  // Help menu. The Windows app also has the demo in Help and the start window.
   menu: {
     demo: 'Car chase demo',
     heading: 'Help',
@@ -96,11 +96,11 @@ export const TOUR_COPY = {
     },
     'b-view': {
       title: 'Three ways to look',
-      text: 'Editor is your free view, Top is the floor plan and Camera is the shot itself. Split view shows Editor and Camera together.',
+      text: 'Editor is your free view, Top is the floor plan and Camera is the shot itself. Split view shows both. View above the editor has zoom, reset and snapping.',
     },
     'b-panel': {
       title: 'The right-hand panel',
-      text: 'It shows the settings for whatever you have selected. Click a person, the camera or nothing, and it changes to match.',
+      text: 'Choose the tab with the person or item’s name to change it. Scene always has lighting and weather. Words describes the shot.',
     },
     'b-timeline': {
       title: 'The timeline',
@@ -111,19 +111,19 @@ export const TOUR_COPY = {
       text: 'New, open, save and export all live here. Save here to keep a project file you can reopen.',
     },
     'b-gear': {
-      title: 'Advanced, Settings and help',
-      titleDesk: 'Advanced and Settings',
-      text: 'Switch on Advanced when you want finer control. The gear opens Settings, Help and these tours.',
-      textSolo: 'Switch on Advanced when you want finer control. The gear opens Settings, Help and this tour.',
-      textDesk: 'Switch on Advanced when you want finer control. The gear opens Settings. The File and Help menus are in the bar at the top of the window.',
+      title: 'Advanced, Preferences and Help',
+      titleDesk: 'Advanced and Preferences',
+      text: 'Switch on Advanced when you want finer control. The gear opens Preferences. The question mark opens Help and the tours.',
+      textSolo: 'Switch on Advanced when you want finer control. The gear opens Preferences. The question mark opens Help and this tour.',
+      textDesk: 'Switch on Advanced when you want finer control. The gear opens Preferences. The File and Help menus are in the bar at the top of the window.',
     },
     'b-bye': {
       title: 'That is the lot',
       text: 'The hands-on tour has you try each part for real. Both tours are in the Help menu whenever you want them.',
       textSolo: 'You know where everything is now. The tour is in the Help menu whenever you want it again.',
-      // the web and claude.ai pages have no Help menu
-      textWeb: 'The hands-on tour has you try each part for real. Both tours are under the gear button, top right, whenever you want them.',
-      textSoloWeb: 'You know where everything is now. The tour is under the gear button, top right, whenever you want it again.',
+      // the web and claude.ai pages have a Help button
+      textWeb: 'The hands-on tour has you try each part for real. Both tours are in Help, top right, whenever you want them.',
+      textSoloWeb: 'You know where everything is now. The tour is in Help, top right, whenever you want it again.',
     },
   },
 

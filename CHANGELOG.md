@@ -6,6 +6,11 @@ Developer notes on each milestone, newest first. What users see after an update 
 
 The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the review's).
 
+- **Panels** (15, 16, 20, 26, 31, 33, 34, 36, 37, 53). Pick an item to open its tab at the top. For a person, clothes and height come first. Doing now shows their action and gaze. Scene lets you adjust weather and lighting without clearing the selection. Fog is in Weather and Night shows 22:00. Camera framing separates sizes, angles and two-person shots. The current lens is highlighted. Unnamed model colours have numbers.
+- **Actions** (17, 19, 21, 27, 35, 44, ideas 1, 3 and 5). The box folds to one row. Use All actions or press / to search. People, animals and vehicles come first. Type a time to preview it and click Do it once. Select two people to talk, walk or frame them together. Choose where someone enters the picture and where they stop. Drive asks who takes the wheel. Edit its path sits beside Search.
+- **View and Preferences** (18, 28–32). In split view the panels fold to leave room for the shot. View groups zoom, reset, camera placement and snapping. Item controls avoid names and the camera picture. Find a model steps aside while you place a model. The gear opens Preferences directly. Find the car chase demo in Help or at the start.
+- **Reverse angle** (idea 6). After framing over a shoulder, choose Now the other way to add the reverse shot on the same side of the line between the two people.
+
 - **Shot length** (2, 40): with something moving in the shot, a new length asks "Add time at the end" or "Stretch everything", the same with several shots and in the box. Undo names it. What a shorter shot hides stays in step, and the prompt and Words leave it out.
 - **Sitting and talking** (1): somebody who sits stays in the seat while they talk, wave, point or phone. Words and the video prompt say so.
 - **Walks and seats** (7, 41, 42): a walk to a chair goes round to its front. Move the arrival and the sitting down moves along. Turn or move a chair, sofa or bed and whoever sits on it goes with it, also when it is attached to something that you move. A locked person stays, and the message says so.

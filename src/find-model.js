@@ -270,5 +270,6 @@ export function createFindModel(host) {
     if (!open) return;
     open = false; el.hidden = true; host.onToggle(false);
   }
-  return { el, open: show, close, toggle: () => (open ? close() : show()), isOpen: () => open };
+  /* Keep the tiles, pagination, typed query and scroll offset while the floor is in use. */
+  return { el, open: show, close, fold: close, toggle: () => (open ? close() : show()), isOpen: () => open };
 }

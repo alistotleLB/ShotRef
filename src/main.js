@@ -218,7 +218,7 @@ function pref(k) {
 /* Settings > Scene > Experimental: features still being tried out (off by default). Today: the location photo on the set in the Build view,
    and the photo moving like a real set. Off, they are hidden and do nothing; what a project stores for them is kept as it is. */
 const expOn = () => pref('experimental') === true;
-/* the "What do you want to do?" box (Settings > View, on by default): its page part and pale figure; askBoxOn() and the rest are after aiEngine */
+/* the "What do you want to do?" box (Preferences > View, on by default): its page part and pale figure; askBoxOn() and the rest are after aiEngine */
 const ask = { ui: null, grp: null, mat: null, deep: null, line: null, route: null, made: null, cur: null, kept: null, play: null, figs: [], fades: [], fade: 1, hid: null, over: false, calm: 0, trials: 0, names: new Set(), hot: null, eye: null, dirty: false }, ASK_PIP_TOP = 58, ASK_W = 770, ASK_FOOT = 156, ASK_LIST = () => (innerHeight >= 760 ? 312 : 276);
 const setMoves = pl => !!(pl && pl.parallax && expOn()); /* the shot camera films the photo as a set */
 let toastTimer, returnToFile = null;
@@ -1681,7 +1681,14 @@ const todSun = tod => {
   return { el: Math.max(2, Math.round(72 * e)), color: '#' + new THREE.Color('#ff8a3c').lerp(new THREE.Color('#fff4e2'), warm * warm * (3 - 2 * warm)).getHexString(), int: r4(0.9 + 1.8 * clamp(e * 1.6, 0, 1)) };
 };
 const todLabel = t => { const m = Math.round(t % 1 * 60); return String(Math.floor(t)).padStart(2, '0') + ':' + String(m === 60 ? 0 : m).padStart(2, '0'); };
-const sunWording = () => { const e = state.settings.sunEl; return e < 8 ? 'Sun on the horizon, very long shadows' : e < 18 ? 'Golden hour, long shadows' : e < 40 ? 'Low sun, medium shadows' : e < 68 ? 'High sun, short shadows' : 'Overhead, tiny shadows'; };
+/* A saved time may predate a preset or a hand edit. Compare the light itself, also in old projects. */
+function lightClock(s) {
+  const base = ENV[s.env], time = typeof s.tod === 'number' && todSun(s.tod);
+  if (base && ['sunEl', 'sunColor', 'sunInt', 'sunAz'].every(k => s[k] === base[k])) return ({ night: 22, sunset: 17.5, day: 14, overcast: 12 })[s.env];
+  if (time && s.sunEl === time.el && s.sunColor === time.color && Math.abs(s.sunInt - time.int) < 0.004) return s.tod;
+  return null;
+}
+const sunWording = () => { if (lightClock(state.settings) === 22) return 'Moonlight, soft shadows'; const e = state.settings.sunEl; return e < 8 ? 'Sun on the horizon, very long shadows' : e < 18 ? 'Golden hour, long shadows' : e < 40 ? 'Low sun, medium shadows' : e < 68 ? 'High sun, short shadows' : 'Overhead, tiny shadows'; };
 const camAzimuth = () => Math.atan2(camState.p[0] - camState.tg[0], camState.p[2] - camState.tg[2]) * R2D;
 /* "light the shot from": the sun placed relative to where the shot camera stands */
 const LIGHT_FROM = { front: [25, 35, 'Front light'], left: [-90, 22, 'Side light from the left'], right: [90, 22, 'Side light from the right'], back: [180, 16, 'Backlight'], top: [0, 82, 'Top light'] };
@@ -5565,7 +5572,8 @@ const camPane = () => view === 'camera' || (splitOn() && pane === 'cam');
 const steersCam = () => camPane() || !!rec;
 /* the shot's frame inside a region, letterboxed to the aspect: whole window in Camera view, the right half in split view */
 function camRectIn(r, split) {
-  const ar = arOf(state.settings.aspect), m = split ? 14 : 28, top = split ? 34 : 20, foot = askRoomOn() ? Math.max(ASK_FOOT, ask.h ? ask.h + 20 : 0) : 0; /* the box's room under the picture */
+  const ar = arOf(state.settings.aspect), m = split ? clamp((r.w - 320) / 2, 1, 14) : 28, top = split ? 34 : 20;
+  const foot = lineOn() ? 0 : askRoomOn() ? Math.max(ASK_FOOT, ask.h ? ask.h + 20 : 0) : 0; /* the box's room under the picture */
   let rw = r.w - 2 * m, rh = rw / ar;
   if (rh > r.h - 2 * m - top - foot) { rh = r.h - 2 * m - top - foot; rw = rh * ar; }
   return { x: Math.round(r.x + (r.w - rw) / 2), y: Math.round(r.y + (r.h - foot - rh) / 2 + (split ? 12 : 8) + (foot && !split ? 14 : 0)), w: Math.round(rw), h: Math.round(rh) };
@@ -6787,7 +6795,7 @@ const PEEK_SRC = {
      current framing with the reason as the note */
   shot: {
     setup(kind) {
-      const pid = shotPerson && getObj(shotPerson) ? shotPerson : defaultShotPerson(), r = planShot(kind, pid, camState.f, camState.p, { over: otsOn() ? shoulder : null });
+      const pid = shotPerson && getObj(shotPerson) ? shotPerson : defaultShotPerson(), r = planShot(kind, pid, camState.f, camState.p, { over: kind === 'ots' && otsOn() ? shoulder : null });
       const label = (SHOTS.find(x => x[0] === kind) || [, kind])[1], p0 = camState.p.slice(), t0 = camState.tg.slice();
       return { label, note: r.err ? r.err + '.' : null, demo: false, p0, t0, p1: r.err ? p0 : r.p, t1: r.err ? t0 : r.tg };
     },
@@ -6970,23 +6978,38 @@ function setLeftTab(t, save = true) {
    The fold never changes while a pointer is down in the 3D view or a drag runs (vpDown, dragActive, the gizmo): it waits for the release.
    syncFold() applies leftFold at the top of frame(), before the draw, so the 3D view re-fits in the same frame. */
 let leftFold = null, vpDown = false;
+let peekRight = false, peekLeft = false;
 function syncFold() {
   const app = $('#app');
   app.classList.toggle('exportStep', selected === 'export'); /* restore the tracks before measuring the ruler and camera */
   if (leftFold === null) leftFold = view === 'camera';
-  putStyle($('#bFold'), 'display', currentStep() === 'build' && !leftFold ? 'none' : '');
-  if (app.classList.contains('lfold') === leftFold || vpDown || dragActive || gizmo.dragging) return;
+  if (vpDown || dragActive || gizmo.dragging) return;
+  const split = splitOn() && selected !== 'export' && !touring(), narrow = split && app.clientWidth < 1200;
+  if (!narrow) peekRight = false;
+  if (!split || app.clientWidth >= 1280) peekLeft = false;
+  const right = (narrow || peekLeft) && !peekRight, left = leftFold || (!peekLeft && split && app.clientWidth < (right ? 1120 : 1280));
+  app.classList.toggle('pathSplit', split && lineOn());
+  const strip = $('#rightStrip'), close = $('#rightClose');
+  if (strip.hidden === right) strip.hidden = !right;
+  if (close.hidden !== !peekRight) close.hidden = !peekRight;
+  if (right) putText(strip.querySelector('span'), (askTabsOn() ? 'Words · ' : '') + (panelSubject() || 'Scene'));
+  if (app.classList.contains('rfold') !== right) {
+    app.classList.toggle('rfold', right); requestRender();
+    if (right && $('#right').contains(document.activeElement)) strip.focus();
+  }
+  putStyle($('#bFold'), 'display', currentStep() === 'build' && !left ? 'none' : '');
+  if (app.classList.contains('lfold') === left) return;
   const had = document.activeElement, inLeft = had && had !== document.body && $('#left').contains(had);
-  app.classList.toggle('lfold', leftFold); requestRender();
-  if (inLeft && !had.getClientRects().length) (leftFold ? $('#stripAdd') : $('#leftTabs .on') || $('#leftTabs button')).focus(); /* keyboard focus never falls out of the panel */
+  app.classList.toggle('lfold', left); requestRender();
+  if (inLeft && !had.getClientRects().length) (left ? $('#stripAdd') : $('#leftTabs .on') || $('#leftTabs button')).focus();
 }
 let foldNavs = 0; /* counts those deliberate navigations (a tour that ends because of another action checks whether that action navigated) */
-const foldForStep = () => { foldNavs++; leftFold = currentStep() !== 'build'; syncFold(); };
+const foldForStep = () => { foldNavs++; peekLeft = peekRight = false; leftFold = currentStep() !== 'build'; syncFold(); };
 /* a deliberate view change (View buttons, C, T, Look through camera, Back to editor) */
 function navView(v) { stopLooking(); setView(v); foldForStep(); }
 /* the strip's two buttons and « */
-function openLeft(tab) { leftFold = false; if (tab) setLeftTab(tab); syncFold(); }
-function foldLeft() { leftFold = true; syncFold(); }
+function openLeft(tab) { peekRight = false; peekLeft = splitOn() && $('#app').clientWidth < 1280; leftFold = false; if (tab) setLeftTab(tab); syncFold(); }
+function foldLeft() { peekLeft = false; leftFold = true; syncFold(); }
 function buildAddPanel() {
   const area = $('#addArea'); area.innerHTML = '';
   const fm = findModel();
@@ -7305,7 +7328,7 @@ function metreRows(objects) {
     objects.length > 1 ? h('small', { class: 'note' }, 'Showing ' + ref.o.name + others.map(i => ', ' + ['width', 'height', 'depth'][i] + ' of ' + refOf(i).o.name).join('') + '. A size applies to each unlocked prop.') : null];
 }
 function colorRow(label, get, set) {
-  const c = h('input', { type: 'color', value: get() });
+  const c = h('input', { type: 'color', 'aria-label': label, value: get() });
   c.addEventListener('input', () => set(c.value, false));
   c.addEventListener('change', () => set(c.value, true));
   return h('div', { class: 'row' }, h('label', null, label), c, h('span', { class: 'note', style: 'margin:0' }, ''));
@@ -7433,17 +7456,40 @@ function decorateSections(root) {
     /* the first heading is a title, not a toggle: it never folds, and a stale folded entry for it is dropped */
     if (sc === root.querySelector(':scope > .sec')) { if (closed[name]) { const now = { ...closed }; delete now[name]; setPref('closedSecs', now); } continue; }
     if (closed[name] || (!(name in closed) && (SECS_FOLDED.includes(name) || sc.dataset.fold) && !sc.dataset.inuse)) sc.classList.add('closed');
+    hd.tabIndex = 0; hd.setAttribute('role', 'button'); hd.setAttribute('aria-expanded', String(!sc.classList.contains('closed')));
+    hd.addEventListener('keydown', e => { if (e.target === hd && ['Enter', ' '].includes(e.key)) { e.preventDefault(); e.stopPropagation(); hd.click(); } });
     hd.addEventListener('click', () => {
       const on = sc.classList.toggle('closed'), now = { ...(getPref('closedSecs', {}) || {}) };
+      hd.setAttribute('aria-expanded', String(!on));
       if (on) now[name] = true; else if (SECS_FOLDED.includes(name) || sc.dataset.fold || name === 'Move & face') now[name] = false; /* unfolded on purpose is remembered, even on a person (the same name starts folded on a tree) */
       else if (now[name] !== false) delete now[name]; /* "Move & face" is shared by people and still things: a stored "opened" stays */
       setPref('closedSecs', now);
     });
   }
 }
+/* The selected tab follows a new subject. Scene is a view of the whole set, never a selection. */
+let sceneTab = false, panelKey = '', panelScroll = '';
+function panelSubject() {
+  if (selected === 'export') return '';
+  if (selected === 'sun') return 'Sun';
+  if (selected === 'camera' || selected === 'target' || (!selected && view === 'camera')) return 'Shot camera';
+  return isMulti() ? selIds.length + ' items' : (getObj(selected) || {}).name || '';
+}
+function panelTab() {
+  return askTabsOn() && pref('rightTab') === 'words' ? 'words' : sceneTab || !panelSubject() ? 'scene' : 'settings';
+}
 function renderProps() {
+  const key = JSON.stringify([selected, selIds, !selected && view === 'camera']);
+  if (key !== panelKey) { panelKey = key; sceneTab = false; }
+  const scroll = key + panelTab() + (panelSubject() === 'Shot camera' ? getPref('camTab', '') : '');
+  if (panelScroll !== scroll) { panelScroll = scroll; $('#right').scrollTop = 0; }
   peekHide();
   renderPropsInner();
+  if (!boxOffers() && !isStill() && !practicing && selected !== 'export') {
+    $('#props').append(h('button', { class: 'morerow', onclick: () => {
+      onceBox = true; askTick(); ask.ui.open(ask.ui.said()); ask.ui.focus();
+    } }, 'All actions…'));
+  }
   decorateSections($('#props'));
   if (checkFocus) { const el = $(checkFocus) || $('#props #xoCheck'); checkFocus = null; if (el) el.focus({ preventScroll: true }); }
   if (revealSec) { /* open one section and bring it into view (the Location photo button above the picture) */
@@ -7457,6 +7503,7 @@ function renderPropsInner() {
   const p = $('#props'); p.innerHTML = '';
   /* in Camera view with nothing selected, show the camera tools; the selection stays empty (U3) */
   if (selected === 'export') return propsExport(p);
+  if (sceneTab) { propsScene(p); if (state.objects.length) p.append(setSaveSection(() => state.objects, 'everything in the scene')); return; }
   if (selected === 'sun') return propsSun(p);
   if (selected === 'camera' || selected === 'target' || (view === 'camera' && !selected)) return propsCamera(p);
   const o = selected && getObj(selected);
@@ -7470,7 +7517,7 @@ function propsScene(p) {
   const set = (k, v, c = true) => { s[k] = v; applyEnv(); changed(c); };
   const still = isStill();
   /* nothing selected leads with what to do (UX 1.13); an empty stage then says what to do first */
-  p.append(sec('Nothing selected', h('p', { class: 'hint' }, 'Click a person or prop to change it. ' + (leftFold ? 'Click + on the left to add more.' : 'Add more from the left.'))));
+  if (!panelSubject()) p.append(sec('Nothing selected', h('p', { class: 'hint' }, 'Click a person or prop to change it. ' + (leftFold ? 'Click + on the left to add more.' : 'Add more from the left.'))));
   p.append(sec('Scene look', tileRow(Object.entries(ENV).map(([k, e]) => ({ key: 'env:' + k, label: e.label, title: e.label + ': sky and light', on: s.env === k, pick: () => pickEnv(k) })))));
   if (!state.objects.length) p.append(sec('Getting started', h('ol', { class: 'steps', style: 'font-size:12px;margin:0' },
     h('li', null, (leftFold ? 'Click + on the left for people and props' : 'Add people and props from the left') + ': click a tile, then click where it goes, or drag the tile onto the view.'),
@@ -7657,7 +7704,6 @@ function lookByHand() {
     sky: !from.some(e => same(e.sky, s.sky)), ground: !from.some(e => same(e.groundColor, s.groundColor)),
     sunInt: !suns.some(e => near(e.sunInt, s.sunInt)), sunColor: !suns.some(e => same(e.sunColor, s.sunColor)),
     depth: !from.some(e => near(e.ambInt, s.ambInt)), soft: s.shadows !== false && typeof s.shadowSoft === 'number' && !near(s.shadowSoft, 0.3),
-    fog: !!s.fog && Math.abs(s.fogDensity - DEFAULT_SETTINGS.fogDensity) > 0.0004,
     look: cloudy && !from.some(e => e.clouds.look === c.look), amount: !COVER.some(e => near(e[1], c.cover)), /* (3% too: it reads Clear, but it is drawn) */
     seed: cloudy && c.seed !== D.seed, edges: cloudy && !near(c.soft, D.soft) };
   r.any = Object.values(r).some(v => v === true);
@@ -7712,10 +7758,14 @@ function weatherSection() {
     grey,
     gRow,
     slider('Wind', () => windOf(S()), (v, c) => setWind(v, c), { min: 0, max: 1, step: 0.01, wide: true, fmt: windWord }),
+    slider('Fog', () => S().fog ? S().fogDensity : 0, (v, c) => {
+      const s = S(); s.fog = v > 0; if (v) s.fogDensity = Math.max(0.002, v);
+      applyEnv(); changed(c);
+    }, { min: 0, max: 0.08, step: 0.001, wide: true, fmt: v => !v ? 'Off' : !simple ? v.toFixed(3) : v < 0.025 ? 'Thin' : v < 0.05 ? 'Medium' : 'Thick' }),
     dirRow);
   wxSeen.observe(wxCard); return card;
 }
-/* "Sky": how cloudy it is, and fog. Advanced adds the clouds' look, drift and exact amounts, the fog's thickness and the sky colour */
+/* Sky and cloud controls. Fog lives with Weather. */
 function skySection() {
   const by = lookByHand();
   const s = state.settings, cl = () => cleanClouds(s.clouds), cover = nearestCover(cl().cover) !== 'clear'; /* 3% reads Clear everywhere: chip, wording, rows, prompt */
@@ -7742,8 +7792,6 @@ function skySection() {
     cover ? expert(byHand('edges'), () => slider('Edges', () => cl().soft, (v, c) => setC({ soft: v }, c), { min: 0, max: 1, step: 0.01, fmt: v => v < 0.25 ? 'crisp' : v < 0.65 ? 'medium' : 'soft' }), () => { s.clouds = { ...cl(), soft: CLOUDS_NEW.soft }; delete s.greySky; applyEnv(); }) : null,
     h('hr', { class: 'div' }),
     expert(byHand('sky'), () => colorRow('Sky colour', () => s.sky, (v, c) => { s.env = 'custom'; delete s.greySky; set('sky', v, c); }), by.base && (() => { s.sky = by.base.sky; delete s.greySky; applyEnv(); })),
-    check('Fog / haze', () => s.fog, v => { set('fog', v); propsDirty = true; }),
-    expert(byHand('fog'), () => slider('Fog amount', () => s.fogDensity, (v, c) => set('fogDensity', v, c), { min: 0.002, max: 0.08, step: 0.001, fmt: v => v.toFixed(3) }), () => { s.fogDensity = DEFAULT_SETTINGS.fogDensity; applyEnv(); }),
     simple && !by.base ? h('p', { class: 'note keep' }, 'This scene has its own colours. A scene look above puts ready-made ones back.') : null,
     wetNote, h('p', { class: 'note' }, 'Clouds also soften the sun.' + (isStill() ? '' : ' The wind moves them during the shot.')));
 }
@@ -7755,7 +7803,8 @@ function sunSection() {
   return sec('Sun & shadows',
     h('div', { class: 'lbl', style: 'width:auto;margin-bottom:4px' }, 'Light the shot from'),
     tileRow(LIGHT_TILES.map(([k, l, full]) => ({ key: 'light:' + k, label: l, title: full + ': places the sun relative to where the camera looks', pick: () => lightFrom(k) }))),
-    slider('Time of day', () => typeof s.tod === 'number' ? s.tod : 14, (v, c) => { const a = todSun(v); s.tod = v; s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; applyEnv(); changed(c); }, { min: 5, max: 20, step: 0.25, fmt: todLabel }),
+    slider('Time of day', () => lightClock(s) ?? s.tod ?? 14, (v, c) => {
+      const a = todSun(v); s.tod = v; s.sunEl = a.el; s.sunColor = a.color; s.sunInt = a.int; applyEnv(); changed(c); }, { min: 5, max: 20, step: 0.25, fmt: () => { const t = lightClock(s); return t == null ? 'Custom' : todLabel(t); } }),
     h('div', { class: 'row' }, note),
     /* (direction and height: the pictures, Time of day and dragging the sun already set them in Simple) */
     simple ? null : slider('Direction', () => s.sunAz, (v, c) => set('sunAz', v, c), { min: 0, max: 360, step: 1, fmt: v => v.toFixed(0) + '\u00b0' }),
@@ -7847,12 +7896,6 @@ function pictureCard() {
 }
 function propsCamera(p) {
   const c = state.camera, rg = rig(), dof = ensureDof();
-  /* no "Back to editor" here: 1 Build does that (UX 1.13) */
-  p.append(sec('Shot camera', view === 'camera' ? null :
-    h('div', { class: 'btns' },
-      h('button', { onclick: () => navView('camera') }, 'Look through camera'),
-      view === 'editor' ? h('button', { onclick: camToEditorView, title: 'Place the camera where the editor view is' }, 'Camera to editor view') : null),
-  ));
   /* Still mode has no Move tab: a remembered Move reads as Shot here, and the remembered choice itself is left alone */
   const still = isStill(), tabList = still ? CAM_TABS.filter(t => t[0] !== 'move') : CAM_TABS;
   const saved = getPref('camTab'), tab = saved === 'photo' || saved === 'output' ? 'shot' : tabList.some(t => t[0] === saved) ? saved : still ? 'shot' : 'move';
@@ -7864,11 +7907,11 @@ function propsCamera(p) {
     const ps = persons();
     if (ps.length) {
       if (!shotPerson || !getObj(shotPerson)) shotPerson = defaultShotPerson();
-      p.append(sec('Shot size',
+      p.append(sec('Framing',
         ...shotPeople(ps),
         shotGrid(() => shotPerson),
         h('p', { class: 'note' }, still ? 'Uses the current lens.' : 'Uses the current lens. Try: Wide → Set start, Close-up → Set end.')));
-    } else p.append(sec('Shot size', h('p', { class: 'note' }, 'Add a person to use shot sizes.')));
+    } else p.append(sec('Framing', h('p', { class: 'note' }, 'Add a person to use shot sizes.')));
     const subjOpts = [['', 'None'], ...state.objects.map(o => [o.id, o.name])];
     p.append(sec('Subject',
       selectRow('Keep in frame', subjOpts, () => rig().lookAtId || '', v => { const pic = forPicture(); onPicture(() => { const k = state.camera; if (v && !k.lookAtId) k.base.tg = aimStored(); k.lookAtId = v || null; if (!v) k.follow = false; }); updateGizmo(); changed(true, true); if (pic) toast(picOnlySaid('Keep in frame is changed')); }),
@@ -7918,7 +7961,11 @@ function propsCamera(p) {
   } else if (tab === 'lens') {
     const fr = slider('Focal length', () => camState.f, (v, cm) => setLens(v, cm), { min: 10, max: 200, step: 1, fmt: v => v.toFixed(0) + ' mm' });
     const lensSec = sec('Lens', fr,
-      h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => peekHover(h('button', { onclick: () => setLens(f, true) }, f + 'mm'), 'lens', f))),
+      h('div', { class: 'chips' }, [14, 18, 24, 35, 50, 85, 135].map(f => {
+        const b = peekHover(h('button', { onclick: () => setLens(f, true) }, f + 'mm'), 'lens', f);
+        live.push(() => { const on = String(Math.abs(camState.f - f) < 0.01); if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on); });
+        return b;
+      })),
       hasMove() ? lensWay() : null,
       expert(() => camRolled(), () => slider('Dutch roll', () => camState.roll || 0, (v, cm) => writeCam({ roll: v }, cm), { min: -45, max: 45, step: 0.5, fmt: v => v.toFixed(1) + '°' }), levelCamera, 'Level'));
     lensSec.dataset.role = 'lens'; p.append(lensSec);
@@ -8043,7 +8090,16 @@ function showPhotoSettings() {
   if (selected !== 'camera') select('camera');
   propsDirty = true; requestRender();
 }
-function shotGrid(pid) { return h('div', { class: 'posegrid' }, SHOTS.map(([k, l]) => { const b = peekHover(h('button', { onclick: () => frameShot(k, pid(), b) }, l), 'shot', k); if (k === 'ots') live.push(() => { const on = otsOn() && otsAt === JSON.stringify([camState.p, camState.tg]); if (b.classList.contains('on') !== on) b.classList.toggle('on', on); }); return b; })); }
+function shotGrid(pid) {
+  return [['Size', 0, 6], ['Angle', 6, 9], ['Two people', 9, 11]].flatMap(([name, first, end]) => [
+    h('div', { class: 'posehead' }, name),
+    h('div', { class: 'posegrid' }, SHOTS.slice(first, end).map(([k, l]) => {
+      const b = peekHover(h('button', { onclick: () => frameShot(k, pid(), b) }, l), 'shot', k);
+      if (k === 'ots') live.push(() => { const on = otsOn() && otsAt === angleStamp(); if (b.classList.contains('on') !== on) b.classList.toggle('on', on); });
+      return b;
+    }))
+  ]);
+}
 /* who the shot sizes frame: Person, or with Over shoulder picked both people by what they are to it. Another one picked there frames it again */
 function shotPeople(ps) {
   if (ps.length < 2) return [];
@@ -8081,6 +8137,42 @@ function propsMulti(p) {
       people.some(o => !o.locked) ? h('button', { onclick: () => { for (const o of people.filter(x => !x.locked)) { const cur = clone(evalObj(o, T)); cur.r[1] = Math.atan2(camState.p[0] - cur.p[0], camState.p[2] - cur.p[2]) * R2D; if (o.opts.faceTravel && o.keys.length > 1) o.opts.faceTravel = false; writeObj(o, cur, false); } changed(true, true); toast('People face the camera'); } }, 'People face camera') : null),
     h('div', { class: 'btns' }, h('button', { onclick: duplicateSel }, 'Duplicate'), h('button', { class: 'danger', onclick: deleteSel }, 'Delete'))));
 }
+/* The dotted action opens the exact pose at the playhead (including combinations and hover previews).
+   Change starts a sentence. With no box, Change opens the same local picker. */
+function doingNow(o, picker, gaze) {
+  const action = h('button', { class: 'nowWord', 'aria-label': 'Choose a pose at the playhead' });
+  const eyes = h('button', { class: 'nowWord', 'aria-label': 'Choose where to look' });
+  const choose = (b, menu, key) => {
+    menu.hidden = true;
+    const toggle = () => {
+      const open = menu.hidden;
+      picker.hidden = gaze.hidden = true;
+      menu.hidden = !open;
+      action.setAttribute('aria-expanded', String(!picker.hidden)); eyes.setAttribute('aria-expanded', String(!gaze.hidden));
+      if (open) { const first = menu.querySelector('select,button:not(:disabled)'); if (first) first.focus(); }
+      else b.focus();
+    };
+    b.onclick = toggle; b.setAttribute('aria-expanded', 'false');
+    menu.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); toggle(); } });
+    const change = () => {
+      if (!askUp() || o.visible === false) { toggle(); return; }
+      ask.ui.open(['#' + o.id, ...(key === 'look' ? ['face'] : [])]);
+    };
+    return h('div', { class: 'doing' }, b, h('button', { 'data-change': key, 'aria-label': key === 'look' ? 'Change where to look' : 'Change action', onclick: change }, 'Change'));
+  };
+  const refresh = () => {
+    const a = actLayer(o, T).cur, k = splitPose(a.pose), seated = seatBase(a.pose), chair = seated && getObj(a.at && a.at.on || o.opts.seated);
+    const target = lookOf(o, a), who = target === 'camera' ? 'the camera' : (getObj(target) || {}).name;
+    const verb = id => theirs(SAYS[id] || poseLabel(id).toLowerCase(), bodyOf(o));
+    let text = seated ? verb(seated) + (chair ? (seated === 'drive' ? ' ' : ' on ') + chair.name : '') + (k.seat ? ', ' + verb(k.pose) : '')
+      : k.move ? verb(k.move) + (o.keys.length < 2 ? ' on the spot' : '') + (k.pose === 'stand' ? '' : ', ' + verb(k.pose)) : verb(k.pose);
+    putText(action, text.charAt(0).toUpperCase() + text.slice(1));
+    putText(eyes, who ? 'Looks at ' + who : 'Looks ahead');
+    for (const b of [action, eyes]) if (b.dataset.tip !== b.textContent) b.dataset.tip = b.textContent;
+  };
+  refresh(); live.push(refresh);
+  return sec('Doing now', choose(action, picker, 'action'), picker, choose(eyes, gaze, 'look'), gaze);
+}
 function propsObject(p, o) {
   const still = isStill(); /* Still mode: no path, key or animation control (they stay stored; Video mode shows them) */
   const tr = () => evalObj(o, T);
@@ -8107,7 +8199,8 @@ function propsObject(p, o) {
       h('div', { class: 'btns' }, h('button', { onclick: duplicateSel }, 'Duplicate'), h('button', { class: 'danger', onclick: deleteSel }, 'Delete'))));
     return;
   }
-  if (canLook(o)) p.append(lookSection(o));
+  let doing;
+  if (canLook(o)) { const real = lookSection(o); if (o.type === 'person') real.dataset.fold = '1'; p.append(real); }
   if (o.type === 'person') {
     const cur = poseAt(o, T);
     /* Moves (the whole body travels) and Poses (done in place, or on top of a move); with Walk or Run picked, the poses that can't be
@@ -8122,12 +8215,18 @@ function propsObject(p, o) {
       h('div', { class: 'posehead' }, 'Poses'),
       h('div', { class: 'posegrid' }, POSE_KEYS.filter(k => k !== 'ride' || seat === k || isBike(getObj(o.opts.seated))).map(k => tile(arrived && !moveOk(k) ? k : comboKey(sp.move, k), POSES[k].label, sp.pose === k || seat === k, !!sp.move && k !== 'stand' && !moveOk(k) && !arrived))));
     const def = POSES[cur] || POSES.stand;
-    p.append(sec('Pose', still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), poseHeader(o)), pg,
+    const picker = h('div', { class: 'poseChoices' }, still ? null : h('div', { class: 'keyline' }, h('span', { class: 'kdia', style: 'color:#6fc3ea' }, '●'), poseHeader(o)), pg,
       def.anim && !(def.loco && o.keys.length > 1 && !(def.combo && (POSES[def.combo[1]] || {}).anim)) && !still ? slider('Action speed', () => o.opts.speed || 1, (v, cm) => { o.opts.speed = v; changed(cm); }, { min: 0.2, max: 3, step: 0.05, fmt: v => v.toFixed(2) + '×' }) : null,
       still ? null : h('p', { class: 'note' }, 'Pick a pose at the playhead. At 0 s it is the starting pose; later in the shot it becomes a change of action (shown on the timeline), so they can walk in, stop, sit, then wave.'),
       seat ? h('p', { class: 'note' }, (seat === 'ride' ? 'Talk, wave and point' : 'Talk, wave, point and phone') + ' are done sitting. For any other pose they get up.') : null,
       def.loco && !still ? h('p', { class: 'note' }, o.keys.length > 1 ? 'Steps match the distance walked, so the feet do not slide.' : 'Walking on the spot. Draw a path below to make them travel.') : null,
-      isSeated(o) ? (() => { const st = getObj(o.opts.seated), bk = isBike(st); return h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), bk ? 'Get off' : 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (bk ? 'Riding ' : seat === 'drive' && carriesRiders(st) ? 'Driving ' : 'Sitting on ') + ((st || {}).name || 'a seat') + '. Drag them away to ' + (bk ? 'get off.' : 'stand.'))); })() : null));
+      isSeated(o) ? (() => { const st = getObj(o.opts.seated), bk = isBike(st); return h('div', { class: 'btns' }, h('button', { onclick: () => standPerson(o) }, h('span', { html: svgI('stand'), class: 'bi' }), bk ? 'Get off' : 'Stand up'), h('span', { class: 'note', style: 'margin:0 0 0 6px;align-self:center' }, (bk ? 'Riding ' : seat === 'drive' && carriesRiders(st) ? 'Driving ' : 'Sitting on ') + ((st || {}).name || 'a seat') + '. Drag them away to ' + (bk ? 'get off.' : 'stand.'))); })() : null);
+    const targets = state.objects.filter(x => x !== o && x.type !== 'mark').sort((a, b) => +(b.type === 'person') - +(a.type === 'person'));
+    const gaze = selectRow('Look at', [['', 'Ahead'], ['camera', 'Camera'], ...targets.map(x => [x.id, x.name])], () => lookOf(o, actLayer(o, T).cur) || '', v => {
+      const act = actLayer(o, T).cur;
+      if (act.look != null) { act.look = v; changed(true, true); } else setLookAt(o, v || null);
+    });
+    doing = doingNow(o, picker, gaze);
     if (o.acts && !still) {
       const rows = o.acts.map(a => {
         const s = h('select', null, Object.entries(POSES).filter(([k, d]) => (!d.combo && !d.over) || k === a.pose || (d.over && d.over[0] === seatBase(a.pose))).map(([k, d]) => h('option', { value: k }, d.label))); /* (a move with a pose: only the one it is; what can be done sitting: only for somebody who sits then) */
@@ -8178,22 +8277,22 @@ function propsObject(p, o) {
   if (STILL_TYPES.includes(o.type)) { moveSec.dataset.fold = '1'; if (o.keys.length) moveSec.dataset.inuse = '1'; }
   if (!staticProp) p.append(moveSec);
   if (o.type === 'person') {
-    const targets = [...state.objects.filter(x => x !== o && x.type === 'person'), ...state.objects.filter(x => x !== o && x.type !== 'person' && x.type !== 'mark')];
-    p.append(sec('Eyeline', selectRow('Look at', [['', 'Ahead'], ['camera', 'Camera'], ...targets.map(x => [x.id, x.name])], () => o.opts.lookAt || '', v => setLookAt(o, v || null)),
-      h('p', { class: 'note' }, 'The head and upper body turn to keep looking' + (still ? '.' : ', even while either of them moves.'))));
+    moveSec.dataset.fold = '1'; if (o.keys.length) moveSec.dataset.inuse = '1';
   }
   // ---- look
   if (o.type === 'person') {
-    p.append(sec('Appearance',
+    const appearance = sec('Appearance',
       h('div', { class: 'seg feel', style: 'margin-bottom:6px' }, Object.entries(BODIES).map(([k, b]) => h('button', { class: bodyOf(o) === k ? 'on' : '', 'data-body': k, onclick: () => {
         setBody(o, k);
         syncScene(); updateGizmo(); changed(true, true);
       } }, b.label))),
       slider('Height', () => o.opts.height || 1.75, (v, cm) => { reseatSpot(o, () => { o.opts.height = v; }); rebuild(cm); }, { min: 0.8, max: 2.2, step: 0.01, fmt: v => v.toFixed(2) + ' m' }),
-      colorRow('Top', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
+      h('div', { class: 'swatches' }, colorRow('Top', () => o.color, (v, cm) => { o.color = v; rebuild(cm); }),
       colorRow('Trousers', () => o.opts.pants, (v, cm) => { o.opts.pants = v; rebuild(cm); }),
       colorRow('Skin', () => o.opts.skin, (v, cm) => { o.opts.skin = v; rebuild(cm); }),
       colorRow('Hair', () => o.opts.hair, (v, cm) => { o.opts.hair = v; rebuild(cm); })));
+    p.prepend(appearance, doing);
+    head.dataset.fold = '1'; if (o.locked || o.grp) head.dataset.inuse = '1';
   } else if (o.type === 'image') {
     p.append(sec('Image card', check('Unlit (no shading, like a backdrop)', () => o.opts.unlit, v => { o.opts.unlit = v; rebuild(); })));
   } else if (o.type === 'kit') {
@@ -8226,8 +8325,10 @@ function propsObject(p, o) {
   /* a wall's length, height and thickness in metres (its scale along each side), in place of Size, which would change all three */
   const side = (label, i, max, min = 0.5, step = 0.1) => { const unit = WALL_M[i]; return slider(label, () => Math.abs(tr().s[i]) * unit, (v, cm) => { const cur = clone(tr()); cur.s[i] = Math.max(0.01, v / unit) * (cur.s[i] < 0 ? -1 : 1); sizeTo(cur, cm); }, { min, max: Math.max(max, Math.ceil(Math.abs(tr().s[i]) * unit)), step, fmt: v => v.toFixed(step < 0.1 ? 2 : 1) + ' m' }); };
   const wall = o.type === 'wall' ? [side('Length', 0, 40), side('Height', 1, 12)] : null;
-  /* Placement is always the panel's first section, above the name, and starts the same in both modes; Advanced adds the exact numbers under it */
-  p.insertBefore(sec('Placement',
+  /* People lead with Appearance and Doing now. The two framing shortcuts belong with Turn. */
+  const framing = doing && h('div', { class: 'btns' }, moveSec.querySelector('button[data-role=frame-cam]'));
+  if (framing) framing.prepend(fsel.previousElementSibling);
+  p.insertBefore(sec(doing ? 'Position' : 'Placement',
     slider('Turn', () => { let y = tr().r[1] % 360; if (y > 180) y -= 360; if (y < -180) y += 360; return y; }, (v, cm) => { const cur = clone(tr()); cur.r[1] = v; put(cur, cm); }, { min: -180, max: 180, step: 1, fmt: v => v.toFixed(0) + '°' }),
     roadRow,
     ...(wall || metreRows([o])),
@@ -8236,7 +8337,7 @@ function propsObject(p, o) {
     wall ? expert(() => posesOf(o).some(k => Math.abs(Math.abs(k.s[2]) - 1) > 0.01), () => side('Thickness', 2, 1, 0.02, 0.01), () => { for (const k of [o.base, ...o.keys]) k.s[2] = 1; }) : null,
     expert(() => isTilted(o), () => vecRow('Rotation', () => tr().r, setPart('r'), { step: 0.5, dec: 1 }), () => standUpright(o), 'Stand upright'),
     wall ? null : expert(() => isStretched(o), () => vecRow('Scale', () => tr().s, (v, cm) => setPart('s')(shapeKept(o, tr().s, v.map(x => Math.max(0.01, x))), cm), { step: 0.01, min: 0.01 }), () => evenShape(o), 'Undo the stretch'),
-    floatChk, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools), head);
+    floatChk, framing, travelNote, h('p', { class: 'note' }, grounded ? 'Drag it across the floor to move it; it rests on the floor or on whatever is under it. Drag the orange ring to turn it.' : 'Drag it across the floor to move it. Drag the orange ring to turn it, the white arrow to raise it.'), tools), head);
   if (staticProp) p.append(moveSec);
   // ---- attach: ride with another item (people in a car, a cup on a tray)
   {
@@ -8272,6 +8373,7 @@ function evenShape(o) { /* (a camera on it stays on its spot) */
 }
 /* "Frame with camera…" on a person: open the shot camera's Shot tab with this person picked */
 function frameWithCamera(o) {
+  if (o.id !== shotPerson) shotKind = '';
   shotPerson = o.id; setPref('camTab', 'shot');
   select('camera');
 }
@@ -8651,6 +8753,10 @@ function updateLabels() {
     }
     const lw = t.el._w, lh = t.el._h; let y = t.y;
     for (let n = 0; n < 6 && placed.some(r => t.x - lw / 2 < r.x1 && t.x + lw / 2 > r.x0 && y - lh < r.y1 && y > r.y0); n++) y -= lh + 2;
+    const pip = $('#pipFrame');
+    if (pip.offsetWidth && t.x + lw / 2 > pip.offsetLeft && t.x - lw / 2 < pip.offsetLeft + pip.offsetWidth && y > pip.offsetTop && y - lh < pip.offsetTop + pip.offsetHeight) {
+      putStyle(t.el, 'display', 'none'); continue;
+    }
     placed.push({ x0: t.x - lw / 2, x1: t.x + lw / 2, y0: y - lh, y1: y });
     t.el.style.transform = `translate(${t.x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%,-100%)`;
   }
@@ -8678,13 +8784,31 @@ function putText(el, s) { if (el.textContent !== s) el.textContent = s; }
    beside the camera picture there */
 function placeToast() {
   const t = $('#toast'), half = t.offsetWidth / 2, mid = innerWidth / 2; if (openModals().length) { putStyle(t, 'top', ''); putStyle(t, 'left', ''); return; }
-  if (view === 'camera' || splitOn()) { const hu = $('#hud'), bar = $('#camBar'); putStyle(t, 'left', ''); putStyle(t, 'top', Math.round(vpEl.getBoundingClientRect().top + (hu.offsetHeight ? 10 + bar.offsetHeight + 6 + hu.offsetHeight : 10 + bar.offsetHeight) + 8) + 'px'); return; }
+  if (view === 'camera' || splitOn()) { const hu = $('#hud'), bar = $('#camBar'); putStyle(t, 'left', ''); putStyle(t, 'top', Math.round(vpEl.getBoundingClientRect().top + (hu.offsetHeight ? 10 + bar.offsetHeight + 6 + hu.offsetHeight : 10 + bar.offsetHeight) + ($('#reverseAngle').hidden ? 0 : $('#reverseAngle').offsetHeight + 8) + 8) + 'px'); return; }
   const tools = $('#vpRight'), r = tools.getBoundingClientRect(), pip = $('#pipFrame'), low = tools.offsetParent && mid + half > r.left - 8, room = low && pip.offsetParent ? pip.getBoundingClientRect().left - 8 : Infinity;
   putStyle(t, 'top', low ? Math.round(r.bottom + 8) + 'px' : ''); putStyle(t, 'left', low && mid + half > room ? Math.round(Math.max(half + 8, room - half)) + 'px' : '');
 }
 function putStyle(el, k, v) { if (el.style[k] !== v) el.style[k] = v; }
+/* The anchor is a preferred position. Test both sides and the space above names before giving up. */
+function clearItemBar() {
+  const bar = $('#selBar'); if (!bar.offsetWidth) return;
+  const vp = vpEl.getBoundingClientRect(), room = viewRects(vp.width, vp.height).work; if (!room) return;
+  const w = bar.offsetWidth, h = bar.offsetHeight, x = parseFloat(bar.style.left), y = parseFloat(bar.style.top);
+  const occupied = [$('#pipFrame'), $('#vpRight'), $('#askBox'), $('#hint'), ...labelEls.values()]
+    .filter(el => el.offsetWidth).map(el => el.getBoundingClientRect());
+  const fits = (cx, bottom) => !occupied.some(r => cx + w / 2 + 4 > r.left - vp.left && cx - w / 2 - 4 < r.right - vp.left && bottom + 4 > r.top - vp.top && bottom - h - 4 < r.bottom - vp.top);
+  /* Stay above the selection. Slide just past an obstacle's edge before trying the other side. */
+  const pip = $('#pipFrame'), edge = pip.offsetWidth ? pip.offsetLeft - w / 2 - 8 : x;
+  const candidates = [x, ...(Math.abs(edge - x) < w ? [edge] : []), x - w / 2 - 46, x + w / 2 + 46, x - w, x + w];
+  for (const pos of candidates) for (const dy of [0, -24, -48, -72, -100, -136, -172]) {
+    const cx = clamp(pos, w / 2 + 6, room.w - w / 2 - 6), bottom = clamp(y + dy, h + 6, room.h - 6);
+    if (!fits(cx, bottom)) continue;
+    putStyle(bar, 'left', cx + 'px'); putStyle(bar, 'top', bottom + 'px'); return;
+  }
+  putStyle(bar, 'display', 'none');
+}
 function tickUI() {
-  updateLabels(); lineTick();
+  updateLabels(); clearItemBar(); lineTick();
   ensurePlate();
   const ov = state.plate && plateURL && !(setMoves(state.plate) && !atPhotoView() && setFilmOK()) ? (state.plate.overlay || 0) : 0; /* the set moves: the flat photo on top would double it away from the photo's own view */
   $$('.plateImg').forEach(i => { putStyle(i, 'opacity', String(ov)); putStyle(i, 'display', ov > 0 ? 'block' : 'none'); });
@@ -8728,10 +8852,11 @@ function tickUI() {
     putStyle(bar, 'right', !sp && view === 'camera' ? (ctW + 20) + 'px' : '');
     /* the info pill is centred over the camera pane and sits 6 px below the buttons, whether they fill one row or wrap onto two */
     putStyle($('#hud'), 'left', (sp ? R.cam.x + R.cam.w / 2 : vpEl.clientWidth / 2) + 'px'); putStyle($('#hud'), 'maxWidth', (sp ? R.cam.w : vpEl.clientWidth) - 24 + 'px'); putStyle($('#hud'), 'top', (10 + bar.offsetHeight + 6) + 'px');
+    angleOffer(camUI, sp ? R.cam.x : 0, sp ? R.cam.w : vpEl.clientWidth, 24 + bar.offsetHeight + $('#hud').offsetHeight);
     { /* the mode bar keeps clear of the corner preview: centred in the room to its left */
       const pf = $('#pipFrame'), mb = $('#modeBar'), px = pf.style.display === 'block' && !barRoomOn() ? pipRect(vpEl.clientWidth, vpEl.clientHeight).x : 0;
       putStyle(mb, 'left', px ? px / 2 + 'px' : ''); putStyle(mb, 'maxWidth', px ? (px - 24) + 'px' : ''); }
-    putStyle($('#vpRight'), 'right', (sp ? vpEl.clientWidth - R.work.w + 10 : 10) + 'px'); putStyle(hint, 'maxWidth', sp ? (R.work.w - (barRoomOn() ? $('#vpRight').offsetWidth + 40 : 30)) + 'px' : ''); /* (at the top it shares the row with the view buttons) */
+    putStyle($('#vpRight'), 'right', (sp ? vpEl.clientWidth - R.work.w + 10 : 10) + 'px'); putStyle(hint, 'maxWidth', R.work ? Math.max(0, R.work.w - (barRoomOn() ? $('#vpRight').offsetWidth + 40 : 30)) + 'px' : ''); /* (at the top it shares the row with the view buttons) */
     /* the empty stage's line: only while nothing is in the scene, in the editor or top view, not while placing or during a tour */
     const eh = $('#emptyHint'), showEmpty = !state.objects.length && !(ask.cur && ask.cur.made.length + ask.cur.views.size) && !!R.work && !placing && !tileDrag && !tourActive() && !practicing;
     putStyle(eh, 'display', showEmpty ? 'block' : 'none');
@@ -8749,7 +8874,7 @@ function tickUI() {
       : askBoxOn() && ask.ui.asks() ? 'Click: pick · Drag: ' + (view === 'top' ? 'pan' : 'orbit') + ' · <kbd>Esc</kbd>: stop' /* the box asks who or what */
       : lineOn() && state.camera.keys.length < 2 ? 'Click Draw path, then click to add stops, or hold and draw'
       : lineOn() && CP.stopsOf(state.camera.keys).length > LINE_MANY ? 'Drag a dot to move it · Right-click: more'
-      : lineOn() ? 'Drag a stop or the line to shape it' + (lineSel >= 0 ? (view === 'top' ? '' : ' · Arrow: height') + (subject() ? '' : ' · Dot: aim') + ' · <kbd>Del</kbd>: delete the stop' : ' · Click a stop: its picture and height')
+      : lineOn() && splitOn() ? 'Drag the path or a stop' : lineOn() ? 'Drag a stop or the line to shape it' + (lineSel >= 0 ? (view === 'top' ? '' : ' · Arrow: height') + (subject() ? '' : ' · Dot: aim') + ' · <kbd>Del</kbd>: delete the stop' : ' · Click a stop: its picture and height')
       : isMulti() ? 'Drag: move all · Orange ring: turn'
       : selected === 'export' ? 'Choose what to export on the right'
       : selected === 'sun' ? 'Drag the sun to turn the light'
@@ -8873,14 +8998,17 @@ function fileMenuItems() {
     '-',
     { id: 'export', label: 'Export\u2026', fn: () => goStep('export'), key: '3' }];
 }
-function gearMenuItems() {
-  const shared = [{ id: 'settings', label: 'Settings\u2026', fn: () => openSettings() },
+function viewMenuItems() {
+  return [{ id: 'zoom', label: 'Zoom to the selection', fn: focusSel, key: 'F' },
+    { id: 'reset', label: 'Reset view', fn: resetView, key: 'Home' }, '-',
+    { id: 'from', label: 'Look from the shot camera', fn: () => { if (view !== 'editor') setView('editor'); editorViewToCam(); } },
+    { id: 'place', label: 'Put the shot camera here', fn: camToEditorView, disabled: view !== 'editor' }, '-',
+    { id: 'snap', label: 'Snap to the grid', check: snapOn, fn: () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); } }];
+}
+function helpMenuItems() {
+  return [{ head: TOUR_COPY.menu.heading },
+    { id: 'demo', label: TOUR_COPY.menu.demo, fn: () => openDemo() },
     '-',
-    { id: 'demo', label: TOUR_COPY.menu.demo, fn: () => openDemo() }];
-  if (platform.kind === 'desktop') return shared; /* the Windows menu bar has File and Help: only these two live here */
-  return [...shared,
-    '-',
-    { head: TOUR_COPY.menu.heading },
     { id: 'tour-basic', label: TOUR_COPY.menu.quick, check: !!getPref('tourBasicDone', false), fn: () => startTour('basic') },
     ...(handsTourOn() ? [{ id: 'tour-hands', label: TOUR_COPY.menu.hands, check: !!getPref('tourHandsDone', false), fn: () => startTour('hands') }] : []),
     { id: 'help', label: 'Help', fn: () => openModal('mHelp'), key: '?' }, /* opens on How do I... (Ali, 2026-12-09: was "Quick start and shortcuts") */
@@ -9012,7 +9140,11 @@ function wireMenu() {
     e.stopPropagation(); /* while a menu is open it owns the keyboard: no other shortcut runs */
     if (!['Escape', 'ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(k)) return; /* Enter and Space press the focused item */
     e.preventDefault();
-    if (k === 'Escape' || k === 'Tab') { hideMenu(true); return; }
+    if (k === 'Escape' || (k === 'Tab' && !['bViewMenu', 'bHelp'].includes(menuBtn?.id))) { hideMenu(true); return; }
+    if (k === 'Tab') {
+      const items = [...m.querySelectorAll('button:not(:disabled)')], j = items.indexOf(document.activeElement);
+      items[j < 0 ? (e.shiftKey ? items.length - 1 : 0) : (j + (e.shiftKey ? -1 : 1) + items.length) % items.length]?.focus(); return;
+    }
     const bs = [...m.querySelectorAll('button:not(:disabled)')]; if (!bs.length) return;
     let i = bs.indexOf(document.activeElement);
     i = k === 'Home' ? 0 : k === 'End' ? bs.length - 1 : k === 'ArrowDown' ? (i + 1) % bs.length : (i <= 0 ? bs.length - 1 : i - 1);
@@ -9405,7 +9537,10 @@ function hideModeBar() { $('#modeBar').style.display = 'none'; }
 /* ---- click to place ---- */
 function startPlacing(id) {
   placing = id; canvas.style.cursor = 'copy';
-  showModeBar('Click on the floor to place ' + getObj(id).name, [['Cancel', cancelPlacing]]);
+  const search = getObj(id).type === 'model' && findModelUI?.isOpen();
+  if (search) findModelUI.fold();
+  showModeBar('Click on the floor to place ' + getObj(id).name, [
+    ...(search ? [['Back to the search', () => { if (placing === id) { cancelPlacing(); findModelUI.open(); } }]] : []), ['Cancel', cancelPlacing]]);
 }
 let placeAt = null; /* the new item while it follows the pointer: { id, y (its own height on the floor), seat (a seat under the pointer, for a person) } */
 function commitPlacing() {
@@ -10189,8 +10324,8 @@ function defaultShotPerson() {
 let shotPerson = null;
 /* over the shoulder: how far to the side (metres, + the usual side) the camera steps until the face is clear of the head and shoulders it looks past: the
    smallest step on either side, measured with their boxes in the picture. Nothing clear: the step that covers least */
-function clearSide(face, near, at, tg, vfov, hfov) {
-  const box = o => { const v = views.get(o.id); if (!v || !v.person) return null; const b = new THREE.Box3().setFromObject(v.person.head); return b.isEmpty() ? null : b; }, a = box(face), b = box(near); if (!a || !b) return 0.36;
+function clearSide(face, near, at, tg, vfov, hfov, sign = 0) {
+  const box = o => { const v = views.get(o.id); if (!v || !v.person) return null; const b = new THREE.Box3().setFromObject(v.person.head); return b.isEmpty() ? null : b; }, a = box(face), b = box(near); if (!a || !b) return (sign || 1) * 0.36;
   const m = b.getCenter(new THREE.Vector3()), low = b.min.y, sh = new THREE.Box3(new THREE.Vector3(m.x - 0.2, low - 0.4, m.z - 0.2), new THREE.Vector3(m.x + 0.2, low - 0.12, m.z + 0.2));
   const rect = (bx, p) => { /* its outline in half-pictures; the part behind the lens counts as right in front of it */
     const f = tg.clone().sub(p).normalize(), r = new THREE.Vector3(-f.z, 0, f.x).normalize(), u = r.clone().cross(f), R = [Infinity, -Infinity, Infinity, -Infinity];
@@ -10198,8 +10333,8 @@ function clearSide(face, near, at, tg, vfov, hfov) {
     return R;
   };
   const covers = side => { const p = at(side), F = rect(a, p), gap = 0.03; return [b, sh].reduce((n, x) => { const q = rect(x, p); return n + Math.max(0, Math.min(F[1], q[1]) - Math.max(F[0], q[0]) + gap) * Math.max(0, Math.min(F[3], q[3]) - Math.max(F[2], q[2]) + gap); }, 0); };
-  let best = 0.36, least = covers(0.36);
-  for (let d = 0.36; d <= 1.6 + 1e-6 && least > 0; d += 0.04) for (const side of [d, -d]) { const n = covers(side); if (n < least) { least = n; best = side; } if (n === 0) break; }
+  let best = (sign || 1) * 0.36, least = covers(best);
+  for (let d = 0.36; d <= 1.6 + 1e-6 && least > 0; d += 0.04) for (const side of sign ? [sign * d] : [d, -d]) { const n = covers(side); if (n < least) { least = n; best = side; } if (n === 0) break; }
   return r4(best);
 }
 /* Pure: where the camera would go for this shot size on that person (world p and tg at the playhead), or {err} with the reason */
@@ -10231,20 +10366,22 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
   if (S[kind]) { const [vh, aim, cy] = S[kind]; tg = at(aim); p = g.P.clone().addScaledVector(dir, opts.dist != null ? opts.dist : dist(vh * He)); p.y = opts.height != null ? opts.height : g.P.y + cy * He; }
   else if (kind === 'top') { tg = at(0.3); p = tg.clone(); p.y += dist(1.5 * He); p.addScaledVector(new THREE.Vector3(Math.sin(g.yaw), 0, Math.cos(g.yaw)), 0.03); }
   else {
-    const given = kind === 'ots' && opts.over && opts.over !== o.id ? getObj(opts.over) : null, other = given && given.type === 'person' ? given : nearestOther(o); if (!other) return { err: 'Add a second person for this shot' };
+    const given = (kind === 'ots' || kind === 'two') && opts.over && opts.over !== o.id ? getObj(opts.over) : null, other = given && given.type === 'person' ? given : nearestOther(o); if (!other) return { err: 'Add a second person for this shot' };
     const g2 = personGeom(other);
     if (kind === 'ots') {
       const fwd = new THREE.Vector3(g.P.x - g2.P.x, 0, g.P.z - g2.P.z).normalize(), right = new THREE.Vector3(-fwd.z, 0, fwd.x);
       tg = new THREE.Vector3(g.P.x, g.headY - 0.06, g.P.z);
       const at = side => { const q = g2.P.clone().addScaledVector(fwd, -0.75).addScaledVector(right, side); q.y = g2.headY + 0.05; return q; };
-      p = at(clearSide(o, other, at, tg, vfov, hfov)); return { o, over: other.id, p: p.toArray(), tg: tg.toArray() };
+      const sign = opts.keepSide ? Math.sign(right.dot(new THREE.Vector3().fromArray(camP).sub(g2.P))) || 1 : 0;
+      p = at(clearSide(o, other, at, tg, vfov, hfov, sign)); return { o, over: other.id, p: p.toArray(), tg: tg.toArray() };
     } else {
       const mid = g.P.clone().add(g2.P).multiplyScalar(0.5), ab = new THREE.Vector3(g2.P.x - g.P.x, 0, g2.P.z - g.P.z);
       const span = ab.length() + 1.0, perp = new THREE.Vector3(-ab.z, 0, ab.x).normalize();
       if (perp.dot(new THREE.Vector3().fromArray(camP).sub(mid)) < 0) perp.negate();
       const He2 = (He + g2.top - g2.P.y) / 2;
-      p = mid.clone().addScaledVector(perp, Math.max((span / 2) / Math.tan(hfov / 2), dist(1.15 * He2))); p.y = mid.y + 0.8 * He2;
-      tg = new THREE.Vector3(mid.x, mid.y + 0.62 * He2, mid.z);
+      const framing = { wide: [1.45, 1.75, 0.55], medium: [1, 1.15, 0.62], close: [0.83, 0.65, 0.78] }[opts.pairSize] || [1, 1.15, 0.62];
+      p = mid.clone().addScaledVector(perp, Math.max(((span - 1) / 2 + 0.35) / Math.tan(hfov / 2), Math.max((span / 2) / Math.tan(hfov / 2), dist(framing[1] * He2)) * framing[0])); p.y = mid.y + 0.8 * He2;
+      tg = new THREE.Vector3(mid.x, mid.y + framing[2] * He2, mid.z);
     }
   }
   return { o, p: p.toArray(), tg: tg.toArray() };
@@ -10252,11 +10389,42 @@ function planShot(kind, pid, f = camState.f, camP = camState.p, opts = {}) { /* 
 /* ---- a framing on a shot with a move (UX review 1.21, finding 4): it goes at the end or the start of the move, or it is the whole shot. ---- */
 let shotKind = '', shotFor = '', shoulder = null, otsAt = ''; /* the last size picked, in which shot; the one whose shoulder it is over; the camera it gave */
 const otsOn = () => shotKind === 'ots' && shotFor === platform.getDoc() + '|' + camShot();
+/* This offer belongs to this framing, never to a preview or a different pair. */
+const angleStamp = () => JSON.stringify([shotPerson, shoulder, camState.p, camState.tg]);
+function rememberAngle(face, near) {
+  shotKind = 'ots'; shotFor = platform.getDoc() + '|' + camShot(); shotPerson = face; shoulder = near;
+  applyAll(T); prepRenderCam(T); otsAt = angleStamp(); propsDirty = true;
+}
+function canReverse() {
+  if (!otsOn() || isStill() || playing || rec || exporting || selected === 'export' || lineOn() || pathMode || placing || askShows() || aiPreview || looking !== null) return false;
+  return [shotPerson, shoulder].every(id => { const o = getObj(id); return o && o.type === 'person' && o.visible !== false; }) &&
+    shotPerson !== shoulder && otsAt === angleStamp();
+}
+function angleOffer(camera, x, width, top) {
+  const row = $('#reverseAngle'), on = canReverse();
+  if (row.hidden === on) row.hidden = !on;
+  if (!on) return;
+  const info = $('#reverseInfo'), text = 'Over ' + getObj(shoulder).name + "'s shoulder, on " + getObj(shotPerson).name;
+  if (info.textContent !== text) { putText(info, text); info.title = text; }
+  row.classList.toggle('compact', width < 510);
+  putStyle(row, 'maxWidth', width - 18 + 'px'); putStyle(row, 'left', x + width / 2 + 'px');
+  putStyle(row, 'top', camera ? top + 'px' : '');
+  putStyle(row, 'bottom', camera ? '' : ($('#askBox').offsetHeight || 0) + 22 + 'px');
+}
+$('#bReverse').onclick = () => {
+  if (!canReverse()) return;
+  finishLens();
+  const q = planShot('ots', shoulder, camState.f, camState.p, { over: shotPerson, keepSide: true });
+  if (q.err) { toast(q.err, null, 'bad'); return; }
+  ensureShots(); syncShot(); const next = insertAngle(q, state.shots.indexOf(activeShot()) + 1);
+  loadShot(next); changed(true, true); syncTopUI();
+  toast(next.name + ' looks back at ' + q.o.name + '.', 5000, 'info', undoAct());
+};
 const frameTime = where => { const k = state.camera.keys; return where === 'start' ? k[0].t : where === 'end' ? Math.min(lastT(), k[k.length - 1].t) : T; };
 /* the framing as it is at that moment: the people where they are then, with the lens the camera then has */
-function planShotAt(kind, pid, where, over) {
+function planShotAt(kind, pid, where, over, pairSize) {
   const keep = T, t = frameTime(where); if (t !== keep) { T = t; applyAll(t); }
-  try { const e = evalCam(t); return planShot(kind, pid, e.f, e.p, { over }); } finally { if (t !== keep) { T = keep; applyAll(keep); } }
+  try { const e = evalCam(t); return planShot(kind, pid, e.f, e.p, { over, pairSize }); } finally { if (t !== keep) { T = keep; applyAll(keep); } }
 }
 /* puts a camera (in the world; a lens and roll only if given) there. In a move picked by name the points between go along in proportion, so it still arrives
    in one curve; on a path of the person's own only that stop moves. No undo step */
@@ -10299,11 +10467,11 @@ const framingEnd = () => !!endWanted && endWanted.shot === state.shotId && endWa
 function frameShot(kind, pid, at = null) {
   const over = kind === 'ots' && pid && shoulder !== pid && getObj(shoulder) && otsOn() ? shoulder : null, label = (SHOTS.find(x => x[0] === kind) || [, kind])[1], pic = forPicture();
   const r = planShot(kind, pid, camState.f, camState.p, { over }); if (r.err) { toast(r.err, null, 'bad'); return; }
-  const o = r.o, done = () => { shotKind = kind; shotFor = platform.getDoc() + '|' + camShot(); if (kind === 'ots') { shotPerson = o.id; shoulder = r.over; applyAll(T); prepRenderCam(T); otsAt = JSON.stringify([camState.p, camState.tg]); } propsDirty = true; };
+  const o = r.o, done = (q = r) => { shotKind = kind; shotFor = platform.getDoc() + '|' + camShot(); if (kind === 'ots') rememberAngle(o.id, q.over); propsDirty = true; };
   if (hasMove() && !framingEnd()) {
     askWhere(at, 'Where does ' + label + ' belong?', where => {
       const q = planShotAt(kind, pid, where, over), old = oldMoveName(state.camera), t = frameTime(where); if (q.err) { toast(q.err, null, 'bad'); return; }
-      clearKeySel(); frameIn(where, q); if (T !== t) setTime(t); changed(true, true); done();
+      clearKeySel(); frameIn(where, q); if (T !== t) setTime(t); changed(true, true); done(q);
       toast(label + ' of ' + o.name + FRAME_AT[where] + '.' + (where === 'whole' && old ? ' It replaced ' + (MOVES.some(m => m[2] === old) ? old : 'the move') + '.' : '') + (where === 'whole' ? keptSaid() : '') + frameKept(o.id), 7000, 'info', undoAct());
     });
     return;
@@ -10546,11 +10714,10 @@ function setView(v) {
   view = v;
   syncControls();
   $$('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  $$('#vpRight [data-g], #vpRight [data-g2], #bSnapGrid, #bFocus, #bHome, #bGrid').forEach(b => { b.style.display = v === 'camera' ? 'none' : ''; }); /* the editor tools; the editor grid is never in the shot */
+  $$('#vpRight [data-g], #vpRight [data-g2], #bGrid').forEach(b => { b.style.display = v === 'camera' ? 'none' : ''; }); /* the editor tools; the editor grid is never in the shot */
   $('#vpRight').style.display = v === 'camera' ? 'none' : ''; /* every editor tool is hidden there */
   $('#camTools').style.display = v === 'camera' || splitOn() ? 'flex' : 'none'; /* framing: the aspect chip and the guides menu, over the camera picture (tickUI places it) */
   $('#camBar').style.display = v === 'camera' || splitOn() ? 'flex' : 'none';
-  $('#bCamHere').style.display = v === 'editor' ? '' : 'none'; $('#bViewCam').style.display = v === 'editor' ? '' : 'none';
   $('#bPip').style.display = v !== 'camera' && !splitOn() ? '' : 'none';
   $('#bSplit').classList.toggle('on', layout === 'split'); $('#bSplit').setAttribute('aria-pressed', String(layout === 'split'));
   if (focusPick && v !== 'camera' && !splitOn()) { focusPick = false; canvas.style.cursor = ''; }
@@ -11003,7 +11170,7 @@ function loadStarter(kind, n) {
   if (sel) { select(sel); }
   return true;
 }
-/* ---- the car chase demo: samples/street-chase.shotref, put in the page by build.mjs (__DEMO__). Gear menu and the first-run window. ---- */
+/* ---- the car chase demo: samples/street-chase.shotref, put in the page by build.mjs (__DEMO__). Help and the first-run window. ---- */
 const DEMO = typeof __DEMO__ !== 'undefined' ? __DEMO__ : null;
 const DEMO_END = "That was one 30-second shot. It's a normal project: press Play to watch it again, or go to Build and move anything.";
 let demoQueued = false, demoWatching = false, demoRev = 0;
@@ -11804,7 +11971,7 @@ const tipRow = (...kids) => h('div', { class: 'row', style: 'position:relative' 
 /* the Location photo heading says "Experimental" while experimental features are on: its set in the Build view and moving set are */
 function plateSection() {
   const s = plateSectionInner();
-  if (expOn()) s.firstChild.firstChild.after(h('span', { class: 'xtag', title: 'Some of these settings are experimental features (Settings > Scene)' }, 'Experimental'));
+  if (expOn()) s.firstChild.firstChild.after(h('span', { class: 'xtag', title: 'Some of these settings are experimental features (Preferences > Scene)' }, 'Experimental'));
   return s;
 }
 function plateSectionInner() {
@@ -14537,7 +14704,7 @@ function runStops(stops, opts = {}) {
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return null; }
   if (openModals().length) { toast('Close the open window first.', null, 'bad'); return null; }
   const { onEnd, canKey, ui, interactive, light, box, words } = opts, tab = pref('rightTab');
-  if (box) { tourBox = !light; if (askTabsOn() && tab !== 'words') ask.ui.setTab('words'); } else askSettings(); /* most tours and Show me point at controls in the settings panel */
+  if (box) { tourBox = !light; if (askTabsOn() && tab !== 'words') ask.ui.setTab('words'); } else if (stops[0]?.id === 'show-weather') ask.ui.setTab('scene'); else askSettings(); /* most tours and Show me point at controls in the settings panel */
   /* Esc goes to the app first when it has something to cancel */
   const appCanEsc = e => e.key === 'Escape' && (openModals().length > 0 || menuOpen() || !!rec || !!placing || !!pathMode || focusPick || !!paintPick || !!looking || (canKey ? canKey(e) : false));
   tourHandle = runTour({ stops, ui: ui || TOUR_COPY.ui, interactive: !!interactive, light: !!light, canKey: appCanEsc, paused: () => openModals().length > 0, clear: () => playing, onEnd: reason => { tourHandle = null; tourBox = false; if (!light && (words || tab !== pref('rightTab'))) ask.ui.setTab(words ? 'words' : tab); requestRender(); if (onEnd) onEnd(reason); } });
@@ -14554,11 +14721,11 @@ const BASIC_STOPS = [
   ['b-panel', '#right'],
   ['b-timeline', '#tlBody'],
   ['b-file', '#bFile'],
-  ['b-gear', ['#bAdv', '#bMenu']],
+  ['b-gear', platform.kind === 'desktop' ? ['#bAdv', '#bMenu'] : ['#bAdv', '#bHelp', '#bMenu']],
   ['b-bye', null],
 ];
 /* The hands-on tour is switched off for now (Ali, 2026-11-24: it needs more work). Its code and tests stay; every way a user could start it is hidden
-   (first-run button, gear menu item, Quick start button; the desktop Help item is hidden in electron/main.cjs). Turn it back on with the hidden pref
+   (first-run button, Help menu item, Quick start button; the desktop Help item is hidden in electron/main.cjs). Turn it back on with the hidden pref
    handsTour = true, or HANDS_TOUR_DEFAULT below. While it is off, the copy that talks about two tours uses its one-tour wording (textSolo / bodySolo). */
 const HANDS_TOUR_DEFAULT = false;
 const handsTourOn = () => !!getPref('handsTour', HANDS_TOUR_DEFAULT);
@@ -14723,7 +14890,7 @@ const SHOW_ME = {
   },
   move: () => { if (isStill()) setStill(false); goStep('frame'); if (boxOffers()) return inBox(['camera'], 'move'); return revealing(() => $('#right .movegrid')); },
   lens: () => { goStep('frame'); setPref('camTab', 'lens'); propsDirty = true; return revealing(() => $('#right [data-role=lens]')); },
-  weather: () => { goStep('build'); select(null); return revealing(() => $('#right .wxstrip')); },
+  weather: () => { if (currentStep() !== 'build') goStep('build'); return revealing(() => $('#right .wxstrip')); },
   picture: () => isStill() ? ['#cbTake', '#stripTake'] : '#modeSeg [data-mode=still]',
   export: () => { if (isStill()) setStill(false); goStep('export'); return revealing(() => $('#xoAI')); },
   /* the web File button; the Windows app opens its own File menu instead (no pointer) */
@@ -14754,6 +14921,8 @@ function showMe(kind) {
 function wireTourDialogs() {
   const H = TOUR_COPY.helpPage, W = TOUR_COPY.howTo, S = TOUR_COPY.start;
   $('#helpTourLead').textContent = H.lead; $('#helpTourQuick').textContent = H.quick; $('#helpTourHands').textContent = H.hands;
+  $('#helpDemo').hidden = platform.kind !== 'desktop';
+  $('#helpDemo').onclick = () => { closeModal($('#mHelp')); openDemo(); };
   $('#helpTourQuick').onclick = () => tourFromDialog('mHelp', 'basic');
   $('#helpTourHands').onclick = () => tourFromDialog('mHelp', 'hands');
   $('#htHow').textContent = W.tab;
@@ -17076,16 +17245,17 @@ function aiCommitNow() {
 /* The box under the picture and the Words tab (src/ask-ui.js, approved 2026-12-18: docs/mockups/ask-box/merge-2.png). src/ask.js reads the
    sentence into steps; askStep runs each with the assistant's own checked actions (aiEngine: no AI, no network), askPreview tries them and puts
    the scene back (the pale figure and the dashed lines), askRun does them for real as one undo step. */
-function askOn() { return pref('askBox') !== false && !isStill() && !practicing && looking === null; }
+let onceBox = false;
+function askOn() { return (onceBox || pref('askBox') !== false) && !isStill() && !practicing && looking === null; }
 function askTabsOn() { return askOn() && selected !== 'export'; }
 /* the room the box takes is kept while it steps aside for placing, a path or a recording: the camera picture never jumps or changes size under the pointer */
 function askRoomOn() { return askTabsOn() && !!ask.ui && !exporting && !(tourActive() && !pointerOnly() && !tourBox); }
 const barRoomOn = () => askRoomOn() || lineOn(); /* the box, or the camera path's bar in its place: the corner picture and the hint go to the top */
 function askBoxOn() { return askRoomOn() && !placing && !pathMode && !rec && !lineOn(); }
-function askSettings() { if (ask.ui && askTabsOn() && pref('rightTab') !== 'settings') ask.ui.setTab('settings'); }
+function askSettings() { if (ask.ui && (sceneTab || (askTabsOn() && pref('rightTab') !== 'settings'))) ask.ui.setTab('settings'); }
 function askTick() {
   if (!ask.ui) return;
-  const line = lineOn(), up = askBoxOn() || line, tabs = askTabsOn(), room = barRoomOn(), app = $('#app'); /* the camera path's bar stands where the box does */
+  const line = lineOn(), up = askBoxOn() || line, tabs = askTabsOn() || !!panelSubject(), room = barRoomOn(), app = $('#app'); /* the camera path's bar stands where the box does */
   if (app.classList.contains('askroom') !== room) { app.classList.toggle('askroom', room); requestRender(); }
   if (app.classList.contains('askup') !== up) { app.classList.toggle('askup', up); requestRender(); }
   { const hh = vpEl.clientHeight, m = view === 'camera' || splitOn() ? Math.round(clamp(hh * 0.42, 150, ASK_LIST())) + 'px' : ''; if (ask.max !== m) { ask.max = m; ask.ui.box.style.setProperty('--askmax', m || null); } } /* beside the camera picture the open list leaves it room, and scrolls */
@@ -17152,14 +17322,18 @@ function askInside(o) {
   const l = o.acts || [], a = l[l.length - 1]; if (!a) return o.opts.seated && carriesRiders(getObj(o.opts.seated)) ? { id: o.opts.seated, t: 0 } : null;
   return sitPose(a.pose) && a.at && carriesRiders(getObj(a.at.on)) ? { id: a.at.on, t: a.start ? 0 : a.t + askTakes({ id: o.id, t: a.t }) } : null;
 }
+function selectedPair() {
+  return selIds.length === 2 && selIds.every(id => { const o = getObj(id); return o && o.visible !== false && o.type === 'person'; }) ? selIds.slice() : [];
+}
 function askCtx() {
   const once = f => { const m = new Map(); return (...a) => { const k = a.join('|'); if (!m.has(k)) m.set(k, f(...a)); return m.get(k); }; }; /* (the choices ask the same distances over and over) */
   const size = once(id => { const v = views.get(id), o = getObj(id); if (!v) return null; if (AI_ON_A_POLE.has(o.type)) { const F = aiFootprint(o), p = shownObj(o, 0).p, c = Math.abs(Math.cos(F.yaw * D2R)), s = Math.abs(Math.sin(F.yaw * D2R)), x = F.hw * c + F.hd * s, z = F.hw * s + F.hd * c, X = F.c[0] - p[0], Z = F.c[1] - p[2]; return [X - x, X + x, Z - z, Z + z]; } /* (a tree by its foot, as the walk measures it) */ const b = new THREE.Box3().setFromObject(v.group), g = v.group.getWorldPosition(new THREE.Vector3()); return b.isEmpty() ? null : [b.min.x - g.x, b.max.x - g.x, b.min.z - g.z, b.max.z - g.z]; });
   const dist = quick => (a, b, t, which) => { const A = getObj(a), B = getObj(b); if (!A || !B) return 99; const s = A.type === 'person' && seatsOf(B).length ? (which && seatOn(B, A, t, which)) || askSeats(A, t, B, Infinity, quick)[0] : null; if (s) return s.d; const p = shownObj(A, t).p, q = shownObj(B, t).p, z = B.type === 'person' ? null : size(B.id); if (!z) return Math.hypot(p[0] - q[0], p[2] - q[2]);
       return 0.6 + Math.hypot(Math.max(0, z[0] + q[0] - p[0], p[0] - z[1] - q[0]), Math.max(0, z[2] + q[2] - p[2], p[2] - z[3] - q[2])); }; /* (near: for the search, which asks about everybody and every seat before one is picked) */
-  const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), tk: treeKind(o) || animalKind(o), animal: animalKind(o) ? { walk: beastPace(o, 'walk'), run: beastPace(o, 'run'), gallops: animalKind(o) === 'horse', sits: animalPoseAt(o, lastT()) === 'sit' } : null, seat: seatsOf(o).length > 0, wheel: driverSeat(o) >= 0, inside: o.type === 'person' ? askInside(o) : null,
-    seated: o.type === 'person' && !!o.opts.seated, locked: !!o.locked, acts: (o.acts || []).filter(a => a.t > 0.05 && !a.start).map(a => a.t + (a.at && carriesRiders(getObj(a.at.on)) ? Math.max(0, askTakes({ id: o.id, t: a.t }) - 1) : 0)), path: askMoves(o) ? { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t } : null, last: askLast(o), boards: isVehicle(o) ? askBoards(o) : [] }));
-  return { items, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] === 'empty' && (state.objects.length > 0 || state.camera.keys.length > 0)), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')] /* (the empty stage only where there is something to clear; before the shots, so the box doesn't cut it off) */, path: state.camera.keys.length > 1 && !isStill(), half: frameHalf(), was: (oldMoveName(state.camera) || 'the move'), times: hasTimes(), shots: state.shots ? state.shots.length : 1, sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
+  const items = state.objects.filter(o => o.visible !== false && o.type !== 'image').map(o => ({ id: o.id, name: o.name, type: o.type, kind: kindLabel(o), person: o.type === 'person', body: o.opts.body || 'man', vehicle: isVehicle(o), vk: vehicleKind(o), tk: treeKind(o) || animalKind(o), animal: animalKind(o) ? { walk: beastPace(o, 'walk'), run: beastPace(o, 'run'), gallops: animalKind(o) === 'horse', sits: animalPoseAt(o, lastT()) === 'sit' } : null, seat: seatsOf(o).length > 0, wheel: driverSeat(o) >= 0,
+    driver: isVehicle(o) && persons().some(p => ((p.opts.seated === o.id || p.parent === o.id) && seatBase(p.opts.pose) === 'drive') || (p.acts || []).some(a => a.at?.on === o.id && seatBase(a.pose) === 'drive')), inside: o.type === 'person' ? askInside(o) : null,
+    busy: !!(o.keys.length || o.acts?.length || o.parent), seated: o.type === 'person' && !!o.opts.seated, locked: !!o.locked, acts: (o.acts || []).filter(a => a.t > 0.05 && !a.start).map(a => a.t + (a.at && carriesRiders(getObj(a.at.on)) ? Math.max(0, askTakes({ id: o.id, t: a.t }) - 1) : 0)), path: askMoves(o) ? { t0: o.keys[0].t, t1: o.keys[o.keys.length - 1].t } : null, last: askLast(o), boards: isVehicle(o) ? askBoards(o) : [] }));
+  return { items, pair: selectedPair(), sizes: SIZES, sets: [...myTpls.map(t => [MY + t.id, t.name, t.about || '']), ...STARTERS.filter(s => s[0] === 'empty' && (state.objects.length > 0 || state.camera.keys.length > 0)), ...STARTERS.filter(s => s[0] !== 'empty' && s[0] !== 'marks')] /* (the empty stage only where there is something to clear; before the shots, so the box doesn't cut it off) */, path: state.camera.keys.length > 1 && !isStill(), half: frameHalf(), was: (oldMoveName(state.camera) || 'the move'), times: hasTimes(), shots: state.shots ? state.shots.length : 1, sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), end: lastT(), T, fps: state.settings.fps, pic: view === 'camera', types: offeredTypes(), kinds: Object.entries(VEHICLE_KINDS).map(([k, v]) => ({ k, label: v.label, type: v.type })),
     dist: once(dist()), near: once(dist(true)), /* to its outline, plus the 0.6 m they stop short of it */
     gets: once((id, seat, t, which) => { const o = getObj(id), x = getObj(seat), s = o && x && carriesRiders(x) && seatOn(x, o, t, which); return s && s.by ? s.by[2] : 0; }), /* seconds it takes to get into that vehicle */ rises: once((id, t) => { const o = getObj(id); return o && o.type === 'person' ? askRise(o, t) : 0; }),
     reach: once((id, x, z, t) => { const o = getObj(id); if (!o) return 99; const p = shownObj(o, t).p; return Math.hypot(p[0] - x, p[2] - z); }), /* metres to a spot on the floor */
@@ -17252,14 +17426,97 @@ function askAboard(o, t) {
   const w = evalObj(o, 0), act = { t: r4(f), pose: o.opts.pose, start: true }; o.parent = null; o.keys = []; o.opts.seated = null; o.opts.pose = 'stand'; o.base = { p: w.p.map(r4), r: [0, r4(w.r[1]), 0], s: w.s.map(r4) };
   act.at = { p: o.base.p.slice(), yaw: o.base.r[1], on: x.id, seat: seatIn(x, w, 0) }; setActs(o, [act, ...(o.acts || []).filter(a => a.t > 1.5 * f)]); const b = seatLeft(o, act, 0); if (b) o.base.p = b.p.map(r4);
 }
+/* These are compositions of existing actions. Both the trial and Do it run them on the same clock. */
+function askPair(s) {
+  const pair = s.ids.map(getObj), [a, b] = pair;
+  if (pair.some(o => !o || o.locked || o.type !== 'person')) throw askShort('Select two unlocked people.');
+  const walk = s.mode === 'walk' || s.op === 'together', talk = s.op === 'dialogue';
+  const t0 = Math.max(...pair.map(askLast)), t1 = snapT(Math.min(lastT(), t0 + 2.5));
+  if (walk && t1 - t0 < 0.5) throw askShort('Make the shot longer for the walk.', Math.ceil(t0 + 3));
+  if (!walk && pair.some(o => askMoves(o) || o.acts?.length)) throw askShort('For a conversation during a move, choose Talk to for each person at that time.');
+  /* Walk a common heading, keeping each person on their own side as they draw together. */
+  let ends;
+  if (walk && talk) {
+    const [p, q] = pair.map(o => new THREE.Vector3().fromArray(shownObj(o, t0).p));
+    const cam = evalCam(t0), fwd = new THREE.Vector3(cam.tg[0] - cam.p[0], 0, cam.tg[2] - cam.p[2]).normalize();
+    if (!fwd.lengthSq()) fwd.set(0, 0, -1);
+    const across = new THREE.Vector3(-fwd.z, 0, fwd.x), side = Math.sign(across.dot(p.clone().sub(q))) || 1;
+    const mid = p.clone().lerp(q, 0.5).addScaledVector(fwd, Math.min(3, 1.4 * (t1 - t0)));
+    ends = [side, -side].map(d => [mid.x + d * 0.55 * across.x, mid.z + d * 0.55 * across.z]);
+  }
+  for (const [j, o] of pair.entries()) {
+    const other = pair[1 - j];
+    if (walk) {
+      askStep({ op: 'walk', id: o.id, spot: ends?.[j], dir: s.dir || 'away', m: Math.min(3, 1.4 * (t1 - t0)), t0, t1 });
+      if (talk) { aiEngineCore.touch(); aiPoseAt(o, comboKey('walk', 'talk'), t0); o.opts.lookAt = other.id; }
+      continue;
+    }
+    if (s.mode === 'sit' && !o.opts.seated) {
+      const seat = askSeats(o, 0).find(q => !isVehicle(q.o));
+      if (!seat) throw askShort('Add a free chair for ' + o.name + '.');
+      askCall('seat_person', { person: o.id, on: seat.o.id, pose: 'sit' });
+    }
+    if (s.mode === 'stand') askStep({ op: 'pose', id: o.id, pose: 'stand', t: 0 });
+    askStep({ op: 'pose', id: o.id, pose: 'talk', t: 0 });
+    askStep({ op: 'face', id: o.id, at: other.id, eyes: !!o.opts.seated });
+  }
+  if (!talk) return;
+  syncScene(); applyAll(T);
+  const face = s.camera === 'first' ? b : a, near = face === b ? a : b, two = ['two', 'all'].includes(s.camera);
+  askStep({ op: 'size', id: face.id, size: two ? 'two' : 'ots', over: near.id, where: s.where });
+  if (s.camera === 'all') {
+    ensureShots(); syncShot();
+    const cur = activeShot(), cam = evalCam(frameTime(s.where));
+    for (const [face, near] of [[b, a], [a, b]]) {
+      const q = planShot('ots', face.id, cam.f, cam.p, { over: near.id, keepSide: true });
+      if (q.err) throw new Error(q.err);
+      insertAngle(q, state.shots.indexOf(cur) + (face === b ? 1 : 2));
+    }
+  }
+}
+/* The entry is a new path from outside the shot. Use picture right, even in the editor. */
+function askEntrance(o, s) {
+  if (o.keys.length || o.acts?.length || o.parent) throw askShort('Choose someone without a path, timed actions or a ride for the entrance.');
+  const cam = evalCam(0), eye = new THREE.Vector3().fromArray(cam.p), forward = new THREE.Vector3().fromArray(cam.tg).sub(eye).normalize();
+  const right = new THREE.Vector3(-forward.z, 0, forward.x).normalize();
+  if (!right.lengthSq()) throw askShort('Tilt the camera away from straight down first.');
+  const target = s.end[0] === '#' ? getObj(s.end.slice(1)) : null, seat = s.end.startsWith('seat:') && getObj(s.end.slice(5));
+  const end = new THREE.Vector3().fromArray(shownObj(target || seat || o, lastT()).p);
+  if (target) end.addScaledVector(right, s.side === 'right' ? 0.95 : -0.95);
+  if (s.end.startsWith('at:')) { const [x,z] = s.end.slice(3).split(',').map(Number); end.x = x; end.z = z; }
+  const centre = end.clone().sub(eye), depth = Math.max(0, centre.dot(forward)), side = s.side === 'right' ? 1 : -1;
+  const start = end.clone().addScaledVector(right, side * ((depth + 2) * 18 * Math.min(1, arOf(state.settings.aspect)) / cam.f + 0.75) - centre.dot(right));
+  if (s.side === 'behind') start.copy(eye).addScaledVector(forward, -1);
+  const t = snapT(Math.min(lastT() - (seat ? 0.45 : 0), Math.max(0.8, Math.hypot(start.x - end.x, start.z - end.z) / 1.4)));
+  if (t < 0.35) throw askShort('Make the shot longer for the entrance.', 3);
+  aiEngineCore.touch(); leaveSeat(o); o.base.p = [start.x, 0, start.z].map(r4); o.opts.pose = 'stand';
+  if (seat) askStep({ op: 'sit', id: o.id, on: seat.id, go: 0, t });
+  else askStep({ op: 'walk', id: o.id, spot: [end.x, end.z], t0: 0, t1: t });
+}
+function insertAngle(q, index) {
+  const camera = clone(state.camera); focusStays(camera, T);
+  camera.keys = []; camera.base = { ...clone(evalCamRaw(T)), p: q.p.map(r4), tg: q.tg.map(r4) };
+  camera.lookAtId = null; camera.follow = false; camera.mount = null; delete camera.mountSpot; delete camera.move;
+  const shot = { id: uid(), name: newShotName(), camera, duration: state.settings.duration, plate: plateCopy(state.plate) };
+  state.shots.splice(index, 0, shot); return shot;
+}
 function askStep(s) {
   const o = s.id ? getObj(s.id) : null; if (s.id && !o) throw new Error('That item is gone.');
   if (o && o.locked && !['cam', 'size', 'follow', 'keep', 'pov', 'blur'].includes(s.op)) throw new Error(o.name + ' is locked. Unlock it first (Ctrl+L).');
   if (o && s.op === 'walk' && o.opts.seated) { const x = askIn(o, s.t0 + 0.002), d = x ? x.lo - s.t0 : 0; if (d > 0.001) s = { ...s, t0: s.t0 + d, t1: s.t1 + d }; } /* in a vehicle all shot: they are seen in it first, then get out */
   if (o && (s.op === 'walk' || (s.op === 'pose' && !inSeat(o, s.pose, snapT(s.t))))) askAboard(o, s.op === 'walk' ? s.t0 : s.t);
   switch (s.op) {
-    case 'walk': return askWalk(o, s);
-        case 'sit': {
+    case 'together': case 'dialogue': return askPair(s);
+    case 'enter': return askEntrance(o, s);
+    case 'walk':
+      if (s.driver) {
+        const p = getObj(s.driver);
+        if (!p || p.locked || p.type !== 'person') throw askShort('Choose an available driver.');
+        if (p.keys.length || p.acts?.length) throw askShort('This driver already has actions. Use Get in to choose when they board.');
+        askCall('seat_person', { person: p.id, on: o.id, pose: 'drive' });
+      }
+      return askWalk(o, s);
+    case 'sit': {
       const item = getObj(s.on), here = s.swap && s.t != null && (o.acts || []).find(a => a.at && a.at.on === s.on && a.at.seat && Math.abs(a.t - s.t) < 0.03), free = item && seatOn(item, o, s.t, s.seat); if (!item) throw new Error('That seat is gone.'); if (!free) throw new Error(s.seat === 'driver' ? 'Somebody else is at the wheel of ' + item.name + ' then.' : s.seat ? 'Every passenger seat in ' + item.name + ' is taken.' : 'Every seat on ' + item.name + ' is taken.');
       const pose = atWheel(free) ? 'drive' : 'sit';
       if (here) { /* the same vehicle, another seat (Words): only the seat changes; the walk, the time and what comes after stay */
@@ -17329,7 +17586,7 @@ function askStep(s) {
     case 'still': aiEngineCore.touch(); ask.said = stayStill(); return; /* the picture at the playhead, held; still is still: no shake, no drift */
     case 'size': {
       if (!s.where) return askCall('set_camera', { shot_size: s.size, person: o.id, ...(s.over ? { over: s.over } : {}) });
-      const old = oldMoveName(state.camera), q = planShotAt(s.size, o.id, s.where, s.over); if (q.err) throw askShort(q.err + '.');
+      const old = oldMoveName(state.camera), q = planShotAt(s.size, o.id, s.where, s.over, s.pairSize); if (q.err) throw askShort(q.err + '.');
       aiEngineCore.touch(); frameIn(s.where, q); ask.said = (s.where === 'whole' && old ? 'It replaced ' + (MOVES.some(m => m[2] === old) ? old : 'the move') + '.' : '') + (s.where === 'whole' ? keptSaid() : '') + frameKept(o.id); return;
     }
     case 'follow': case 'keep': if (state.camera.mount) askCall('mount_camera', { on: 'none' }); return askCall('set_camera', { look_at: o.id, follow: s.op === 'follow' });
@@ -17340,6 +17597,7 @@ function askStep(s) {
     case 'weather': return askCall('set_scene', { weather: s.fall, ...(s.fall === 'dry' ? {} : { weather_strength: s.amount }) });
     case 'wind': return askCall('set_scene', { wind: s.wind });
     case 'set': { const b = starterBuilt(s.kind); if (viewHold) { for (const v of views.values()) scene.remove(v.group); views.clear(); } /* figures of its own: a template of this very project has the same ids, and the real ones must not change (askTrial puts them back) */ for (const [id, a] of Object.entries(b.assets)) if (!assets[id]) { assets[id] = a; picAssetRev++; } for (const k of Object.keys(state)) delete state[k]; Object.assign(state, b.state); editRev++; return; } /* the preview only: askRun opens it as a new scene (startFrom) */
+    case 'resolution': return askCall('set_scene', { export_size: s.px });
     case 'length': { const v = r4(clamp(s.s, 1, 120)); if (isFinite(v) && s.fit) ask.scaled = retimeShot(v); else if (isFinite(v)) setLengthOnly(v); return askCall('set_scene', { duration: s.s }); } /* fit: what is in the shot is stretched to the new length; else it keeps its time (the Length question's two answers) */
   }
   throw new Error('Not something the box can do.');
@@ -17348,7 +17606,7 @@ const askBusy = () => aiAnswering() ? 'The assistant is building. Wait for it to
 /* the engine's reasons are written for the assistant: the person gets one about the scene as it is, else a plain line */
 function askWhy(x) {
   const m = String(x && x.message || ''); if (x && x.plain) return m;
-  if (/At most 40 points/.test(m)) return 'This walk has too many points to add to from here. Shorten it in the Settings tab first.';
+  if (/At most 40 points/.test(m)) return 'This walk has too many points to add to from here. Open Move & face on their tab and shorten it first.';
   return /^(?:Every seat|That item|That seat|.* is locked|.* is on the move)/.test(m) ? m.split(/(?<=[a-z)]\.)\s(?=Nothing)/)[0] : /shot length|shot ends|between 0/.test(m) ? "That doesn't fit in the shot. Make the shot longer, or give an earlier time." : "That can't be done from here.";
 }
 /* The preview is the planned shot itself: a copy of the scene with the sentence done in it (ask.cur), and one clock (ask.play). The camera picture draws
@@ -17507,7 +17765,7 @@ function askPreview(m, opt = {}) {
   askGhostClear(true);
   if (m.full) { const who = getObj((askAct(m) || {}).id), n = Math.min(120, Math.max(Math.ceil(m.full.last + m.full.need + 0.4), Math.floor(state.settings.duration) + 1)); /* no room after the last thing they do: said, not done from 0 over what is there */
     return { why: 'The shot is full. Make it longer, or ' + (m.full.walk ? 'replace the ' + (who && isVehicle(who) ? 'drive' : 'walk') : 'pick a time') + '.', longer: n > state.settings.duration ? n : null, lines: askLines() }; }
-  const op = k => m.steps.find(s => k.includes(s.op)), cam = op(['cam', 'size', 'follow', 'keep', 'pov', 'still', 'shake', 'blur']), set = op(['set']), env = op(['env', 'weather', 'wind', 'set']), act = askAct(m), was = new Map(state.objects.map(o => [o.id, JSON.stringify(o)]));
+  const op = k => m.steps.find(s => k.includes(s.op)), cam = op(['dialogue', 'cam', 'size', 'follow', 'keep', 'pov', 'still', 'shake', 'blur']), set = op(['set']), env = op(['env', 'weather', 'wind', 'set']), act = askAct(m), was = new Map(state.objects.map(o => [o.id, JSON.stringify(o)]));
   let out = null, span = null;
   const who = act && getObj(act.id), pre = who && who.type === 'person' ? { last: askLast(who), ran: act.op === 'sit' && act.t != null && gaitKind(poseAt(who, act.t - 0.05)) === 'run', rise: (askIn(who, act.op === 'walk' ? act.t0 + 0.002 : act.t || 0) || {}).rise || 0 } : null, out0 = pre && act.op === 'pose' && act.pose !== 'stand' ? seatBase(poseAt(who, snapT(act.t))) : null, ups = out0 && !inSeat(who, act.pose, snapT(act.t)) ? who.name + (out0 === 'sit' && !askInside(who) ? ' gets up' : isBike(bikeOf(who, act.t)) ? ' gets off' : ' gets out') + ' for this.' : null; /* (said before Do it: it can't be done sitting) */
   /* the shot length that would give a move of `need` seconds room after the last thing they do now; null when the shot is long enough already */
@@ -17515,6 +17773,7 @@ function askPreview(m, opt = {}) {
   const L = askTrial(() => {
     try { for (const s of m.steps) askStep(s); } catch (x) { out = { why: askWhy(x), longer: (x && x.longer) || null }; return null; }
     followSeats(); const late = followExits(); sealSeats(); syncScene(); applyAll(T); const changed = () => state.objects.filter(o => was.get(o.id) !== JSON.stringify(o));
+    if (op(['dialogue', 'together', 'enter'])) span = { t0: 0, t1: lastT() };
     if (set && (state.camera.keys.length || state.objects.some(o => o.keys.length))) span = { t0: 0, t1: lastT() };
     if (!playing && !cam && (!env || set) && groundOn()) solveGround(op(['remove', 'place', 'add', 'set']) ? null : new Set(changed().map(o => o.id))); /* at rest on what is under it, as after Do it */
     settleSpot(true);
@@ -17663,6 +17922,11 @@ function askRun(m) {
   if (end != null && !playing) setTime(snapT(end)); /* to where the new action ends: the result is on the screen, and the next thing starts from there */
   else if (ask.scaled !== 1 && !playing) setTime(clamp(snapT(now * ask.scaled), 0, lastT())); /* a new length: the playhead stays on the same moment of the action */
   if (first.op === 'cam' || first.op === 'follow') moveRuns++; if (first.where && histId[hi] !== step && !playing) setTime(frameTime(first.where)); /* to the end that was framed */
+  if (first.op === 'size' && first.size === 'ots') rememberAngle(first.id, first.over || nearestOther(getObj(first.id))?.id);
+  if (first.op === 'dialogue' && ['first', 'second'].includes(first.camera)) {
+    const j = first.camera === 'first' ? 0 : 1;
+    rememberAngle(first.ids[1 - j], first.ids[j]);
+  }
   const said = first.op === 'cam' ? moveSaid((MOVES.find(x => x[0] === first.preset) || [])[2], old, m.say, kept) : first.op === 'still' ? ask.said + (kept ? ' ' + kept : '') : m.say + (ask.said ? '. ' + ask.said.trim() : '');
   const lost = histId[hi] !== step && askLoses(m);
   if (histId[hi] === step) toast(askAlready(m), 4000);
@@ -17853,16 +18117,17 @@ function askRemove(l) {
   ask.grp = new THREE.Group(); ask.grp.visible = false; scene.add(ask.grp); /* shown by askDraw only */
   ask.mat = new THREE.MeshLambertMaterial({ color: '#ff9a3c', emissive: '#ff8a24', emissiveIntensity: 0.5, transparent: true }); ask.deep = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true }); ask.line = new THREE.LineDashedMaterial({ color: '#ff9a3c', dashSize: 0.18, gapSize: 0.12 });
   ask.ui = createAskUI({
-    boxOn: askBoxOn, tabsOn: askTabsOn, tab: () => pref('rightTab'), setTab: k => { setPref('rightTab', k); propsDirty = true; requestRender(); }, props: $('#props'),
+    finish: () => { onceBox = false; requestRender(); }, boxOn: askBoxOn, tabsOn: askTabsOn, panelSubject, tab: panelTab, setTab: k => { sceneTab = k === 'scene'; if (askTabsOn()) setPref('rightTab', k === 'words' ? 'words' : 'settings'); propsDirty = true; requestRender(); }, props: $('#props'),
     key: () => [editRev, hi, tplRev, state.shotId, selIds.join(), selected, state.settings.duration].join('|') + '#' + [view, playing ? '' : snapT(T)].join('|'), /* (after the #: the view, and the playhead, one of the times on offer; not followed while playing) */
     over: on => { ask.over = on; if (!on && ask.calm === 1) { ask.calm = ask.cur ? 0 : performance.now() + 500; setTimeout(requestRender, 520); } },
-    ctx: askCtx, at: askAt, find: askFind, subject: () => askSubject({ sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), items: state.objects.filter(o => o.visible !== false && o.type !== 'image') }), pick: id => { if (!selIds.includes(id)) select(id, 'single'); }, lines: askLines, preview: askPreview, play: askPlay, icon: k => (k.startsWith('i:') ? IC[k.slice(2) === 'man' ? 'person' : k.slice(2)] || IC.box : ASK_ICONS[k] || IC.box), pics: itemPicsFor, scenePics: scenePicsFor, run: askRun, undo: () => undo(),
+    ctx: askCtx, at: askAt, find: askFind, subject: () => askSubject({ pair: selectedPair(), multi: isMulti(), sel: selected === 'target' ? 'camera' : selected || (view === 'camera' ? 'camera' : null), items: state.objects.filter(o => o.visible !== false && o.type !== 'image') }), pick: id => { if (!selIds.includes(id)) select(id, 'single'); }, lines: askLines, preview: askPreview, play: askPlay, icon: k => (k.startsWith('i:') ? IC[k.slice(2) === 'man' ? 'person' : k.slice(2)] || IC.box : ASK_ICONS[k] || IC.box), pics: itemPicsFor, scenePics: scenePicsFor, run: askRun, undo: () => undo(),
     selected: () => (selected === 'camera' || selected === 'target' ? ['camera'] : selIds.length ? selIds : selected ? [selected] : []),
     select: (id, t) => { if (id === 'camera') select('camera'); else select(id, 'single'); setTime(clamp(snapT(t), 0, lastT())); requestRender(); },
     menu: (b, items) => { const r = b.getBoundingClientRect(); showMenu(r.left, r.bottom + 4, items, b); }, lineMenu: askLineMenu, retime: askRetime, remove: askRemove, escFree: () => !!ask.drag || openModals().length > 0 || !$('#ctxMenu').hidden && !!$('#ctxMenu').offsetParent,
     longer: askLonger,
     doc: () => platform.getDoc() + '|' + state.takeId, names: (ids, hot) => { if (hot === ask.hot && ids.length === ask.names.size && ids.every(i => ask.names.has(i))) return; ask.names = new Set(ids); ask.hot = hot; requestRender(); },
   });
+  canvas.addEventListener('click', () => ask.ui.fold());
   vpEl.append(ask.ui.box); $('#props').before(ask.ui.tabs, ask.ui.words);
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => { const n = ask.ui.box.offsetHeight; if (n && n !== ask.h) { ask.h = n; requestRender(); } }).observe(ask.ui.box); /* the camera picture ends above it; its last height is kept while it steps aside */
   ask.ui.box.hidden = ask.ui.tabs.hidden = ask.ui.words.hidden = true;
@@ -18435,7 +18700,6 @@ function syncTopUI() {
   $('#bLoop').classList.toggle('on', !!state.settings.loop);
   $('#bGrid').classList.toggle('on', !!state.settings.gridOn);
   $('#bPip').classList.toggle('on', pipOn);
-  $('#bSnapGrid').classList.toggle('on', snapOn);
   syncMode();
   drawGuides();
 }
@@ -18476,10 +18740,13 @@ function wire() {
   $('#bAdv').onclick = () => setSimple(!simple);
   if (platform.kind === 'desktop') { /* the Windows File menu does this job, and Help lives in the Windows menu bar */
     $('#bFile').style.display = 'none';
-    $('#bMenu').setAttribute('aria-label', 'Settings'); $('#bMenu').setAttribute('title', 'Settings');
+    $('#bHelp').hidden = true;
   }
   $$('[data-where]').forEach(e => { e.textContent = whereSaved(); });
-  menuButton($('#bFile'), fileMenuItems); menuButton($('#bMenu'), gearMenuItems); wireTakes(); wireStrip();
+  menuButton($('#bFile'), fileMenuItems); menuButton($('#bHelp'), helpMenuItems); $('#bMenu').onclick = () => openSettings();
+  $('#rightStrip').onclick = () => { peekLeft = false; peekRight = true; syncFold(); $('#rightClose').focus(); };
+  $('#rightClose').onclick = () => { peekRight = false; syncFold(); $('#rightStrip').focus(); };
+  menuButton($('#bViewMenu'), viewMenuItems); wireTakes(); wireStrip();
   scrubOn($('#rulerLane'), true); /* the time ruler moves the playhead too, like the track rows */
   $('#bTracks').onclick = () => { tracksMode = tracksOpen() ? 'closed' : 'open'; syncTracks(); uiDirty = true; requestRender(); };
   const pn = $('#projName');
@@ -18496,9 +18763,6 @@ function wire() {
   $('#cbCopy').onclick = copyOnScreen;
   $('#copySave').onclick = () => { closeModal($('#copySave')); if (copyBlob) savePreview(copyName || outName(momentWord(T)) + '.png', copyBlob); };
   $$('#vpRight [data-g]').forEach(b => b.onclick = () => setGizmoMode(b.dataset.g));
-  $('#bSnapGrid').onclick = () => { snapOn = !snapOn; updateGizmo(); syncTopUI(); };
-  $('#bFocus').onclick = focusSel; $('#bHome').onclick = resetView;
-  $('#bCamHere').onclick = camToEditorView; $('#bViewCam').onclick = editorViewToCam;
   $('#bPip').onclick = () => { pipOn = !pipOn; syncTopUI(); };
   $('#bSplit').onclick = () => { stopLooking(); setLayout(layout === 'split' ? 'single' : 'split'); };
   $('#bGrid').onclick = () => { state.settings.gridOn = !state.settings.gridOn; applyEnv(); changed(true, true); syncTopUI(); };
@@ -18640,6 +18904,9 @@ function wire() {
     if (rec || e.button !== 0 || gizmo.axis) return;
     if (ask.cur && ask.cur.set) return; /* a template is being previewed: the scene it would replace is not on the screen, so the drag only turns the view */
     aiming = askAim(e); if (aiming) { camGrab = null; if (camPane() && aiming.is) e.stopImmediatePropagation(); return; } /* the box asks who or what: a click picks it (on release), a drag turns the view; in the camera picture a hand that shakes a little on it must not move the shot */
+    /* A click in empty space mustn't discard an action waiting for Do it.
+       Path clicks, dragging a new item and choosing a target were handled above. */
+    if (ask.cur && !ask.cur.hover && !camPane() && !e.shiftKey && !e.ctrlKey && !e.altKey) { pdown = null; return; }
     /* in the camera picture a drag steers the shot camera; Shift-drag on an item moves the item instead (Shift-drag on empty picture
        still trucks the camera, a locked item too) */
     const camDrag = camPane();

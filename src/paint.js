@@ -201,6 +201,7 @@ export function paintTexture(img, an, targets, out) {
 
 /* a creator's material name as a label, or null when it says nothing ("Material.001", "mat_0", "_006_Cappy" stays "Cappy") */
 export function partName(name) {
+  if (/^#?(?:[a-f0-9]{6}|[a-f0-9]{8}|(?=[a-f0-9]*\d)[a-f0-9]{3,5})(?:\.\d+)?$/i.test(String(name || '').trim())) return null;
   let s = String(name || '').replace(/[._-]?\d+$/, '').replace(/^[\W_\d]+/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.-]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!s || s.length > 28 || /^(material|mat|default|lambert|phong|standard|surface|blinn|initial ?shading ?group|none|color|colour|texture|atlas|palette)\b/i.test(s)) return null;
   return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();

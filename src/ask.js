@@ -156,17 +156,26 @@ function personNode(ctx, o) {
       goNode(ctx, o, true, others),
       node('point', 'Point…', { tok: 'points', words: 'show finger at', lead: 'At what?', kids: () => [node('ahead', 'Straight ahead', timed(ctx, o, pose('point', 'points'), false, t => ctx.can(o.id, 'point', t))), ...others(0).map(x => item(x, { tok: 'at ' + x.name, ...timed(ctx, o, pose('point', 'points at ' + x.name, [{ op: 'face', id: o.id, at: x.id, eyes: true }]), false, t => ctx.can(o.id, 'point', t)) }))] }),
       ...POSES.map(([k, label, says, words]) => node(k, label, { tok: theirs(says, o.body), words, ...timed(ctx, o, pose(k, says), false, t => ctx.can(o.id, k, t)) })),
-      o.path && !o.seated ? standNode(ctx, o) : null, colourNode(o), bodyNode(o), deleteNode(o),
+      o.path && !o.seated ? standNode(ctx, o) : null, !o.busy && node('enter', 'Enter…', { icon: 'walk', tok: 'enters', words: 'entrance arrive' }), colourNode(o), bodyNode(o), deleteNode(o),
     ],
   });
 }
 const standNode = (ctx, o) => node('stand', o.seated ? 'Stand up' : 'Stop and stand', { tok: o.seated ? 'stands up' : 'stops and stands', words: 'stop wait still get up', ...timed(ctx, o, t => { const s = snap(ctx, t == null ? (o.seated ? 0 : Math.max(0.5, (o.path.t0 + o.path.t1) / 2)) : t); return { say: o.name + (o.seated ? ' stands ' : ' stops and stands ') + at(s), when: at(s), steps: [{ op: 'pose', id: o.id, pose: 'stand', t: s }] }; }) });
 const bodyNode = o => node('body', 'Change to…', { tok: 'becomes', words: 'swap body', lead: 'Who should it be?', kids: () => THINGS.filter(t => t[1] === 'person' && t[4] !== o.body).map(t => node(t[0], t[2][0].toUpperCase() + t[2].slice(1), { icon: 'i:' + t[4], tok: 'a ' + t[2], words: t[5], done: () => ({ say: 'Make ' + o.name + ' a ' + t[2], steps: [{ op: 'body', id: o.id, body: t[4] }] }) })) });
-function goNode(ctx, o, run, others) {
+function goNode(ctx, o, run, others, driver) {
+  if (o.vehicle && o.wheel && !o.driver && driver === undefined) {
+    const make = p => {
+      const n = goNode(ctx, o, false, others, p);
+      return p ? item(p, { ...n, k: '#' + p.id, label: p.name, tok: 'with ' + p.name + ' driving', icon: 'i:' + p.body, words: itemWords(p) })
+        : { ...n, k: 'nobody', label: 'Nobody', tok: 'without a driver', icon: 'drive', words: 'alone empty' };
+    };
+    return node('walk', 'Drive…', { tok: 'drives', icon: 'drive', words: 'go move drives', lead: 'Who is at the wheel?',
+      kids: () => [...ctx.items.filter(x => x.person && !x.locked && !x.busy).map(make), make(null)] });
+  }
   const verb = o.vehicle ? 'drives' : run ? (o.animal && o.animal.gallops ? 'gallops' : 'runs') : 'walks', speed = o.vehicle ? 8 : o.animal ? (run ? o.animal.run : o.animal.walk) : run ? 3.6 : 1.4, up = upAt(ctx, o);
   const go = (more, to, dist) => ((a, b) => {
     const next = afterOf(ctx, o), full = a == null && fullOf(ctx, o), t0 = snap(ctx, a == null ? (full ? Math.max(0, ctx.end - 0.5) : more.spot || dist(next) > 0.7 ? next : 0) : a), d = dist(t0), /* (full: shown where it would go, at the end, and not done) */ t1 = snap(ctx, Math.max(Math.min(t0 + 0.5, ctx.end), Math.min(b != null ? b : t0 + Math.max(o.animal ? 0.5 : 0.8, d / speed) + (ctx.rises ? ctx.rises(o.id, t0) : 0), ctx.end))), when = secs(t0) + ' to ' + secs(t1) + ' s';
-    return { say: o.name + up(t0) + ' ' + verb + ' ' + to + ', ' + when, when, steps: [{ op: 'walk', id: o.id, t0, t1, run, ...more }], ...(full ? fullFor(ctx, o, Math.max(0.8, d / speed) + (ctx.rises ? ctx.rises(o.id, t0) : 0)) : {}) };
+    return { say: o.name + (driver ? ' with ' + driver.name + ' driving' : '') + up(t0) + ' ' + verb + ' ' + to + ', ' + when, when, steps: [{ op: 'walk', id: o.id, t0, t1, run, ...(driver ? { driver: driver.id } : {}), ...more }], ...(full ? fullFor(ctx, o, Math.max(0.8, d / speed) + (ctx.rises ? ctx.rises(o.id, t0) : 0)) : {}) };
   });
   const far = o.vehicle ? 12 : o.animal && run ? Math.max(5, Math.round(speed * 1.5)) : run ? 5 : 3, dirs = [['camera', 'Towards the camera', 'closer'], ['away', 'Away from the camera', 'back'], ['left', 'To the left', ''], ['right', 'To the right', ''], ['ahead', 'Straight ahead', 'forward off']];
   return node(run ? 'run' : 'walk', o.vehicle ? 'Drive…' : run ? (o.animal && o.animal.gallops ? 'Gallop…' : 'Run…') : 'Walk…', {
@@ -209,18 +218,18 @@ function cameraNode(ctx) {
     tok: 'Camera', words: 'shot view', lead: 'What should it do?', kids: () => [
       ctx.path && node('editpath', 'Edit its path', { icon: 'i:editpath', words: 'change line curve route stops speed slow fast wait move', now: true, done: () => ({ say: 'Edit the camera path', steps: [{ op: 'app', cmd: 'editpath' }] }) }), /* (a move exists: changing it comes before starting over) */
       node('move', 'Move…', { tok: '', words: 'movement dolly', quiet: true, lead: 'How should it move?', kids: () => MOVES.map(([k, label, says, words]) => { const say = (p, s) => cam(says + p, [{ op: 'cam', preset: k, strength: s }]); return node(k, label, { tok: says, words, lead: 'How fast?', done: say('', 1), dyn: s => { const m = /^x:(\d+(?:\.\d+)?)$/.exec(s); return m && node(s, m[1] + '\u00d7 strength', { sub: true, tok: 'at ' + m[1] + '\u00d7 strength', done: say(' at ' + m[1] + '\u00d7 strength', +m[1]) }); }, kids: () => [['slow', 'Slow', 'slowly gentle gently', 0.6], ['normal', 'Normal', 'medium', 1], ['fast', 'Fast', 'quick quickly', 1.7]].map(p => node(p[0], p[1], { sub: true, tok: p[0] === 'normal' ? 'at normal speed' : p[0] === 'slow' ? 'slowly' : 'fast', words: p[2], done: say(p[0] === 'normal' ? '' : p[0] === 'slow' ? ' slowly' : ' fast', p[3]) })) }); }) }),
-      people.length && node('frame', 'Frame someone…', { icon: 'size', tok: '', words: 'size framing', quiet: true, lead: 'How close?', kids: () => SIZES.filter(s => s[0] !== 'two' && s[0] !== 'ots' || people.length > 1).map(([k, label, words]) => {
+      people.length && node('frame', 'Frame someone…', { icon: 'size', tok: '', words: 'size framing', quiet: true, lead: 'How close?', kids: () => [ ...(people.length === 2 ? [frameBoth(ctx, people)] : []), ...SIZES.filter(s => s[0] !== 'two' && s[0] !== 'ots' || people.length > 1).map(([k, label, words]) => {
         /* on a shot with a move: where in it (the end or the start, or the whole shot instead of the move); the half the playhead is in is picked */
         const where = make => (!ctx.path ? { done: make('') } : { done: make(ctx.half || 'end'), lead: 'Where does it belong?', kids: () => [['end', 'At the end of the move', 'finish arrive last'], ['start', 'At the start', 'beginning first'], ['whole', 'The whole shot', 'replace static']].map(([w, l, words]) => node('at:' + w, l, { icon: 'size', sub: true, tok: WHERE[w], words, done: make(w) })) });
         const steps = (p, x, w) => [{ op: 'size', size: k, id: p.id, ...(x ? { over: x.id } : {}), ...(w ? { where: w } : {}) }], at = w => (w ? ' ' + WHERE[w] : '');
         if (k === 'ots') { const over = (p, x) => where(w => () => ({ say: p.name + ' over ' + x.name + "'s shoulder" + at(w), steps: steps(p, x, w) })), others = p => people.filter(x => x !== p).sort((a, b) => ctx.dist(p.id, a.id, ctx.T) - ctx.dist(p.id, b.id, ctx.T));
           return node(k, label, { tok: 'shows the face of', words, lead: 'Whose face?', kids: () => people.map(p => { const l = others(p); return l.length === 1 ? item(p, { tok: p.name + ' over ' + l[0].name + "'s shoulder", ...over(p, l[0]) }) : item(p, { lead: 'Over whose shoulder?', kids: () => l.map(x => item(x, { tok: 'over ' + x.name + "'s shoulder", ...over(p, x) })) }); }) }); }
         const who = p => where(w => () => ({ say: label + ' of ' + p.name + at(w), steps: steps(p, null, w) }));
-        return node(k, label, { tok: label.toLowerCase() + ' of', words, lead: 'Of who?', done: people.length === 1 ? who(people[0]).done : null, kids: () => people.map(p => item(p, who(p))) }); }) }),
+        return node(k, label, { tok: label.toLowerCase() + ' of', words, lead: 'Of who?', done: people.length === 1 ? who(people[0]).done : null, kids: () => people.map(p => item(p, who(p))) }); })] }),
       goers.length && node('follow', 'Follow…', { tok: 'follows', words: 'track chase', lead: 'Who?', kids: () => goers.map(p => item(p, { done: cam('follows ' + p.name, [{ op: 'follow', id: p.id }]) })) }),
       ctx.items.length && node('keep', 'Keep in view…', { tok: 'keeps in view', words: 'look aim point', lead: 'Who or what?', kids: () => ctx.items.map(p => item(p, { done: cam('keeps ' + p.name + ' in view', [{ op: 'keep', id: p.id }]) })) }),
       people.length && node('pov', 'Point of view…', { tok: 'sees through the eyes of', words: 'pov see through eyes', lead: 'Whose?', kids: () => people.map(p => item(p, { done: cam('through ' + p.name + "'s eyes", [{ op: 'pov', id: p.id }]) })) }),
-      node('draw', ctx.path ? 'Draw a new path' : 'Draw its path', { icon: 'i:path', words: 'line curve route stops speed slow fast wait', now: true, done: () => ({ say: ctx.path ? 'Draw a new camera path' : 'Draw the camera path', steps: [{ op: 'app', cmd: 'campath' }] }) }),
+      node('draw', 'Draw its path', { icon: 'i:path', words: 'line curve route stops speed slow fast wait', now: true, done: () => ({ say: ctx.path ? 'Draw a new camera path' : 'Draw the camera path', steps: [{ op: 'app', cmd: 'campath' }] }) }),
       node('still', 'Stay still', { tok: 'stays still', words: 'static locked stop no move', done: cam('stays still', [{ op: 'still' }]) }), node('shake', 'Handheld', { words: 'shake shaky hand', done: cam('handheld', [{ op: 'shake' }]) }),
       node('blur', 'Blur background', { tok: 'blurs the background', words: 'bokeh focus depth field shallow', lead: 'Who stays sharp?', done: () => ({ say: 'Blur the background' + (people[0] ? ', ' + people[0].name + ' sharp' : ''), steps: [{ op: 'blur', id: people[0] ? people[0].id : null }] }), kids: () => (people.length > 1 ? people.map(p => item(p, { tok: 'with ' + p.name + ' sharp', done: () => ({ say: 'Blur the background, ' + p.name + ' sharp', steps: [{ op: 'blur', id: p.id }] }) })) : []) }),
     ],
@@ -250,7 +259,7 @@ function sceneNode(ctx) {
     node('keep', more(s) ? 'Add time at the end' : 'Cut the end off', { icon: 'length', tok: more(s) ? 'with time added at the end' : 'with the end cut off', words: 'keep timing', done: lenDone(s) }),
     node('fit', (more(s) ? 'Stretch ' : 'Squeeze ') + (ctx.shots > 1 ? 'the camera move' : 'everything'), { icon: 'length', tok: (more(s) ? 'stretching ' : 'squeezing ') + (ctx.shots > 1 ? 'the camera move' : 'everything'), words: 'fit slower faster', done: lenDone(s, true) })] } : {}) });
   const app = (cmd, label, words, typed) => node(cmd, label, { words, typed, now: true, done: () => ({ say: label, steps: [{ op: 'app', cmd }] }) });
-  return node('scene', 'Shot settings…', { tok: 'The shot', words: 'scene video project light length more', lead: 'What do you want to change?', kids: () => [
+  return node('scene', 'Length and size…', { tok: 'The shot', words: 'scene video project light length more settings', lead: 'What do you want to change?', kids: () => [
     node('light', 'Light…', { tok: 'is lit like', words: 'sky sun weather time look mood', quiet: true, lead: 'Like what?', kids: () => LIGHT.map(([k, label, words]) => node(k, label, { icon: k === 'day' ? 'light' : null, tok: label.toLowerCase(), short: k === 'day' ? label : label + ' light', words, done: () => ({ say: 'Light: ' + label.toLowerCase(), steps: [{ op: 'env', env: k }] }) })) }),
     node('weather', 'Weather…', { tok: 'has', words: 'sky storm', quiet: true, lead: 'What is it like?', kids: () => [
       ...WEATHER.map(([fall, amount, label, words]) => node(fall + Math.round(amount * 100), label, { icon: fall + (amount < 0.5 ? 1 : amount < 1 ? 2 : 3), tok: label.toLowerCase(), words, done: () => ({ say: 'Weather: ' + label.toLowerCase(), steps: [{ op: 'weather', fall, amount }] }) })),
@@ -258,17 +267,79 @@ function sceneNode(ctx) {
       ...[['breeze', 'Breeze', 'a breeze', 0.35, 'light wind windy'], ['wind', 'Strong wind', 'a strong wind', 0.65, 'windy'], ['gale', 'Gale', 'a gale', 1, 'strong wind windy storm'], ['calm', 'No wind', 'no wind', 0, 'stop calm still windless']].map(([k, label, tok, wind, words]) => node(k, label, { icon: k === 'calm' ? k : 'wind', tok, words, done: () => ({ say: wind ? 'Weather: ' + tok : label, steps: [{ op: 'wind', wind }] }) })),
     ] }),
     node('length', 'Length…', { tok: 'lasts', words: 'duration long longer shorter shot seconds', length: true, lead: 'How long?', kids: () => [5, 8, 10, 15].map(len), dyn: k => { const m = /^s:(\d+(?:\.\d+)?)$/.exec(k); return m ? len(Math.max(1, Math.min(120, +m[1]))) : null; } }),
+    ctx.sizes && node('resolution', 'Size…', { icon: 'size', tok: 'exports at', words: 'resolution dimensions', lead: 'How large?', kids: () =>
+      ctx.sizes.map(([px, label]) => node('px' + px, label.split(' ')[0], { icon: 'size', words: label, done: () => ({ say: 'Export at ' + label, steps: [{ op: 'resolution', px }] }) })) }),
     app('newshot', 'New shot', 'another second angle'), /* what has a button of its own on the screen is found by typing only */ app('play', 'Play', 'watch preview start', true), app('undo', 'Undo', 'back wrong mistake', true), app('redo', 'Redo', '', true), app('save', 'Save', 'project file', true), app('export', 'Export', 'render download mp4 video finish export for ai zip frame pack contact sheet', true),
   ] });
 }
 const subjectNode = (ctx, o) => (o.locked ? item(o, { none: o.name + ' is locked. Unlock it first (Ctrl+L).' }) : o.person ? personNode(ctx, o) : thingNode(ctx, o));
+/* Paired actions share the ordinary preview/commit transaction. The ids always come from
+   the selection, except for Frame both when there are just two people in the scene. */
+const pairOf = ctx => (ctx.pair || []).map(id => ctx.items.find(o => o.id === id && o.person)).filter(Boolean);
+function pairNode(ctx, ps) {
+  const [a, b] = ps, ids = ps.map(x => x.id);
+  const both = (say, steps) => () => ({ say: a.name + ' and ' + b.name + ' ' + say, steps });
+  const face = x => ps.map((p, j) => ({ op: 'face', eyes: true, id: p.id, at: x || ps[1 - j].id }));
+  const pose = k => ps.map(p => ({ op: 'pose', id: p.id, pose: k, t: 0 }));
+  return node('pair', '2 people', { tok: '2 people', lead: 'What should they do?', typed: true, kids: () => [
+    node('dialogue', 'Talk to each other', { icon: 'talk', words: 'conversation dialogue' }),
+    node('together', 'Walk together…', { icon: 'walk', tok: 'walk together', lead: 'Where to?', kids: () =>
+      [['left', 'To the left'], ['right', 'To the right'], ['camera', 'Towards the camera'], ['away', 'Away from the camera']].map(([dir, label]) =>
+        node(dir, label, { icon: 'walk', done: both('walk together ' + label.toLowerCase(), [{ op: 'together', ids, dir }]) })) }),
+    node('each', 'Look at each other', { icon: 'face', done: both('look at each other', face()) }),
+    node('face', 'Look at…', { lead: 'At who or what?', kids: () => [node('camera', 'The camera', { icon: 'i:camera', done: both('look at the camera', face('camera')) }),
+      ...ctx.items.filter(o => !ids.includes(o.id)).map(o => item(o, { done: both('look at ' + o.name, face(o.id)) }))] }),
+    frameBoth(ctx, ps),
+    node('stand', 'Stand up', { done: both('stand up', pose('stand')) }),
+    node('same', 'Same pose…', { icon: 'stand', lead: 'Which pose?', kids: () => [['wave', 'Wave'], ['talk', 'Talk'], ['point', 'Point'], ...POSES.slice(1)].map(([k, label]) => node(k, label, { done: both(label.toLowerCase(), pose(k)) })) })
+  ] });
+}
+function frameBoth(ctx, ps) {
+  const [a, b] = ps;
+  return node('both', 'Frame both', { icon: 'size', tok: 'frames ' + a.name + ' and ' + b.name, lead: 'How close?', kids: () =>
+    ['Wide', 'Medium', 'Close'].map(label => {
+      const size = label.toLowerCase(), done = where => () => ({ say: label + ' two-shot of ' + a.name + ' and ' + b.name,
+        steps: [{ op: 'size', size: 'two', id: a.id, over: b.id, pairSize: size, where }] });
+      return node(size, label, { icon: 'size', lead: ctx.path ? 'Where does it belong?' : '', done: done(ctx.path ? ctx.half : 'whole'),
+        kids: !ctx.path ? null : () => [['start', 'At the start'], ['end', 'At the end of the move'], ['whole', 'The whole shot']].map(([k, l]) => node(k, l, { icon: 'size', done: done(k) })) });
+    }) });
+}
+/* The rows are a single choice. Changing one keeps the others, including a spot clicked in the scene. */
+function actionRows(ctx, picks) {
+  const [root, action, one, two, three] = picks, pair = pairOf(ctx), people = ctx.items.filter(o => o.person);
+  const form = (who, verb, rows, say, steps) => ({ picks, tokens: [{ text: who, i: 0 }, { text: verb, i: 1 }], lead: '', options: [], rows, done: { say, steps } });
+  const row = (title, values, key, make) => [title, values.map(([v, text, spot]) => [text, make(v), key === v, spot])];
+  if (root === 'pair' && action === 'dialogue' && pair.length === 2) {
+    const [a, b] = pair, mode = one || (pair.every(p => p.seated) ? 'sit' : 'stand'), camera = two || 'two', where = ctx.path ? three || ctx.half : 'whole';
+    const who = a.name + ' and ' + b.name, verb = 'talk to each other ' + ({ stand: 'standing', sit: 'sitting', walk: 'walking' })[mode];
+    const to = (m, c, w) => [root, action, m, c, w];
+    return form(who, verb, [
+      row('They', [['stand', 'stand'], ['sit', 'sit'], ['walk', 'walk side by side']], mode, k => to(k, camera, where)),
+      row('Camera', [['two', 'Two-shot'], ['first', 'Over ' + a.name + "'s shoulder"], ['second', 'Over ' + b.name + "'s shoulder"], ['all', 'All three, as shots']], camera, k => to(mode, k, where)),
+      ...(ctx.path ? [row('Frame', [['start', 'At the start'], ['end', 'At the end'], ['whole', 'Replace the move']], where, k => to(mode, camera, k))] : [])
+    ], who + ' ' + verb, [{ op: 'dialogue', ids: [a.id, b.id], mode, camera, where }]);
+  }
+  const o = people.find(x => '#' + x.id === root);
+  if (o && action === 'enter' && !o.locked && !o.busy) {
+    const side = one || 'left', mates = people.filter(x => x !== o), seat = ctx.items.find(x => x.seat && !x.vehicle && ctx.free(o.id, x.id, ctx.end));
+    const ends = [...mates.map(x => ['#' + x.id, 'beside ' + x.name]), ...(seat ? [['seat:' + seat.id, 'on ' + seat.name]] : []),
+      ...(!mates.length && !seat ? [['here', 'here']] : []), ['spot', 'at a spot I click', o.id]];
+    const end = two && (/^at:/.test(two) || ends.some(x => x[0] === two)) ? two : ends[0][0];
+    return form(o.name, 'enters', [
+      row('From', [['left', '← left of the picture'], ['right', 'right of the picture →'], ['behind', 'behind the camera']], side, k => [root, action, k, end]),
+      row('Ends', ends, end.startsWith('at:') ? 'spot' : end, k => [root, action, side, k].slice(0, k === 'spot' ? 3 : 4))
+    ], o.name + ' enters', [{ op: 'enter', id: o.id, side, end }]);
+  }
+}
 function roots(ctx) {
-  const p = ctx.items.filter(o => o.person), rest = ctx.items.filter(o => !o.person).sort((a, b) => b.vehicle - a.vehicle), sets = ctx.sets.length ? [setsNode(ctx)] : [], big = ctx.items.length ? [cameraNode(ctx), addNode(ctx), ...sets, sceneNode(ctx)] : [...sets, addNode(ctx), cameraNode(ctx), sceneNode(ctx)]; /* an empty stage: a template or the first thing in it come first */
+  const rank = o => o.animal ? 0 : o.vehicle ? 1 : flat(o) || o.type === 'floor' ? 3 : 2;
+  const p = ctx.items.filter(o => o.person), rest = ctx.items.filter(o => !o.person).sort((a, b) => rank(a) - rank(b)), sets = ctx.sets.length ? [setsNode(ctx)] : [], big = ctx.items.length ? [cameraNode(ctx), addNode(ctx), ...sets, sceneNode(ctx)] : [...sets, addNode(ctx), cameraNode(ctx), sceneNode(ctx)]; /* an empty stage: a template or the first thing in it come first */
   for (const n of big) n.tool = ctx.items.length > 0; /* what is in the scene (people, vehicles, the rest), then the general tools: the box keeps these apart */
-  return [...p, ...rest].map(o => subjectNode(ctx, o)).concat(big);
+  const pair = pairOf(ctx);
+  return [...p, ...rest].map(o => subjectNode(ctx, o)).concat(big, pair.length === 2 ? [pairNode(ctx, pair)] : []);
 }
 /* the sentence starts with what is selected */
-export const askSubject = ctx => (ctx.sel === 'camera' ? ['camera'] : ctx.items.some(o => o.id === ctx.sel) ? ['#' + ctx.sel] : []);
+export const askSubject = ctx => ctx.pair?.length === 2 ? ['pair'] : ctx.multi ? [] : (ctx.sel === 'camera' ? ['camera'] : ctx.items.some(o => o.id === ctx.sel) ? ['#' + ctx.sel] : []);
 
 const step = (list, n, k) => list.find(x => x.k === k && !x.off) || (n && n.dyn ? n.dyn(k) : null);
 function follow(ctx, picks) {
@@ -280,6 +351,7 @@ function follow(ctx, picks) {
 }
 const option = (n, picks, label = n.label, icon = n.icon || n.k) => ({ label, picks, now: !!n.now, more: !n.done, hex: n.hex || null, del: !!n.del, tool: !!n.tool, pic: n.pic || null, icon, big: n.big || null, off: n.off || null });
 export function askAt(ctx, picks) {
+  if (picks[1] === 'dialogue' || picks[1] === 'enter') { const form = actionRows(ctx, picks); if (form) return form; }
   const { all, trail, n, keys: good } = follow(ctx, picks), list = n ? kidsOf(n) : all;
   const d = n && n.done ? n.done() : null;
   const ci = trail.findIndex(x => x.first), cab = ci >= 0 ? trail[ci] : null, seats = cab ? kidsOf(cab).map(x => ({ ...option(x, [...good.slice(0, ci + 1), x.k, ...good.slice(ci + 2)]), sel: x === trail[ci + 1] || x.k === good[ci + 1] })) : null, swap = seats && seats.find(x => !x.sel && !x.off); /* another seat keeps the time they picked */
