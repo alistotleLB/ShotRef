@@ -25,7 +25,7 @@ const el = (tag, props = {}, ...kids) => {
 const t1 = t => String(Math.round(t * 10) / 10);
 
 export function createAskUI(host) {
-  let exact = true, picks = [], now = null, opts = [], shown = null, timer = null, hoverT = null, lastKey = '', readKey = '', subject = null, at = 0, all = false, drag = null, editing = null, wordsKey = '', doc = '', over = null, down = [-99, -99], looked = 0, cost = 0, sees = '', filmT = null, hold = null, rest = ''; /* rest: "... and waves", typed with the sentence that is being done now: the next one; hold: the sentence that waits for a click on the floor */
+  let exact = true, picks = [], now = null, opts = [], shown = null, timer = null, hoverT = null, lastKey = '', readKey = '', subject = null, at = 0, all = false, drag = null, editing = null, wordsKey = '', doc = '', over = null, down = [-99, -99], looked = 0, cost = 0, sees = '', filmT = null, hold = null, held = null, rest = ''; /* rest: "... and waves", typed with the sentence that is being done now: the next one; hold: the sentence that waits for a click on the floor */
   const svg = (inner, cls) => { const s = el('span', { class: cls, 'aria-hidden': 'true' }); s.innerHTML = '<svg viewBox="0 0 24 24">' + inner + '</svg>'; return s; }; /* (only ever our own drawings) */
   const input = el('input', { id: 'askIn', type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'Search', 'aria-label': 'Search what you can do', role: 'combobox', 'aria-expanded': 'true', 'aria-autocomplete': 'list', 'aria-controls': 'askOpts' });
   const find = el('label', { id: 'askFind' }, svg('<path d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5L20 20"/>', 'ic'), input, el('kbd', { class: 'key', 'aria-hidden': 'true' }, '/'));
@@ -154,7 +154,7 @@ export function createAskUI(host) {
     if (!now || !now.done || doIt.disabled) return;
     if (host.key() !== readKey) { draw(false); return; }
     const d = now.done; if (shown === 'hover' || (real(d) && sees !== JSON.stringify(d.steps))) { look(); return; } /* something else is on the screen, or a time typed this moment: first show what this would do */
-    shown = null; clearTimeout(timer); clearTimeout(hoverT); hold = d.steps[0].op === 'path' ? picks.slice(0, -1) : null;
+    shown = null; clearTimeout(timer); clearTimeout(hoverT); hold = d.steps[0].op === 'path' ? picks.slice(0, -1) : null; held = null;
     const who = picks[0], then = hold ? '' : rest;
     if (host.run(d)) { /* the next sentence starts with the one this was about, and with what was typed after it (which waits while a spot is clicked) */
       if (!hold && who && who[0] === '#' && !d.steps.some(x => x.op === 'remove' || x.op === 'set' || x.op === 'add')) host.pick(who.slice(1)); subject = null; picks = []; if (!hold) rest = ''; expanded = !!then; input.value = then; if (!then && !hold) host.finish(); lastKey = ''; tick(); if (then) input.focus();
@@ -170,7 +170,7 @@ export function createAskUI(host) {
     if (form) for (const [label, choices] of form) {
       rows.append(el('div', { role: 'group', 'aria-label': label }, el('span', {}, label), ...choices.map(([text, to, on, spot]) =>
         el('button', { type: 'button', title: text, 'aria-pressed': String(!!on), onclick: e => {
-          if (spot) { hold = to; host.run({ steps: [{ op: 'path', id: spot, t0: 0 }] }); return; }
+          if (spot) { hold = to; held = picks; host.run({ steps: [{ op: 'path', id: spot, t0: 0, enter: true }] }); return; }
           set(to); if (!e.detail) rows.children[form.findIndex(x => x[0] === label)]?.querySelectorAll('button')[choices.findIndex(x => x[0] === text)]?.focus();
         } }, text))));
     }
@@ -270,11 +270,12 @@ export function createAskUI(host) {
   function paintStrip() {
     if (strip.hidden || !now || !now.when || !now.done) return;
     const w = times(), end = now.when.end, pct = t => Math.max(0, Math.min(100, t / end * 100)) + '%', key = l => l.t0 + '|' + l.t1 + '|' + wordsOf(l);
-    const lines = shown && shown.lines, txt = wordsOf, old = host.lines(), was = new Set(old.map(key)), had = new Set(old.filter(l => l.id === w.id).map(txt)), fresh = l => !was.has(key(l)) && (Math.abs(l.t0 - w.a) < 0.05 || !had.has(txt(l))), /* something she did already, only cut short, is not new */ mine = lines ? lines.filter(l => l.id === w.id) : [];
+    const lines = shown && shown.lines, txt = wordsOf, old = host.lines(), was = new Set(old.map(key)), had = new Set(old.map(l => l.id + txt(l))), fresh = l => !was.has(key(l)) && (Math.abs(l.t0 - w.a) < 0.05 || !had.has(l.id + txt(l))), /* something she did already, only cut short, is not new */ mineOf = id => (lines ? lines.filter(l => l.id === id) : []);
+    const ids = [...new Set(now.done.steps.filter(x => ['walk', 'sit', 'pose'].includes(x.op)).map(x => x.id))], two = ids.length > 1; /* two people at once: a row each, with their names */
     /* getting into or out of a vehicle takes its own time: its own block, cut out of the start of the line it belongs to */
-    const steps = ((shown && shown.boards) || []).filter(b => b.id === w.id && b.t1 - b.t0 > 0.05), stepOf = l => steps.find(b => Math.abs(b.t0 - l.t0) < 0.07 && b.t1 < l.t1 - 0.05), blk = (t0, t1, s, on) => el('span', { class: 'blk' + (on ? ' new' : ''), style: `left:${pct(t0)};width:calc(${pct(t1)} - ${pct(t0)} - 1px)`, title: s }, el('span', {}, s[0] ? cap(fits(s, t0, t1)) : ''));
+    const steps = ((shown && shown.boards) || []).filter(b => b.t1 - b.t0 > 0.05), stepOf = l => steps.find(b => b.id === l.id && Math.abs(b.t0 - l.t0) < 0.07 && b.t1 < l.t1 - 0.05), blk = (t0, t1, s, on) => el('span', { class: 'blk' + (on ? ' new' : ''), style: `left:${pct(t0)};width:calc(${pct(t1)} - ${pct(t0)} - 1px)`, title: s }, el('span', {}, s[0] ? cap(fits(s, t0, t1)) : ''));
     const fits = (s, t0, t1) => ((t1 - t0) / end * strip.clientWidth < s.length * 7 + 16 ? (/^(?:sits at the wheel of|drives) /.test(s) ? 'driver' : now.seats && /^(?:sits|rides) in /.test(s) ? 'passenger' : s) : s); /* a short stretch says only which seat; pointing at it says it all */
-    const blocks = mine.flatMap(l => { const s = l.parts.slice(1).map(p => p.text || p).join('').trim(), b = stepOf(l); return [...(b ? [blk(b.t0, b.t1, b.text, fresh(l))] : []), blk(b ? b.t1 : l.t0, !fresh(l) && l.t0 < w.a && mine.some(q => q.t0 === w.a && fresh(q)) ? Math.min(l.t1, w.a) : l.t1, s, fresh(l))]; });
+    const lane = (mine, row) => mine.flatMap(l => { const s = l.parts.slice(1).map(p => p.text || p).join('').trim(), b = stepOf(l); return [...(b ? [blk(b.t0, b.t1, b.text, fresh(l))] : []), blk(b ? b.t1 : l.t0, !fresh(l) && l.t0 < w.a && mine.some(q => q.t0 === w.a && fresh(q)) ? Math.min(l.t1, w.a) : l.t1, s, fresh(l))]; }).map((b, i) => { if (two) { const n = wordsOf({ parts: mine[0].parts.slice(0, 1) }); b.classList.add('row' + row); b.title = n + ' ' + b.title; if (!i) { const x = b.firstChild.textContent; b.firstChild.textContent = n + ' ' + x.slice(0, 1).toLowerCase() + x.slice(1); } } return b; }), blocks = ids.slice(0, 2).flatMap((id, i) => lane(mineOf(id), i));
     const grip = (t, which, label) => { const g = el('button', { type: 'button', class: 'grip', role: 'slider', 'data-g': which, 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': end, 'aria-valuenow': t1(t), 'aria-valuetext': t1(t) + ' seconds', style: 'left:' + pct(t) }, el('span', {}, t1(t) + ' s')); g.addEventListener('pointerdown', e => grab(e, which)); g.addEventListener('keydown', e => { const d = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]; if (!d) return; e.preventDefault(); e.stopPropagation(); nudge(which, d * (e.shiftKey ? 1 : 0.1)); }); return g; };
     const grips = [...(w.b != null ? [grip(w.b, 'b', w.sit ? cap(w.sit) + ' at' : 'Ends at')] : []), grip(w.a, 'a', w.sit ? 'Leaves at' : 'Starts at')], foc = document.activeElement && document.activeElement.dataset && strip.contains(document.activeElement) && document.activeElement.dataset.g;
     const wide = Math.max(1, strip.clientWidth - 16), gap = w.b != null ? (w.b - w.a) / end * wide : 999, one = gap < 64; /* close together: one label for both, and each handle beside its own time instead of over the other */
@@ -282,7 +283,7 @@ export function createAskUI(host) {
     if (one) grips.forEach(g => g.classList.add('mute'));
     const both = one ? el('span', { class: 'both', style: 'left:clamp(48px,' + pct((w.a + w.b) / 2) + ',calc(100% - 48px))' }, t1(w.a) + ' to ' + t1(w.b) + ' s') : null;
     const near = t => [w.a, w.b].some(x => x != null && Math.abs(x - t) / end * wide < (one ? 100 : 52)); /* a handle's own label takes the place of the end's */
-    strip.replaceChildren(el('span', { class: 'lim', hidden: near(0) || null }, '0 s'), el('span', { class: 'lim end', hidden: near(end) || null }, t1(end) + ' s'), el('div', { class: 'askbar' }, ...blocks, el('i', { class: 'now' }), both, ...grips));
+    strip.replaceChildren(el('span', { class: 'lim', hidden: near(0) || null }, '0 s'), el('span', { class: 'lim end', hidden: near(end) || null }, t1(end) + ' s'), el('div', { class: 'askbar' + (two ? ' two' : '') }, ...blocks, el('i', { class: 'now' }), both, ...grips));
     if (foc) { const g = strip.querySelector(`[data-g=${foc}]`); if (g) g.focus(); }
     if (shown && shown.film && filmT != null) cursor(filmT);
   }
@@ -317,7 +318,7 @@ export function createAskUI(host) {
     if (d && i >= 0) { e.preventDefault(); const x = b[i + d]; if (i + d < 0) keep(); else if (x && (Math.abs(d) < 2 || x.parentNode === b[i].parentNode)) x.focus(); }
   });
   box.addEventListener('keydown', e => { /* Delete, Space and the letters are the scene's shortcuts: not from in here */
-    if (e.ctrlKey || e.metaKey || e.altKey) return; e.stopPropagation(); if (e.target.tagName === 'INPUT') return;
+    if (box.hidden || e.ctrlKey || e.metaKey || e.altKey) return; /* (hidden while a spot is clicked, with the focus still on its last button: Esc is the click's then) */ e.stopPropagation(); if (e.target.tagName === 'INPUT') return;
     if (e.key === '/' && !find.hidden) { e.preventDefault(); expand(); input.focus(); return; }
     if (e.key === 'Backspace') { e.preventDefault(); if (picks.length) stepBack(); keep(); } else if (e.key === 'Escape') { e.preventDefault(); restart(); if (!moreActions.hidden) moreActions.focus(); }
   });
@@ -399,7 +400,7 @@ export function createAskUI(host) {
     /* the new thing was dragged in the picture: the sentence now says "here" */
     put: ([x, z, y], step) => { if (now && now.put) set([...now.put, 'at:' + [x, z, y == null ? '' : y].join() + (step.next ? '|' + step.next + '|' + step.side : '')], rest); },
     /* the click on the floor a sentence waited for ([x, z]; null: called off, so it stands where it was) */
-    spot: at => { const h = hold; hold = null; if (!h) return; set(at ? [...h, 'at:' + at.join()] : h, rest); },
+    spot: at => { const h = hold, was = held; hold = held = null; if (!h) return; set(at ? [...h, 'at:' + at.join()] : was || h, rest); }, /* (stopped without a click: an entrance keeps the end it had) */
     asks: () => (aims ? aims.asks : null), /* null: nothing in the scene can be picked now */ offer: id => (aims && aims.of.get(id)) || null, point, take,
     open: p => { subject = host.subject(); set(p || subject); }, /* starts the sentence there (Help's Show me), and the tile of a choice in it, if it shows */
     tile: k => { const b = btns()[opts.findIndex(o => o.picks && o.picks[o.picks.length - 1] === k)]; return b && !b.hidden && b.offsetParent ? b : null; },
