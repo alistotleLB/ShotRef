@@ -84,8 +84,8 @@ export function createSlides(host) {
     for (const [k, m] of made) m.node.classList.toggle('hidden', k !== id);
     $('#mSlidesT').textContent = S.title; $('#slText').textContent = S.text; $('#slNote').textContent = S.note || '';
     $('#slDots').replaceChildren(...list.map((k, n) => h('i', { class: n === at ? 'on' : '' }))); $('#slDots').setAttribute('aria-label', C.of(at + 1, list.length));
-    const b = $('#slBack'), n = $('#slNext'); if (!at && document.activeElement === b) n.focus(); b.classList.toggle('off', !at); b.disabled = !at;
-    n.textContent = !last ? C.next : first ? C.start : C.close; $('#slSkip').textContent = first ? C.skip : C.close; $('#slSkip').classList.toggle('off', !first && last);
+    const b = $('#slBack'), n = $('#slNext'), k = $('#slSkip'), off = !first && last; if ((!at && document.activeElement === b) || (off && document.activeElement === k)) n.focus(); b.classList.toggle('off', !at); b.disabled = !at;
+    n.textContent = !last ? C.next : first ? C.start : C.close; k.textContent = first ? C.skip : C.close; k.classList.toggle('off', off); k.disabled = off;
   }
   function open(isFirst = false) {
     first = !!isFirst; made.clear();

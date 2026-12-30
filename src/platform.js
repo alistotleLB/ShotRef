@@ -40,7 +40,7 @@
  *   openProject below do the browser's side, and name, mtime and handle move together (docs, cur)
  *   onOpenFile(cb)                           cb({ text, name, path, asked | n }): a file passed on launch, double-clicked or picked from Recent.
  *                                            Before it reads one a person asked for in Windows or picked in the Open dialog: cb({ asked }), so the
- *                                            page knows the order they were asked for in (main.js askOpen)
+ *                                            page knows the order they were asked for in (main.js askOpen); cb({ asked, failed: true }) when it could not be read
  *   Notes for the main process: do not give menu items the page's own shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O, Ctrl+N), or they fire twice
  *   (registerAccelerator:false keeps the label). Send 'close-request' on every close attempt; do not latch a "closing" flag.
  *   Queue onOpenFile / menu events that arrive before the page registers its callbacks. Cancel the window's page-title-updated

@@ -11011,6 +11011,7 @@ function asideDraw(c, fn) {
   if (exporting || cmpBusy || swapping || practicing || !c.needs) return null;
   const ready = picReady(c.needs);
   if (!ready) { if (!c.wait) c.wait = prepNeeds(c.needs).finally(() => { c.wait = null; }); return null; }
+  const fly = aiParkPilot(); /* a camera being flown or recorded: the picture is the set's own, and the flight goes on after it */
   const keep = { state, T, plateTex, plateKey, depthCache }, mine = new Map(views), shown = new Map([...views].map(([id, v]) => [id, v.group.visible]));
   let out = null;
   swapping = true;
@@ -11026,7 +11027,7 @@ function asideDraw(c, fn) {
     c.views = new Map(views); for (const v of c.views.values()) scene.remove(v.group);
     views.clear(); for (const [id, v] of mine) { views.set(id, v); v.group.visible = shown.get(id); }
     otherScene(); picSwap = null; state = keep.state; plateTex = keep.plateTex; plateKey = keep.plateKey; depthCache = keep.depthCache; swapping = false;
-    applyAll(keep.T); applyEnv(); requestRender();
+    fly(); applyAll(keep.T); applyEnv(); requestRender();
   }
   return out;
 }
@@ -11079,13 +11080,14 @@ function slidePic(kind, { t, w, from, camera }) {
 }
 const slides = createSlides({ $, h, copy: TOUR_COPY.slides, assistant: () => hasFeature('assistant'), openModal, closeModal: id => closeModal($('#' + id)), pic: slidePic,
   camAt: (kind, t) => { const keys = slideSet(kind).st.camera.keys, i = Math.max(0, keys.findIndex(k => k.t >= t) - 1); return wayAt(keys.map(k => k.p), i + (t - keys[i].t) / (keys[i + 1].t - keys[i].t)); },
-  drop: () => { for (const c of slideSets.values()) asideDrop(c); slideSets.clear(); asideTidy(); },
+  drop: () => { for (const c of slideSets.values()) asideDrop(c); slideSets.clear(); asideTidy(); if (exRenderer) { clearTimeout(exReleaseTimer); exReleaseTimer = setTimeout(releaseExportMemory, 3000); } },
   done: firstTime => { if (firstTime) openStarters(true); } });
 /* firstTime: a fresh install; the start window follows them */
 function openSlides(firstTime = false) {
   if (practicing) return endPracticeFirst(() => openSlides(firstTime));
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
-  slides.open(firstTime);
+  if (rec) { toast('Finish the recording first.', null, 'bad'); return; }
+  if (!slides.isOpen()) slides.open(firstTime); /* (over the start window too: closing them goes back to it) */
 }
 /* a project comes in over them: they go, and no start window follows */
 function endSlides() { if (slides.isOpen()) { slides.forget(); slides.end(); } }
@@ -11193,14 +11195,18 @@ function showHome(view) {
   $('#mStartT').textContent = view === 'mine' ? 'My templates' : TOUR_COPY.start.title; $('#startGrid').scrollTop = 0; drawStarters();
   if (view === 'mine') readMyTemplates(); /* (already read, unless the start of the app was quicker) */
 }
-function openHome(view) { if (!homeOpen()) openModal('mStart'); return showHome(view); }
+function openHome(view) {
+  endSlides(); if (!homeOpen()) openModal('mStart');
+  const p = showHome(view), a = document.activeElement; if (!a || !a.closest('.modal') || !a.getClientRects().length) $('#homeNav .on').focus(); /* (what had the keyboard is on a page that went) */
+  return p;
+}
 /* leaving it for a project, the guide or the example: closing it must not start the guide */
 function leaveHome() { startFirst = false; closeModal($('#mStart')); }
 /* firstLaunch: a fresh install, where it is the only thing on screen (UX 1.13). Picking a card or closing it (×, Esc) then starts the guide. */
 let startFirst = false, startBack = false; /* startBack: opened by Back to start, so closing it goes back to the example, not on to the guide */
 function openStarters(firstLaunch = false, back = false) {
   if (practicing) return endPracticeFirst(() => openStarters(firstLaunch, back));
-  startFirst = !!firstLaunch; startBack = back; startSel = null;
+  startFirst = !!firstLaunch || slides.isOpen() && slides.first() /* (File > New over the first slides: still the first start) */; startBack = back; startSel = null;
   openHome('built'); const c = $('#startGrid .card'); if (c) c.focus();
 }
 /* the rows of New shot; a new template that is in none of them joins the last */
@@ -11720,6 +11726,7 @@ const BAD_FILE = "This isn't a ShotRef project, or the file is damaged.";
 /* Open a .shotref / .json project (Open button, Ctrl+O, drag-drop and the desktop app's file events all come here). Asks first if the scene has anything in it.
    `file` is { name, path } when the desktop app knows where it came from, { name, mtime, handle } when the browser gave a file Save can write back to. */
 let launchFile = false; /* a file came from the desktop shell (launch, double-click, Recent): the starter sets must not open over it */
+let launchWait = false; /* such a file is being read: a first start waits for it */
 let recentPick = null; /* { id, path }: the entry of the recent list whose file the desktop app is reading (openRecentRow) */
 let reDirty = false; /* Discard after a crash is opening the saved file: until it is read, the recovered scene on screen is unsaved work */
 const CANT_READ = "That file couldn't be read, so nothing was opened.";
@@ -15084,12 +15091,12 @@ function guideStops(ready) {
   ];
 }
 /* kind: the starter that was picked; one of the templates is finished already (TEMPLATES in templates.js) */
-function startGuide(kind, explicit = false) {
+function startGuide(kind, explicit = false, wasStill = false) {
   if (tourActive() || practicing || (!explicit && launchFile)) return null;
   const G = TOUR_COPY.guide, made = videoRuns, ready = TEMPLATES.some(t => t[0] === kind) && askTabsOn();
   clearTimeout(toastTimer); $('#toast').classList.remove('show'); /* the set's "ready" message would sit on the guide's first words */
   return runStops(guideStops(ready), { ui: { end: G.skip, next: TOUR_COPY.ui.next, skip: TOUR_COPY.ui.next, skipLast: TOUR_COPY.ui.finish, finish: TOUR_COPY.ui.finish, progress: TOUR_COPY.ui.progress }, interactive: true, words: true, box: ready, canKey: e => !!(e.target.closest && e.target.closest('#askBox')),
-    onEnd: reason => { if (reason === 'finish' && videoRuns > made) toast(G.done, 8000, 'ok'); } });
+    onEnd: reason => { if (wasStill) { tourStill = false; if (reason === 'finish') autosave(); else if (reason !== 'external') setStill(true); } if (reason === 'finish' && videoRuns > made) toast(G.done, 8000, 'ok'); } });
 }
 /* the buttons that start a tour from the Help window: close it first, since a tour will not start over a dialog */
 function tourFromDialog(modalId, kind) {
@@ -15167,7 +15174,8 @@ function wireTourDialogs() {
   $('#frameGuide').textContent = S.move; $('#frameGuide').onclick = () => showMe('move');
   $('#stGuide').onclick = () => {
     leaveHome(); if (tourHandle) tourHandle.end('end');
-    if (isStill()) setStill(false); goStep('build'); startGuide(null, true);
+    const was = isStill(); if (was) { tourStill = true; if (!setStill(false)) { tourStill = false; return; } } /* as the quick tour does it: the project stays a Still one, unless the guide is finished */
+    goStep('build'); if (!startGuide(null, true, was) && was) { tourStill = false; setStill(true); }
   };
   $('#backStart').onclick = () => { setPlaying(false); demoQueued = false; openStarters(true, true); };
   $('#stDemo').onclick = () => { leaveHome(); openDemo({ firstRun: true }); }; /* the demo takes the guide's place */
@@ -15180,10 +15188,10 @@ function setHandsTour(on) { setPref('handsTour', !!on); applyHandsTourSwitch(); 
 /* ============================== modals ============================== */
 const openModals = () => $$('.modal').filter(m => !m.classList.contains('hidden'));
 /* buttons, fields and rows a keyboard user can reach inside a dialog */
-const focusables = m => [...m.querySelectorAll('button, select, input, textarea, [tabindex]')].filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+const focusables = m => [...m.querySelectorAll('button, select, input, textarea, [tabindex]')].filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
 let modalReturn = null;
 let modalUnder = null; /* what had the keyboard in the window a question opened over */
-const OVER_MODALS = ['mConfirm', 'mDelProj', 'mNews']; /* a question asked over another window: Esc closes only it */
+const OVER_MODALS = ['mConfirm', 'mDelProj', 'mNews', 'mSlides']; /* a question asked over another window: Esc closes only it */
 function openModal(id) {
   if (pictureOnly) onlyPicture(false);
   const m = $('#' + id), ae = document.activeElement;
@@ -15207,7 +15215,8 @@ function closeModal(el) {
   const m = el.closest('.modal'); if (exporting && (m.id === 'mExport' || m.id === 'mCompare')) return;
   if (m.id === 'mDelProj') { if (delJob && delJob.busy) return; delJob = null; } /* it is being deleted: the window closes when that is done */
   m.classList.add('hidden'); requestRender();
-  if (m.id === 'mSlides') { slides.closed(); if (openModals().length) return; } /* the first time the start window follows, and keeps the keyboard */
+  if (m.id === 'mSlides') { const f = slides.first(); slides.closed(); if (f && openModals().length) return; } /* the first time the start window follows, and keeps the keyboard */
+  if (m.id === 'mStart') $('#recentGrid').innerHTML = ''; /* each card holds its whole project */
   if (m.id === 'mStart') dropClips(); /* the templates' frames and builds are let go */
   if (m.id === 'mStart' && startFirst) { startFirst = false; if (!startBack) setTimeout(startGuide, 0); } /* the first-run start screen closed with × or Esc */
   if (OVER_MODALS.includes(m.id) && modalUnder) { const u = modalUnder; modalUnder = null; if (openModals().length && u.isConnected && u.getClientRects().length) u.focus(); }
@@ -15339,8 +15348,8 @@ function onDesktopMenu(cmd) {
   else if (cmd === 'export') goStep('export');
   else if (cmd === 'help') openModal('mHelp');
   else if (cmd === 'slides') openSlides();
-  else if (cmd === 'tour-basic') startTour('basic');
-  else if (cmd === 'tour-hands') startTour('hands');
+  else if (cmd === 'tour-basic') { endSlides(); startTour('basic'); }
+  else if (cmd === 'tour-hands') { endSlides(); startTour('hands'); }
   else if (cmd === 'demo') openDemo();
 }
 
@@ -18919,14 +18928,20 @@ async function openRecent() {
   if (practicing) return endPracticeFirst(openRecent);
   if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
   startSel = null; await openHome('projects');
-  const c = $('#recentGrid .cur') || $('#recentGrid .rcard'); if (c && homeOpen() && startView === 'projects' && !document.activeElement.closest('.hfind, .modal:not(#mStart)')) c.focus();
+  const c = $('#recentGrid .cur') || $('#recentGrid .rcard'); if (c && homeOpen() && startView === 'projects' && !document.activeElement.closest('.hfind, .modal:not(#mStart)')) $('.ropen', c).focus();
 }
+/* the keyboard on a card after the list was made again: that one, else the first that shows, else Find a project */
+function focusRecent(id) {
+  if (!homeOpen() || startView !== 'projects') return;
+  const l = $$('#recentGrid .rcard').filter(c => !c.hidden && c.getClientRects().length), c = l.find(x => x.dataset.id === String(id)) || l[0]; (c ? $('.ropen', c) : $('#recFind')).focus();
+}
+const findText = s => String(s).normalize('NFC').toLowerCase(); /* (é is one letter or two, depending on where it was typed) */
 /* Find a project: only the ones with those letters in their name */
 function findRecent() {
-  const q = $('#recFind').value.trim().toLowerCase(), g = $('#recentGrid'); let n = 0;
+  const q = findText($('#recFind').value.trim()), g = $('#recentGrid'); let n = 0;
   for (const day of $$('.rday', g)) { let here = 0; for (const c of $$('.rcard', day)) { c.hidden = !c.dataset.name.includes(q); if (!c.hidden) here++; } day.hidden = !here; n += here; }
-  const none = $('.none', g); if (none) none.remove();
-  if (q && !n && $('.rcard', g)) g.append(h('div', { class: 'none' }, h('b', null, 'No project with that name'), 'Try fewer letters, or use Open a file.'));
+  const none = $('.nomatch', g); if (none) none.remove();
+  if (q && !n && $('.rcard', g)) g.append(h('div', { class: 'none nomatch' }, h('b', null, 'No project with that name'), 'Try fewer letters, or use Open a file.'));
 }
 const recentGone = () => platform.kind === 'desktop' ? 'Recent projects are not available in this window' : 'Recent projects are not available in this browser window';
 async function renderRecent() {
@@ -18934,7 +18949,7 @@ async function renderRecent() {
   const g = $('#recentGrid'), note = $('#recNote'), rows = await recentRows();
   g.innerHTML = ''; g.onpointerdown = () => { recHush = performance.now() - menuClosedAt < 50 || !!$('.rname', g); }; /* (the press that closed a menu, or ended a rename, opens nothing) */
   if (rows === null) { note.textContent = recentGone() + '. Use Save, then Open a file, instead.'; return; }
-  syncRecentMenu(rows);
+  syncRecentMenu(rows); if (!homeOpen()) return;
   note.textContent = '';
   if (!rows.length) { g.append(h('div', { class: 'none' }, h('b', null, 'No projects yet'), 'What you work on appears here by itself.')); return; }
   if (rows.some(r => !recentFile(r))) note.textContent = 'Projects marked "Not saved to a file" are kept only ' + whereSaved() + '. Save them to keep a copy.';
@@ -18945,19 +18960,18 @@ async function renderRecent() {
     const cur = r.id === recentId(); let known = r.copy === false || (read += String(r.data || '').length) <= 1e6 ? recentReadable(r) : null; const readable = () => known ?? (known = recentReadable(r)); /* (asked for sooner by a click or its menu) */
     const about = () => [r.facts && r.facts.secs ? r.facts.shots + (r.facts.shots === 1 ? ' shot, ' : ' shots, ') + Math.round(r.facts.secs * 10) / 10 + ' s' : '', !cur && typeof r.updated === 'number' ? whenText(r.updated) : ''].filter(Boolean).join(' \u00b7 ');
     const more = h('button', { class: 'more', title: 'Rename, delete', 'aria-label': 'Rename or delete ' + rowName(r), html: MORE_SVG });
-    const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (known === false ? ' bad' : ''), role: 'button', tabindex: 0, 'data-id': String(r.id), 'data-name': rowName(r).toLowerCase(), onclick: e => { if (e.target.closest('.more, .rname')) return; if (recHush) { recHush = false; return; } openRecentRow(r, readable(), cur); } },
-      h('div', { class: 'pic' }, typeof r.thumb === 'string' && /^data:image\//.test(r.thumb) ? h('img', { src: r.thumb, alt: '' }) : null,
+    const card = h('div', { class: 'rcard' + (cur ? ' cur' : '') + (known === false ? ' bad' : ''), 'data-id': String(r.id), 'data-name': findText(rowName(r)), onclick: e => { if (e.target.closest('.more, .rname')) return; if (recHush) { recHush = false; return; } openRecentRow(r, readable(), cur); } },
+      h('button', { class: 'ropen', 'aria-label': (cur ? 'Go on with ' : 'Open ') + rowName(r) }), h('div', { class: 'pic' }, typeof r.thumb === 'string' && /^data:image\//.test(r.thumb) ? h('img', { src: r.thumb, alt: '' }) : null,
         h('div', { class: 'tags' }, cur ? h('span', null, 'Open now') : null, recentFile(r) ? null : h('span', { class: 'un' }, 'Not saved to a file'))),
       h('div', { class: 'rfoot' }, h('b', { title: rowName(r), dir: 'auto' }, rowName(r)), more), h('small', null, known === false ? CANT_OPEN : about()));
     const items = () => [...(readable() ? [{ id: 'rename', label: 'Rename', fn: () => startRecentRename(card, r) }] : []),
       ...(rowPath(r) ? [{ id: 'unlist', label: 'Remove from this list', fn: () => {
-        const go = async () => { await recentTx('readwrite', st => { st.delete(r.id); return true; }); renderRecent(); };
+        const go = async () => { if (await dropRow(r) === 'changed') toast(ROW_CHANGED, 6000, 'bad'); await renderRecent(); focusRecent(r.id); };
         if (!cur && r.dirty !== false && typeof r.data === 'string') confirmBox('Remove "' + rowName(r) + '" from this list?', 'It has changes that are not saved to ' + recentFile(r).name + '. They go with it. The file stays.', go, 'Remove'); else go();
       } }] : []),
       '-', { id: 'delete', label: 'Delete…', danger: true, fn: () => askDeleteProject(r) }].filter((x, i) => x !== '-' || i);
     menuButton(more, items);
     card.addEventListener('contextmenu', e => { if (e.target.closest('.rname')) return; e.preventDefault(); e.stopPropagation(); showMenu(e.clientX, e.clientY, items(), more); });
-    card.addEventListener('keydown', e => { if (e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); card.click(); } });
     days[RECENT_DAYS.findIndex(d => d[1](daysBack(r.updated || 0)))].cards.push(card);
     if (known === null) later.push([card, readable, about]);
   }
@@ -18973,20 +18987,20 @@ const rowName = r => String(r.name || 'Untitled scene');
 const rowPath = r => { const f = recentFile(r); return platform.kind === 'desktop' && f && typeof f.path === 'string' ? f.path : null; };
 /* Rename on a card: its name becomes a field (Enter or a click elsewhere keeps it, Esc doesn't) */
 function startRecentRename(card, r) {
-  const b = $('b', card), f = h('input', { class: 'rname', type: 'text', maxlength: 80, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Project name' }); let over = false;
-  f.value = rowName(r); b.replaceWith(f); f.focus(); f.select();
+  const b = $('b', card), f = h('input', { class: 'rname', type: 'text', maxlength: 80, dir: 'auto', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Project name' }); let over = false;
+  f.value = rowName(r); const was = f.value; b.replaceWith(f); f.focus(); f.select();
   const back = async (keep, focus) => {
     if (over) return; over = true; f.disabled = true;
-    if (keep) { try { await renameRecent(r, f.value); } catch (e) { console.error('ShotRef: could not rename the project', e); } }
+    if (keep && f.value !== was) { try { await renameRecent(r, f.value); } catch (e) { console.error('ShotRef: could not rename the project', e); } }
     await renderRecent();
-    if (focus) { const c = $$('#recentGrid .rcard').find(x => x.dataset.id === String(r.id)); if (c) c.focus(); }
+    if (focus) focusRecent(r.id);
   };
   f.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Tab') { e.preventDefault(); back(true, true); } else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); back(true, true); } else if (e.key === 'Escape') back(false, true); });
   f.addEventListener('blur', () => back(true, false));
 }
 /* one name per project, as in the top bar: a saved file is renamed in its folder; the open project is renamed as the top bar does it */
 async function renameRecent(r, v) {
-  const nm = String(v).replace(/\s+/g, ' ').trim().slice(0, 80); if (!nm || nm === rowName(r)) return;
+  const nm = [...String(v).replace(/\s+/g, ' ').trim()].slice(0, 80).join(''); if (!nm || nm === rowName(r)) return;
   if (r.id === recentId()) { await renameProject(nm); if (!(await saveRecentNow())) await renameRow(r.id, sceneName() || nm); return; }
   const path = rowPath(r); if (!path) { await renameRow(r.id, nm); return; }
   const at = await platform.projectFile(path);
@@ -19017,6 +19031,13 @@ function modelsIn(st, files) {
   for (const k of st.kits || []) if (!k.deleted || inUse.has(k.id)) put({ kind: 'kit', key: 'kit|' + kitSig(k), name: k.name, kit: k, lib: lib.has(kitSig(k)) });
   for (const id of usedAssetIds(st)) { const a = files[id]; if (a && a.kind === 'model' && a.b64) put({ kind: 'file', key: modelKey(a), name: String((a.source && a.source.title) || String(a.name || '').replace(/\.(glb|gltf)$/i, '') || 'Model'), asset: a, lib: !!keptOf(a) }); }
   return [...out.values()].map(m => ({ ...m, keep: m.lib, thumb: '' }));
+}
+/* takes a row off the list, unless another tab wrote it since this list was read: -> 'gone' | 'changed' | 'failed' */
+const ROW_CHANGED = 'This project was changed in another window just now, so it was kept. Look at it again, then choose once more.';
+async function dropRow(r, sure = false) {
+  let out = 'gone';
+  const ok = await recentTx('readwrite', st => { const g = st.get(r.id); g.onsuccess = () => { if (!sure && g.result && g.result.updated !== r.updated) out = 'changed'; else st.delete(r.id); }; return true; });
+  return ok ? out : 'failed';
 }
 async function askDeleteProject(r) {
   const cur = r.id === recentId(), path = cur ? (linkedFile() ? platform.currentPath() : null) : rowPath(r), f = cur && path ? { name: platform.currentName() } : recentFile(r);
@@ -19078,7 +19099,7 @@ async function doDeleteProject() {
   let said = null; try { said = await deleteProjectNow(j); } catch (e) { console.error('ShotRef: could not delete the project', e); said = "Couldn't delete the project. Close ShotRef, open it again and try once more."; }
   j.busy = false; buildAddPanel();
   if (said) { paintDelProject(); toast(said, 8000, 'bad'); return; }
-  closeModal($('#mDelProj')); await renderRecent();
+  closeModal($('#mDelProj')); await renderRecent(); focusRecent(j.r.id);
   const n = j.list.filter(m => m.keep).length;
   toast('Deleted "' + rowName(j.r) + '"' + (n ? '. ' + (n === 1 ? '1 model is' : n + ' models are') + ' in My models.' : ''), n ? 5000 : null, 'ok');
 }
@@ -19088,6 +19109,7 @@ function wireDelProject() {
 }
 /* resolves null when done, else what to say (the project is then still there) */
 async function deleteProjectNow(j) {
+  if (j.r.id !== recentId()) { const q = await recentTx('readonly', st => st.get(j.r.id)), now = q && q.result; if (now && now.updated !== j.r.updated) { renderRecent(); return ROW_CHANGED; } }
   for (const m of j.list) if (m.keep) { /* every ticked one, those in My models too: a list held for this visit only (blocked or full storage) is no safe place */
     if (!m.thumb && !m.lib) m.thumb = await modelPic(m);
     const mem = kitLibMem, ok = m.kind !== 'kit' ? await keepModel(m.asset, m.name, m.thumb) : !kitInLibrary(m.kit) ? kitIntoLibrary(m.kit) : !kitLibMem || writeKitLibrary(kitLibMem);
@@ -19098,7 +19120,8 @@ async function deleteProjectNow(j) {
   await recentWrites;
   const open = () => j.r.id === recentId(); /* asked again: File > Open recent works behind the window */
   if (open()) { clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentDoc.forgot++; } /* a write of it still waiting writes nothing */
-  if (!(await recentTx('readwrite', st => { st.delete(j.r.id); return true; }))) return (j.path ? 'The file is in the Recycle Bin, but the project' : 'The project') + " couldn't be taken off this list. Close ShotRef, open it again and try once more.";
+  const went = await dropRow(j.r, open()); if (went === 'changed') { renderRecent(); return ROW_CHANGED; }
+  if (went === 'failed') return (j.path ? 'The file is in the Recycle Bin, but the project' : 'The project') + " couldn't be taken off this list. Close ShotRef, open it again and try once more.";
   if (platform.kind === 'web') keepRowLink(); /* and its file is forgotten (the file itself stays) */
   if (open()) { /* nothing of it stays on the screen, in undo or in the autosave */
     platform.setDirty(false); replaceProject(buildState(seedScene), {}, null, true, true); platform.setDirty(false); autosave(); flushAutosave();
@@ -19121,7 +19144,6 @@ async function openRecentRow(r, readable, cur, n = askOpen()) {
   if (!cur && platform.kind === 'desktop' && f0 && typeof f0.path === 'string' && (r.dirty === false || r.copy === false)) {
     /* a saved file opens as it is on disk now (it may have changed since); if it can't be read (moved, deleted), the kept copy opens
        as unsaved, so Save asks where to put it. A row with no copy has nothing else to open. */
-    leaveHome();
     recentPick = { id: r.id, path: f0.path };
     if (await platform.openPath(f0.path, n)) return;
     recentPick = null;
@@ -19292,7 +19314,7 @@ function wire() {
   };
   for (const inp of ['#inDur']) $(inp).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); /* (else the same press answers the question it opens) */ e.target.blur(); } });
   // files
-  $('#recFile').onclick = () => { leaveHome(); openDialog(); };
+  $('#recFile').onclick = () => openDialog(); /* (the window goes when a project opens; Cancel comes back to it) */
   $('#recNew').onclick = () => { showHome('built'); const c = $('#startGrid .card'); if (c) c.focus(); };
   $('#recFind').oninput = findRecent;
   $('#recFind').onkeydown = e => { if (e.key !== 'Escape') return; e.stopPropagation(); if (e.target.value) { e.target.value = ''; findRecent(); } else closeModal(e.target); };
@@ -19934,7 +19956,7 @@ async function boot() {
     platform.connector.onState(s => { for (const f of [...aiLinkWatch]) try { f(s); } catch (e) { console.error(e); } });
     platform.connector.serve({ tools: linkTools(AI_TOOLS) }, c => { if (!aiLink.busy) aiLinkClient = c.client || aiLinkClient; return aiLink.call(c.name, c.input, { from: c.from, gone: c.gone }); });
   }
-  platform.onOpenFile(f => { if (f && f.asked && f.text === undefined) openAsks.set(f.asked, askOpen()); /* it is being read */ else if (f && typeof f.text === 'string') { const n = openNo(f); if (n >= openSeq) { launchFile = true; startFirst = false; endSlides(); closeModal($('#mStart')); } loadProjectText(f.text, f, true, false, null, n); } });
+  platform.onOpenFile(f => { if (f && f.asked && f.text === undefined) { if (f.failed) launchWait = false; else { openAsks.set(f.asked, askOpen()); launchWait = true; } return; } /* it is being read (or could not be) */ launchWait = false; if (f && typeof f.text === 'string') { const n = openNo(f); if (n >= openSeq) launchFile = true; loadProjectText(f.text, f, true, false, null, n); } }); /* (the slides and the start window go when it opens: replaceProject; a damaged one leaves them) */
  { let counted = false; try { counted = sessionStorage.getItem('shotref.counted'); sessionStorage.setItem('shotref.counted', '1'); } catch (e) { } if (!counted) setPref('launchCount', Math.min(1e6, (+getPref('launchCount', 0) || 0) + 1)); } /* once per browser session, not per page load */
   applyPrefs(); setView('editor'); setGizmoMode('translate');
   requestAnimationFrame(frame);
@@ -19944,7 +19966,7 @@ async function boot() {
   if (autosaveOff) toast(NO_AUTOSAVE, 6000, 'bad'); /* starter sets still open below on a first visit */
   if (broken) toast("Your last session couldn't be restored, so ShotRef started a fresh scene.", 5000, 'bad');
   else if (embedded) { if (EMBED.message) toast(EMBED.message, 7000); }
-  else if (!restored && !seen) setTimeout(() => { if (!openModals().length && !launchFile) { firstRunRev = editRev; if (noted) openSlides(true); else openStarters(true); /* where nothing can be remembered the slides would come at every start */ } }, 400);
+  else if (!restored && !seen) setTimeout(function look() { if (launchWait) { setTimeout(look, 200); return; } if (!openModals().length && !launchFile) { firstRunRev = editRev; if (noted) openSlides(true); else openStarters(true); /* where nothing can be remembered the slides would come at every start */ } }, 400);
   /* photos and models come from IndexedDB (async); legacy autosaves carry them inline */
   if (broken) idb.noPrune = true; /* the broken autosave's files may live only in IndexedDB */
   /* while a broken autosave is kept aside, never prune the files it lists (C4) */

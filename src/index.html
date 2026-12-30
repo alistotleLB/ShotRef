@@ -710,6 +710,7 @@ button.link:hover{background:none;color:var(--ink)}
 @media (max-width:1300px),(max-height:760px){.slwords{min-height:126px}#mSlides .dlg{width:min(900px,92vw,calc((94vh - 222px)*16/9))}}
 @media (max-height:560px){#mSlides .dlg{width:min(620px,94vw)}#slPics{aspect-ratio:auto;height:calc(94vh - 206px);container-type:size}.slpic{inset:0 auto 0 50%;translate:-50%;aspect-ratio:16/9;font-size:3.290cqh}} /* very low (or text at 200%): the words and buttons stay, the picture gives way */
 @media (max-width:640px){.slwords{min-height:140px;padding:14px 18px 0}.slwords h2{font-size:23px}.slwords p{font-size:16px}.slrow{padding:10px 18px 16px;gap:6px}.slrow #slNext{min-width:112px}}
+@media (max-width:420px){.slrow{grid-template-columns:auto 1fr}#slDots{grid-row:1;grid-column:1/-1;justify-self:center}}
 #mStart{--n:5}
 @media (min-height:680px){.hline .pic{max-height:max(84px,calc(25vh - 96px))}}
 #mStart .dlg{width:min(1400px,92vw);height:min(900px,90.5vh);max-height:none;padding:0;overflow:hidden;display:grid;grid-template-columns:220px minmax(0,1fr);background:#131418;border-color:#8b9097;border-radius:7px}
@@ -784,7 +785,7 @@ button.link:hover{background:none;color:var(--ink)}
 #mStart .rline.big .pic{height:clamp(130px,20vh,240px)}
 #mStart .rcard .pic>img{object-position:50% 42%}
 .rcard:hover .pic{outline:2px solid #8b9097;outline-offset:-1px}
-#mStart.keys .rcard:focus-visible .pic{outline:3px solid var(--ink);outline-offset:1px}
+#mStart.keys .rcard:has(.ropen:focus-visible) .pic{outline:3px solid var(--ink);outline-offset:1px}
 .rcard.cur .pic,.rcard.cur:hover .pic{outline:3px solid var(--acc);outline-offset:-1px}
 .rcard.bad{opacity:.75}
 .rcard b{flex:1;min-width:0;text-align:left;font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -796,7 +797,7 @@ button.link:hover{background:none;color:var(--ink)}
 #mStart #recNote{margin:2px 0 0;font-size:13px;color:var(--ink2)}
 @media (max-width:1250px){#mStart{--n:4}#mStart .dlg{grid-template-columns:200px minmax(0,1fr)}#homeNav button{padding-left:16px;gap:13px}#mStart .starthead{margin-left:15px}}
 @media (max-width:900px){#mStart{--n:3}}
-@media (max-width:760px){#mStart{--n:2}#mStart .dlg{width:96vw;grid-template-columns:62px minmax(0,1fr)}#homeNav button span,#mStart .starthead b{display:none}#homeNav button,#homeNav #recFile{justify-content:center;padding:0;margin-left:0;margin-right:0}#homeNav #recFile{margin-top:auto}#mStart .starthead{margin:0 0 22px 9px}.rline,.rline.big{grid-template-columns:repeat(2,minmax(0,1fr))}.hhead{flex-wrap:wrap;padding-left:18px}.hbody{padding:0 18px 18px}.hfind{width:180px}}
+@media (max-width:760px){#mStart{--n:2}#mStart .dlg{width:96vw;grid-template-columns:62px minmax(0,1fr)}#homeNav button span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}#mStart.mine .tplstrip:not(.empty){flex-wrap:wrap;margin:0 18px}.tplstrip .what{flex:1 1 180px}#mStart .starthead b{display:none}#homeNav button,#homeNav #recFile{justify-content:center;padding:0;margin-left:0;margin-right:0}#homeNav #recFile{margin-top:auto}#mStart .starthead{margin:0 0 22px 9px}.rline,.rline.big{grid-template-columns:repeat(2,minmax(0,1fr))}.hhead{flex-wrap:wrap;padding-left:18px}.hbody{padding:0 18px 18px}.hfind{width:180px}}
 #backStart:not([hidden])~.brand{display:none}
 #backStart{color:var(--acc)}
 #tlGuide{margin:5px 0 0 190px;color:var(--ink2);font-size:12px}
@@ -896,6 +897,9 @@ body.tiledrag #c{cursor:copy!important}
 @media (max-width:1100px){.brand .name{display:none}.menubtn{padding:5px 6px}#top{gap:5px}.seg button{padding:5px 8px}.stepseg button{padding-right:7px}#projName{flex-basis:130px;width:130px}}
 @media (max-width:900px){#app{grid-template-columns:190px minmax(0,1fr) 250px}.brand small{display:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.rcard .ropen{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;background:none;box-shadow:none;outline:none;cursor:pointer}
+.rcard .ropen:hover{background:none}
+.rcard .more,.rcard .rname{position:relative;z-index:1}
 .rcard .rfoot{display:flex;align-items:center;gap:4px;min-height:28px;padding:3px 0 0 6px}
 .rcard .more{flex:none;width:28px;height:28px;padding:0;display:flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:transparent;color:var(--mute)}
 .rcard .more:hover,.rcard .more:focus-visible{background:var(--line2);color:var(--ink)}
@@ -1646,11 +1650,6 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   <div class="btns" style="margin-top:12px"><button data-close>Close</button><button id="sheetSave" class="primary">Save as PNG</button></div>
 </div></div>
 
-<div id="mSlides" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mSlidesT" aria-describedby="slText slNote"><div class="dlg">
-  <div id="slPics"></div>
-  <div class="slwords" aria-live="polite"><h2 id="mSlidesT"></h2><p id="slText"></p><p id="slNote"></p></div>
-  <div class="slrow"><button id="slSkip"></button><span id="slDots" role="img"></span><span><button id="slBack">Back</button><button id="slNext" class="primary"></button></span></div>
-</div></div>
 <div id="mHelp" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mHelpT"><div class="dlg scroll">
   <button class="x" data-close aria-label="Close">×</button>
   <div class="dlgBody">
@@ -1731,7 +1730,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   </section>
   <section id="pgProjects" class="hpage hidden">
     <div class="hhead"><h2 id="mRecentT">My projects</h2>
-      <label class="hfind"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L21 21"/></svg><input type="text" id="recFind" placeholder="Find a project" aria-label="Find a project" spellcheck="false" autocomplete="off"></label>
+      <label class="hfind"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.500" cy="10.500" r="6.500"/><path d="M15.500 15.500L21 21"/></svg><input type="text" id="recFind" dir="auto" placeholder="Find a project" aria-label="Find a project" spellcheck="false" autocomplete="off"></label>
       <button type="button" id="recNew" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New project</button></div>
     <div class="hbody"><div id="recentGrid"></div><p class="note" id="recNote" role="status"></p></div>
   </section>
@@ -1788,6 +1787,11 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
   </div>
 </div></div>
 
+<div id="mSlides" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mSlidesT" aria-describedby="slText slNote"><div class="dlg">
+  <div id="slPics"></div>
+  <div class="slwords" aria-live="polite"><h2 id="mSlidesT"></h2><p id="slText"></p><p id="slNote"></p></div>
+  <div class="slrow"><button id="slSkip"></button><span id="slDots" role="img"></span><span><button id="slBack">Back</button><button id="slNext" class="primary"></button></span></div>
+</div></div>
 <div id="mNews" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mNewsT"><div class="dlg" style="width:min(520px,94vw)">
   <button class="x" data-close aria-label="Close">×</button>
   <h2 id="mNewsT"></h2><p id="newsLead" class="note" style="font-size:13px"></p>

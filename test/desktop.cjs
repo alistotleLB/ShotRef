@@ -927,14 +927,18 @@ const ok = (c, m) => { if (!c) throw new Error(m || 'assertion failed'); };
   await check('the first run shows the slides and then only the start screen, Help > What ShotRef does brings them back, and the end-of-tour words say "Help menu" on the Windows app', async () => {
     const { app, page } = await launch([], { raw: true });
     await page.waitForFunction(() => !document.querySelector('#mSlides').classList.contains('hidden'), null, { timeout: 8000 });
-    ok(await page.evaluate(() => document.querySelectorAll('#slDots i').length === 4 && document.querySelectorAll('.modal:not(.hidden)').length === 1), 'not four slides on their own'); await page.click('#slSkip');
+    ok(await page.evaluate(() => document.querySelectorAll('#slDots i').length === 4 && document.querySelectorAll('.modal:not(.hidden)').length === 1), 'not four slides on their own');
+    await fileCmd(app, 'new'); /* over them: they go, one window is open */
+    await page.waitForFunction(() => document.querySelector('#mSlides').classList.contains('hidden'), null, { timeout: 5000 });
     await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 8000 });
     const t = await page.evaluate(() => ({ h: document.querySelector('#mStartT').textContent, links: [...document.querySelectorAll('#homeNav button')].map(b => b.textContent.trim()), open: [...document.querySelectorAll('.modal:not(.hidden)')].map(m => m.id), stops: JSON.stringify(window.__shotref.basicStops()) }));
     /* the start window's menu (30 December 2026) */
     ok(t.h === 'Make a reference clip for your AI video' && t.links.join('|') === 'New shot|My projects|My templates|Show me how|Open a file' && t.open.join() === 'mStart', 'start screen: ' + JSON.stringify(t));
     ok(/Help menu/.test(t.stops) && !/gear button, top right, whenever/.test(t.stops), 'end of tour: ' + t.stops);
-    await page.evaluate(() => document.querySelector('#mStart').classList.add('hidden')); await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.find(i => i.label === 'What ShotRef does').click());
+    /* over the open start window, and back to it */
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.find(i => i.label === 'Help').submenu.items.find(i => i.label === 'What ShotRef does').click());
     await page.waitForFunction(() => !document.querySelector('#mSlides').classList.contains('hidden') && document.querySelector('#slSkip').textContent === 'Close', null, { timeout: 5000 });
+    await page.click('#slSkip'); ok(await page.evaluate(() => document.querySelector('#mSlides').classList.contains('hidden') && !document.querySelector('#mStart').classList.contains('hidden')), 'they do not go back to the start window');
     await kill(app);
   });
 

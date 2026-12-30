@@ -148,6 +148,7 @@ async function openPath(file) { /* argv, second launch */
   const asked = sayAsked();
   try { send('shotref:open-file', { ...(await readProject(file)), asked }); }
   catch (e) {
+    send('shotref:open-file', { asked, failed: true }); /* (a first start waits for the answer before it shows anything) */
     if (e && e.code === 'ENOENT') { settings.recent = settings.recent.filter(p => p !== file); saveSettings(); buildMenu(); }
     popup.show(win, { type: 'error', title: 'Open', message: 'Could not open that file.', detail: String((e && e.message) || e) });
   }
