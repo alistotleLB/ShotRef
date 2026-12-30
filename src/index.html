@@ -672,12 +672,17 @@ button.link:hover{background:none;color:var(--ink)}
 .slpic>canvas:first-child{width:100%;height:100%;display:block}
 .slpic .inset{position:absolute;right:1.800%;top:3%;width:27%;border:3px solid #fff;border-radius:2px}
 .slpic svg{width:1.4em;height:1.4em;display:block;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
-.slchat{position:absolute;right:2%;top:33%;width:36%;display:flex;flex-direction:column;gap:.65em;padding:1em;background:#16171d;border:2px solid #b69af5;border-radius:.6em}
+.slchat{position:absolute;right:2%;top:14%;width:36%;display:flex;flex-direction:column;gap:.65em;padding:1em;background:#16171d;border:2px solid #b69af5;border-radius:.6em}
 .slchat>b{display:flex;align-items:center;gap:.6em;font-size:1.12em;font-weight:600}
 .slchat>b svg{stroke:#b69af5}
 .slchat .said{align-self:flex-end;max-width:88%;padding:.5em .8em;border-radius:.6em;background:#4a4c53}
 .slchat .did{display:flex;align-items:center;gap:.5em}
 .slchat .field{padding:.5em .8em;border:1px solid #8b9097;border-radius:.45em;color:#c3c8cf}
+.slchat .field.typing{position:absolute;left:1em;right:1em;bottom:1em;background:#16171d;border-color:#b69af5;color:#eceef1}
+.slchat .wait{visibility:hidden}
+.slchat .slic{flex:none}
+.slchat .did+.field{margin-top:.3em}
+.slout .play.off{visibility:hidden}
 .slout{height:100%;display:grid;grid-template-columns:1.66fr 1fr;gap:2.400%;align-items:center;padding:0 2.500%;background:#16171d}
 .slout .big{position:relative}
 .slout .big>canvas{width:100%;display:block;border-radius:.6em;outline:1px solid #c3c8cf}
@@ -708,9 +713,9 @@ button.link:hover{background:none;color:var(--ink)}
 #slDots i{width:12px;height:12px;border-radius:50%;background:#62666e}
 #slDots i.on{background:var(--acc)}
 @media (max-width:1300px),(max-height:760px){.slwords{min-height:126px}#mSlides .dlg{width:min(900px,92vw,calc((94vh - 222px)*16/9))}}
-@media (max-height:560px){#mSlides .dlg{width:min(620px,94vw)}#slPics{aspect-ratio:auto;height:calc(94vh - 206px);container-type:size}.slpic{inset:0 auto 0 50%;translate:-50%;aspect-ratio:16/9;font-size:3.290cqh}} /* very low (or text at 200%): the words and buttons stay, the picture gives way */
+@media (max-height:560px){#mSlides .dlg{width:min(620px,94vw)}#slPics{aspect-ratio:auto;height:calc(94vh - 206px);container-type:size}.slpic{inset:50% auto auto 50%;translate:-50% -50%;width:min(100cqw,100cqh*16/9);aspect-ratio:16/9;font-size:min(1.850cqw,3.290cqh)}} /* very low (or text at 200%): the words and buttons stay, the picture gives way */
 @media (max-width:640px){.slwords{min-height:140px;padding:14px 18px 0}.slwords h2{font-size:23px}.slwords p{font-size:16px}.slrow{padding:10px 18px 16px;gap:6px}.slrow #slNext{min-width:112px}}
-@media (max-width:420px){.slrow{grid-template-columns:auto 1fr}#slDots{grid-row:1;grid-column:1/-1;justify-self:center}}
+@media (max-width:420px){.slrow{grid-template-columns:auto 1fr}#slDots{grid-row:1;grid-column:1/-1;justify-self:center}.slrow button{padding:0 10px}.slrow #slSkip{margin-left:-10px}.slrow #slNext{min-width:0}}
 #mStart{--n:5}
 @media (min-height:680px){.hline .pic{max-height:max(84px,calc(25vh - 96px))}}
 #mStart .dlg{width:min(1400px,92vw);height:min(900px,90.5vh);max-height:none;padding:0;overflow:hidden;display:grid;grid-template-columns:220px minmax(0,1fr);background:#131418;border-color:#8b9097;border-radius:7px}
@@ -797,7 +802,7 @@ button.link:hover{background:none;color:var(--ink)}
 #mStart #recNote{margin:2px 0 0;font-size:13px;color:var(--ink2)}
 @media (max-width:1250px){#mStart{--n:4}#mStart .dlg{grid-template-columns:200px minmax(0,1fr)}#homeNav button{padding-left:16px;gap:13px}#mStart .starthead{margin-left:15px}}
 @media (max-width:900px){#mStart{--n:3}}
-@media (max-width:760px){#mStart{--n:2}#mStart .dlg{width:96vw;grid-template-columns:62px minmax(0,1fr)}#homeNav button span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}#mStart.mine .tplstrip:not(.empty){flex-wrap:wrap;margin:0 18px}.tplstrip .what{flex:1 1 180px}#mStart .starthead b{display:none}#homeNav button,#homeNav #recFile{justify-content:center;padding:0;margin-left:0;margin-right:0}#homeNav #recFile{margin-top:auto}#mStart .starthead{margin:0 0 22px 9px}.rline,.rline.big{grid-template-columns:repeat(2,minmax(0,1fr))}.hhead{flex-wrap:wrap;padding-left:18px}.hbody{padding:0 18px 18px}.hfind{width:180px}}
+@media (max-width:760px){#mStart{--n:2}#mStart .dlg{width:96vw;grid-template-columns:62px minmax(0,1fr)}#homeNav button span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}#mStart.mine .tplstrip:not(.empty){flex-wrap:wrap;margin:0 18px}#mStart .tplstrip .what{flex:1 1 180px}#mStart .starthead b{display:none}#homeNav button,#homeNav #recFile{justify-content:center;padding:0;margin-left:0;margin-right:0}#homeNav #recFile{margin-top:auto}#mStart .starthead{margin:0 0 22px 9px}.rline,.rline.big{grid-template-columns:repeat(2,minmax(0,1fr))}.hhead{flex-wrap:wrap;padding-left:18px}.hbody{padding:0 18px 18px}.hfind{width:180px}}
 #backStart:not([hidden])~.brand{display:none}
 #backStart{color:var(--acc)}
 #tlGuide{margin:5px 0 0 190px;color:var(--ink2);font-size:12px}
@@ -1438,7 +1443,7 @@ button.on,.shotchip.on,button.on:hover{background:var(--sel);box-shadow:var(--ri
     <div class="topL">
       <button id="backStart" hidden>Back to start</button>
       <div class="brand" title="ShotRef"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 12V5h7M20 27h7v-7" fill="none" stroke="#E7E9EC" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 23C13 15 19 22 24 9" fill="none" stroke="#FF9A3C" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="23" r="2.4" fill="#FF9A3C"/><circle cx="24" cy="9" r="2.4" fill="#FF9A3C"/></svg><span class="name">Shot<span class="r">Ref</span></span> <small>Camera moves for AI video</small></div>
-      <input id="projName" type="text" placeholder="Untitled scene" aria-label="Project name" title="Rename" spellcheck="false" maxlength="80" autocomplete="off">
+      <input id="projName" type="text" placeholder="Untitled scene" aria-label="Project name" title="Rename" spellcheck="false" autocomplete="off">
       <button id="bTake" class="menubtn" aria-haspopup="menu" title="Takes: alternative versions of this scene you can switch between and compare">Take 1</button>
       <button id="bFile" class="menubtn" aria-haspopup="menu" title="New, open, save and export">File</button>
       <div class="grp">

@@ -108,7 +108,7 @@ import { gaitPose, shapeOf, cadenceFor, treadPlay, settleCadence, settleGate, re
  * recentWrites                   the line of searches in and writes to the recent list, one at a time; settles when none is left: recentTurn, deleteProjectNow
  * keptModels, keptRead           the downloaded and imported models kept in My models, and their first read: readKeptModels, keepModel, dropKeptModel
  * delJob, recHush                the project the delete window is about (askDeleteProject); a press in the recent list that only ended a menu or a rename
- * modalUnder                     what had the keyboard in the window a question opened over: openModal, closeModal
+ * modalUnder                     what had the keyboard in the window that another one opened over: openModal, closeModal
  * clipPlay                       the template playing on its Start window card (playClip, stopClip; its frames: the const starterClips)
  *                                (the sky dome, skyDome, is a const: its look follows applyEnv and placeSun, its clock applyAll)
  * camState, pilotActive          shot camera at the playhead: applyAll; user is steering it: fly, camControls, records
@@ -816,7 +816,7 @@ function focusDist(cs, t = posedT) {
 /* the item id as something to focus on; null when it is gone, or the camera sits on it */
 const focusObj = id => { const o = typeof id === 'string' && getObj(id), c = rig(); return o && o.type !== 'mark' && !(c.mount === o.id && c.mountSpot) ? o : null; };
 const faceRigs = new Map(), faceKept = new Map(); let faceRev = NaN;
-const otherScene = () => { faceRev = NaN; headCacheRev = -1; }; /* another scene is swapped in or out without an edit (a saved picture, a template): where a face or a head is was worked out for the one before */
+const otherScene = () => { faceRev = NaN; headCacheRev = -1; lampPick.key = null; }; /* another scene is swapped in or out without an edit (a saved picture, a template): where a face or a head is, and which street lamps give light, was worked out for the one before */
 /* the middle of a person's head at t, and how far in front of it their face is: a mannequin outside the scene, posed as the drawn one (as headDelta's) */
 function faceAt(o, t) {
   if (faceRev !== editRev || faceKept.size > 4096) { faceKept.clear(); faceRev = editRev; }
@@ -11050,37 +11050,55 @@ function renderStarterPic(kind) {
 }
 /* ---- the first-start slides (src/slides.js) ---- */
 const slideSets = new Map(); /* set -> as asideSet, while the slides are being drawn */
-const slideSet = kind => { if (!slideSets.has(kind)) slideSets.set(kind, asideSet(kind)); return slideSets.get(kind); };
-/* a film camera on a tripod, in the shot camera's colour, standing on the floor under p and aimed at tg */
-function slideCamera({ p, tg }) {
+const slideSet = kind => { if (!slideSets.has(kind)) { const c = asideSet(kind); c.st.settings.aspect = '16:9'; /* (not what the person starts new projects with) */ slideSets.set(kind, c); } return slideSets.get(kind); };
+const slideDrop = c => { asideDrop(c); if (c.film) { disposeTree(c.film); c.film = null; } };
+/* a film camera on a tripod, in the shot camera's colour; slideCameraAt stands it on the floor under p (up: held that high over it), aimed at tg */
+function slideCamera() {
   const g = new THREE.Group(), top = new THREE.Group(), body = new THREE.MeshStandardMaterial({ color: CAM_COLOR, roughness: 0.6 }), dark = new THREE.MeshStandardMaterial({ color: 0x24262b, roughness: 0.6 }), y = 1.35;
   top.add(mk(BOX(0.26, 0.3, 0.46), body, 0, 0, 0)); const l = mk(new THREE.CylinderGeometry(0.1, 0.075, 0.24, 18), dark, 0, 0, 0.33); l.rotation.x = Math.PI / 2; top.add(l);
   for (const z of [-0.16, 0.13]) { const r = mk(new THREE.CylinderGeometry(0.15, 0.15, 0.09, 22), dark, 0, 0.28, z); r.rotation.z = Math.PI / 2; top.add(r); }
   top.position.y = y + 0.16; g.add(top);
   for (let i = 0; i < 3; i++) { const a = i * Math.PI * 2 / 3, leg = mk(new THREE.CylinderGeometry(0.022, 0.022, y * 1.06, 8), dark, Math.sin(a) * 0.23, y / 2, Math.cos(a) * 0.23); leg.rotation.set(Math.cos(a) * -0.34, 0, Math.sin(a) * 0.34); g.add(leg); }
-  g.traverse(m => { if (m.isMesh) m.castShadow = m.receiveShadow = true; }); g.scale.setScalar(1.25);
-  g.position.set(p[0], 0, p[2]); g.rotation.y = Math.atan2(tg[0] - p[0], tg[2] - p[2]); return g;
+  g.traverse(m => { if (m.isMesh) m.castShadow = m.receiveShadow = true; }); g.scale.setScalar(1.25); return g;
 }
+function slideCameraAt(g, { p, tg }, up = 0) { g.position.set(p[0], up, p[2]); g.rotation.y = Math.atan2(tg[0] - p[0], tg[2] - p[2]); }
 /* a line through points without corners (Catmull-Rom), many points on it */
 function wayAt(pts, u) { const i = Math.min(pts.length - 2, Math.floor(u)), f = u - i, P = n => pts[clamp(n, 0, pts.length - 1)]; return P(i).map((_, j) => { const [a, b, c, d] = [P(i - 1)[j], P(i)[j], P(i + 1)[j], P(i + 2)[j]]; return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a))); }); }
 const smoothWay = pts => Array.from({ length: 41 }, (_, i) => wayAt(pts, i / 40 * (pts.length - 1)));
-function slidePic(kind, { t, w, from, camera }) {
-  const c = slideSet(kind), own = c.st.camera, hh = Math.round(w * 9 / 16); if (c.bad) throw new Error('The slide\'s scene could not be drawn.');
-  const prop = camera != null && slideCamera(own.keys[camera]);
-  if (from) c.st.camera = { ...own, base: { ...from }, keys: [], lookAtId: null, follow: false };
-  try {
-    return asideDraw(c, () => {
-      const r = getExportRenderer(w, hh); if (prop) scene.add(prop);
-      renderExportFrame(r, Math.min(lastT(), t), w, hh);
-      const cv = h('canvas', { width: w, height: hh }); cv.getContext('2d').drawImage(r.domElement, 0, 0, w, hh, 0, 0, w, hh);
-      renderCam.updateMatrixWorld(true); const see = renderCam.projectionMatrix.clone().multiply(renderCam.matrixWorldInverse);
-      return { cv, path: smoothWay(SLIDE_WALK), at: q => { const v = new THREE.Vector3(...q).applyMatrix4(see); return [(v.x + 1) / 2 * w, (1 - v.y) / 2 * hh]; } };
-    });
-  } finally { c.st.camera = own; if (prop) { scene.remove(prop); disposeTree(prop); } }
+/* where a set's shot camera is at time t, on the line that is drawn for it: { p, tg, f } */
+function slideCamAt(kind, t) {
+  const keys = slideSet(kind).st.camera.keys, i = Math.max(0, keys.findIndex(k => k.t >= t) - 1), u = i + (t - keys[i].t) / (keys[i + 1].t - keys[i].t), k = u - i;
+  return { p: wayAt(keys.map(x => x.p), u), tg: wayAt(keys.map(x => x.tg), u), f: keys[i].f + (keys[i + 1].f - keys[i].f) * k, roll: 0, fd: keys[i].fd };
 }
-const slides = createSlides({ $, h, copy: TOUR_COPY.slides, assistant: () => hasFeature('assistant'), openModal, closeModal: id => closeModal($('#' + id)), pic: slidePic,
-  camAt: (kind, t) => { const keys = slideSet(kind).st.camera.keys, i = Math.max(0, keys.findIndex(k => k.t >= t) - 1); return wayAt(keys.map(k => k.p), i + (t - keys[i].t) / (keys[i + 1].t - keys[i].t)); },
-  drop: () => { for (const c of slideSets.values()) asideDrop(c); slideSets.clear(); asideTidy(); if (exRenderer) { clearTimeout(exReleaseTimer); exReleaseTimer = setTimeout(releaseExportMemory, 3000); } },
+/* pictures of a set, each { cv: the canvas it goes on, w: how wide, t: the moment, from: a camera to look from (else the shot's own), film: { p, tg, up }: the film
+   camera stands there }, all in one turn. rain 0 to 1: how much of the set's rain falls. lift(o, n): how high over its place an item hangs (n: which of its kind it is),
+   null: not there yet. -> for each picture where a point of the scene is in it, or null while it can't be drawn. The set itself is as it was afterwards */
+function slidePics(kind, list, { rain = 1, lift = null } = {}) {
+  const c = slideSet(kind), st = c.st, own = st.camera, S = st.settings, wet = S.weather, back = [];
+  const look = from => (from ? { ...own, base: { ...from }, keys: [], lookAtId: null, follow: false } : own);
+  if (wet && rain < 1) { const amount = Math.round(wet.amount * rain * 20) / 20; if (amount) S.weather = { ...wet, amount }; else delete S.weather; }
+  if (lift) { const nth = {}; for (const o of st.objects) { const up = lift(o, nth[o.type] = (nth[o.type] ?? -1) + 1); if (up === 0) continue; back.push([o, o.visible, o.base, o.keys]); if (up === null) o.visible = false; else { const at = k => ({ ...k, p: [k.p[0], k.p[1] + up, k.p[2]] }); o.base = at(o.base); o.keys = o.keys.map(at); } } }
+  st.camera = look(list[0].from);
+  try {
+    const seen = asideDraw(c, () => {
+      const W = Math.max(...list.map(o => o.w)), H = Math.round(W * 9 / 16), r = getExportRenderer(W, H); /* (one size for all of them: a new size each time costs more than the picture) */
+      const out = list.map(({ cv, w, t, from, film }) => {
+        const hh = Math.round(w * 9 / 16); st.camera = look(from); otherScene();
+        if (film) { scene.add(c.film = c.film || slideCamera()); slideCameraAt(c.film, film, film.up); } else if (c.film) scene.remove(c.film);
+        renderExportFrame(r, Math.min(lastT(), t), w, hh); if (c.film) scene.remove(c.film);
+        if (cv.width !== w || cv.height !== hh) { cv.width = w; cv.height = hh; }
+        cv.getContext('2d').drawImage(r.domElement, 0, H - hh, w, hh, 0, 0, w, hh);
+        renderCam.updateMatrixWorld(true); const see = renderCam.projectionMatrix.clone().multiply(renderCam.matrixWorldInverse);
+        return q => { const v = new THREE.Vector3(...q).applyMatrix4(see); return [(v.x + 1) / 2 * w, (1 - v.y) / 2 * hh]; };
+      });
+      return exLost(r) ? null : out; /* (the graphics card was reset: once more, with a new renderer) */
+    });
+    if (c.bad) { slideDrop(c); slideSets.delete(kind); throw new Error('The slide\'s scene could not be drawn.'); } /* (built again for the next slide: it may have been this one picture) */
+    return seen;
+  } finally { st.camera = own; if (wet) S.weather = wet; for (const [o, vis, base, keys] of back) Object.assign(o, { visible: vis, base, keys }); if (c.film) scene.remove(c.film); }
+}
+const slides = createSlides({ $, h, copy: TOUR_COPY.slides, assistant: () => hasFeature('assistant'), openModal, closeModal: id => closeModal($('#' + id)), pics: slidePics, camAt: slideCamAt, walk: smoothWay(SLIDE_WALK), calm: () => ask.calmMotion(),
+  drop: () => { for (const c of slideSets.values()) slideDrop(c); slideSets.clear(); /* (they have no files; those of My templates may be open behind) */ if (exRenderer) { clearTimeout(exReleaseTimer); exReleaseTimer = setTimeout(releaseExportMemory, 3000); } },
   done: firstTime => { if (firstTime) openStarters(true); } });
 /* firstTime: a fresh install; the start window follows them */
 function openSlides(firstTime = false) {
@@ -11195,8 +11213,9 @@ function showHome(view) {
   $('#mStartT').textContent = view === 'mine' ? 'My templates' : TOUR_COPY.start.title; $('#startGrid').scrollTop = 0; drawStarters();
   if (view === 'mine') readMyTemplates(); /* (already read, unless the start of the app was quicker) */
 }
+const homeFront = () => { const m = openModals().pop(); return !!m && m.id === 'mStart'; }; /* open, and no other window over it */
 function openHome(view) {
-  endSlides(); if (!homeOpen()) openModal('mStart');
+  endSlides(); if (!homeFront()) openModal('mStart');
   const p = showHome(view), a = document.activeElement; if (!a || !a.closest('.modal') || !a.getClientRects().length) $('#homeNav .on').focus(); /* (what had the keyboard is on a page that went) */
   return p;
 }
@@ -11206,6 +11225,7 @@ function leaveHome() { startFirst = false; closeModal($('#mStart')); }
 let startFirst = false, startBack = false; /* startBack: opened by Back to start, so closing it goes back to the example, not on to the guide */
 function openStarters(firstLaunch = false, back = false) {
   if (practicing) return endPracticeFirst(() => openStarters(firstLaunch, back));
+  if (rec) { toast('Finish the recording first.', null, 'bad'); return; } /* (its pictures would be drawn as part of it) */
   startFirst = !!firstLaunch || slides.isOpen() && slides.first() /* (File > New over the first slides: still the first start) */; startBack = back; startSel = null;
   openHome('built'); const c = $('#startGrid .card'); if (c) c.focus();
 }
@@ -11373,7 +11393,7 @@ function replaceProject(newState, newAssets = {}, label, quiet = false, fresh = 
   if (tourHandle) { try { tourHandle.end('external'); } catch (e) { console.error('ShotRef: the tour did not end cleanly', e); } } /* a quick tour is looking at the scene being swapped; the hands-on one also leaves practice here */
   if (practicing) endPracticeFirst(() => {}); /* every caller asks first; this keeps a missed one from mixing the two scenes */
   endModes(); if (playing) setPlaying(false); /* Open, New, a starter or a dropped project while placing, drawing a path, recording or playing: first, or the next line writes nothing */
-  recentFlush(); /* the project being left, if it has edits the list does not have */
+  tourStill = stillBack; try { recentFlush(); } finally { tourStill = false; } /* the project being left, if it has edits the list does not have (a Still one, whatever the tour showed) */
   snapHold = true;
   const prev = { state, assets, selected, selIds: selIds.slice(), T, hist: hist.slice(), histDoc: histDoc.slice(), histId: histId.slice(), doc: platform.getDoc(), hi, recent: recentDoc };
   try {
@@ -11640,10 +11660,12 @@ const sceneName = () => {
 };
 /* Save and Save as suggest the scene's name ("Untitled scene" if never named); web downloads use it too */
 const projectFileName = () => (sceneName().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().slice(0, 120) || 'Untitled scene') + '.shotref';
+/* a name of at most 80 signs, never cut inside one (an emoji of several, a letter with its accents) */
+const cutName = v => { const s = String(v).trim(); if (s.length <= 80) return s; const l = typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter().segment(s), x => x.segment) : [...s]; return l.slice(0, 80).join('').trim(); };
 /* the scene name follows the file it was opened from or saved to (not an edit: no undo step, no unsaved mark) */
 function nameFromFile() {
   if (!linkedFile()) return;
-  const nm = fileBase(platform.currentName()).slice(0, 80);
+  const nm = cutName(fileBase(platform.currentName()));
   if (!state.meta) state.meta = { id: recentId(), name: '' };
   if (state.meta.name !== nm && !(autoNamed(nm) && state.meta.name)) {
     state.meta.name = nm; markRecentDirty();
@@ -11725,8 +11747,7 @@ const projectDefaults = () => ({ settings: DEFAULT_SETTINGS, camera: defaultStat
 const BAD_FILE = "This isn't a ShotRef project, or the file is damaged.";
 /* Open a .shotref / .json project (Open button, Ctrl+O, drag-drop and the desktop app's file events all come here). Asks first if the scene has anything in it.
    `file` is { name, path } when the desktop app knows where it came from, { name, mtime, handle } when the browser gave a file Save can write back to. */
-let launchFile = false; /* a file came from the desktop shell (launch, double-click, Recent): the starter sets must not open over it */
-let launchWait = false; /* such a file is being read: a first start waits for it */
+let launchFile = false; /* a file from the desktop shell (launch, double-click, Recent) opened: the starter sets must not open over it */
 let recentPick = null; /* { id, path }: the entry of the recent list whose file the desktop app is reading (openRecentRow) */
 let reDirty = false; /* Discard after a crash is opening the saved file: until it is read, the recovered scene on screen is unsaved work */
 const CANT_READ = "That file couldn't be read, so nothing was opened.";
@@ -11747,7 +11768,7 @@ function loadProjectText(txt, file, fromShell = false, unsaved = false, row = nu
     /* photos and models the file names but doesn't hold (or holds damaged): say so, rather than a plain "Project opened" */
     const missing = [...usedAssetIds(d.state)].filter(id => !d.assets[id] || assetTooWide(d.assets[id])).length;
     try {
-      replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh, n); platform.setCurrent(file && file.name, file && file.path, file && file.mtime, file && file.handle); if (unsaved) platform.setDirty(true);
+      replaceProject(d.state, d.assets, missing ? null : 'Project opened', false, fresh, n); platform.setCurrent(file && file.name, file && file.path, file && file.mtime, file && file.handle); if (unsaved) platform.setDirty(true); if (fromShell) launchFile = true;
       if (row !== null) takeRecentRow(row); else findRecentRow(file);
       nameFromFile(); syncTopUI(); markRecentDirty(); setTimeout(recentFlush, 1500); /* an opened project is at the top of the recent list at once */
       if (missing) toast('Project opened, but ' + (missing === 1 ? "1 photo or model is missing from the file or couldn't be read." : missing + " photos or models are missing from the file or couldn't be read."), 6000, 'bad');
@@ -15186,16 +15207,20 @@ function applyHandsTourSwitch() { $('#helpTourHands').hidden = !handsTourOn(); }
 function setHandsTour(on) { setPref('handsTour', !!on); applyHandsTourSwitch(); }
 
 /* ============================== modals ============================== */
-const openModals = () => $$('.modal').filter(m => !m.classList.contains('hidden'));
+/* the open windows, the one in front last (the order they were opened in, not the page's) */
+let modalNo = 0;
+const openModals = () => $$('.modal').filter(m => !m.classList.contains('hidden')).sort((a, b) => (+a.dataset.no || 0) - (+b.dataset.no || 0));
 /* buttons, fields and rows a keyboard user can reach inside a dialog */
 const focusables = m => [...m.querySelectorAll('button, select, input, textarea, [tabindex]')].filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
 let modalReturn = null;
-let modalUnder = null; /* what had the keyboard in the window a question opened over */
+const modalUnder = new WeakMap(); /* a window opened over another -> what had the keyboard in that one */
 const OVER_MODALS = ['mConfirm', 'mDelProj', 'mNews', 'mSlides']; /* a question asked over another window: Esc closes only it */
 function openModal(id) {
   if (pictureOnly) onlyPicture(false);
-  const m = $('#' + id), ae = document.activeElement;
-  if (!openModals().length && ae && ae !== document.body) modalReturn = ae; else if (openModals().length && OVER_MODALS.includes(id)) modalUnder = ae;
+  if (!OVER_MODALS.includes(id)) endSlides(); /* (a Windows menu works over them) */
+  const m = $('#' + id), ae = document.activeElement, open = openModals().filter(x => x !== m);
+  if (m.classList.contains('hidden')) { if (!open.length && ae && ae !== document.body) modalReturn = ae; else if (open.length) modalUnder.set(m, ae); } /* (one that is open already only comes to the front) */
+  m.dataset.no = ++modalNo; m.style.zIndex = open.length ? Math.max(...open.map(x => +x.style.zIndex || 50)) + 1 : '';
   m.classList.remove('hidden'); requestRender();
   if (id === 'mExport') exBody('run'); /* only an export opens it (UX 1.13: no Video options… window; Change in the Export panel holds every setting) */
   if (exporting && id === 'mExport') return; /* the export lock owns focus */
@@ -15213,13 +15238,15 @@ function setHelpTab(k) {
 }
 function closeModal(el) {
   const m = el.closest('.modal'); if (exporting && (m.id === 'mExport' || m.id === 'mCompare')) return;
-  if (m.id === 'mDelProj') { if (delJob && delJob.busy) return; delJob = null; } /* it is being deleted: the window closes when that is done */
+  const del = m.id === 'mDelProj' && delJob;
+  if (m.id === 'mDelProj') { if (delJob && delJob.busy) return; delJob = null; $('#dpList').innerHTML = ''; } /* it is being deleted: the window closes when that is done */
   m.classList.add('hidden'); requestRender();
   if (m.id === 'mSlides') { const f = slides.first(); slides.closed(); if (f && openModals().length) return; } /* the first time the start window follows, and keeps the keyboard */
-  if (m.id === 'mStart') $('#recentGrid').innerHTML = ''; /* each card holds its whole project */
+  if (m.id === 'mStart') { $('#recentGrid').innerHTML = ''; if (menuBtn && !menuBtn.isConnected) menuBtn = null; } /* each card holds its whole project */
   if (m.id === 'mStart') dropClips(); /* the templates' frames and builds are let go */
   if (m.id === 'mStart' && startFirst) { startFirst = false; if (!startBack) setTimeout(startGuide, 0); } /* the first-run start screen closed with × or Esc */
-  if (OVER_MODALS.includes(m.id) && modalUnder) { const u = modalUnder; modalUnder = null; if (openModals().length && u.isConnected && u.getClientRects().length) u.focus(); }
+  const u = modalUnder.get(m), top = openModals().pop(); modalUnder.delete(m);
+  if (top && !top.contains(document.activeElement)) { if (u && u.isConnected && u.getClientRects().length && top.contains(u)) u.focus(); else if (del) focusRecent(del.r.id); else { const f = focusables(top).find(x => !x.hasAttribute('data-close')); if (f) f.focus(); } } /* (that may have been drawn again meanwhile) */
   if (!openModals().length && modalReturn) { const r = modalReturn; modalReturn = null; if (r.isConnected && !r.closest('.modal')) r.focus(); }
 }
 /* Tab and Shift+Tab cycle inside the topmost open dialog (U4) */
@@ -15334,6 +15361,7 @@ function onDesktopMenu(cmd) {
     if ((!$('#mConfirm').classList.contains('hidden') && cfCb === closeSave) || closeBusy) return; /* or while its Save or "Don't save" runs */
     platform.closeAsked(); closeRequested(); return;
   }
+  if (exporting && (cmd === 'about' || cmd === 'check-updates')) { toast('Wait for the export to finish.', null, 'bad'); return; } /* (it would stand over the export, and nothing in it could be clicked) */
   if (cmd === 'about') { openAbout(); return; } /* only a window: a running tour just pauses under it */
   if (cmd === 'check-updates') { platform.checkUpdates(); openAbout(); return; } /* Help > Check for updates…: the result shows in About */
   if (practicing && !/^tour-/.test(cmd)) { endPracticeFirst(() => onDesktopMenu(cmd)); return; }
@@ -15345,7 +15373,7 @@ function onDesktopMenu(cmd) {
   else if (cmd === 'save-template') openSaveTemplate();
   else if (cmd === 'recent') openRecent();
   else if (cmd.startsWith('recent:')) openRecentById(cmd.slice(7));
-  else if (cmd === 'export') goStep('export');
+  else if (cmd === 'export') { endSlides(); goStep('export'); }
   else if (cmd === 'help') openModal('mHelp');
   else if (cmd === 'slides') openSlides();
   else if (cmd === 'tour-basic') { endSlides(); startTour('basic'); }
@@ -15826,9 +15854,9 @@ function wireTemplates() {
   $('#fTpl').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) addPickedFile(f); };
   $('#tplGo').onclick = () => startPicked(); $('#tplDel').onclick = deletePicked; $('#tplFile').onclick = filePicked;
   const f = $('#tplName'); f.onchange = () => { tplRenaming = renamePicked().catch(e => console.error('ShotRef: could not rename the template', e)); };
-  f.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); f.blur(); } else if (e.key === 'Escape') { const t = startSel && myTpl(startSel); if (t && f.value !== t.name) f.value = t.name; else closeModal(f); } }; /* (the window's own Escape waits while somebody types) */
+  f.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); f.blur(); } else if (e.key === 'Escape') { const t = startSel && myTpl(startSel); if (t && f.value !== t.name) f.value = t.name; else closeModal(f); e.stopPropagation(); } }; /* (the window's own Escape waits while somebody types) */
   $('#tsName').oninput = paintSaveTemplate; $('#tsSave').onclick = doSaveTemplate;
-  for (const id of ['#tsName', '#tsAbout']) $(id).onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doSaveTemplate(); } else if (e.key === 'Escape') closeModal($(id)); };
+  for (const id of ['#tsName', '#tsAbout']) $(id).onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doSaveTemplate(); } else if (e.key === 'Escape') { closeModal($(id)); e.stopPropagation(); /* (or the same key closes the window under it too) */ } };
 }
 /* ---- custom models (kits.js) in the main objects library ----
    A recipe belongs to its project (state.kits) until the user picks "Add this to the main objects library": then a copy goes to
@@ -18926,13 +18954,13 @@ function whenText(t, now = Date.now()) {
 const RECENT_DAYS = [['Today', n => n < 1], ['This week', n => n < 7], ['Earlier', () => true]];
 async function openRecent() {
   if (practicing) return endPracticeFirst(openRecent);
-  if (exporting) { toast('Wait for the export to finish.', null, 'bad'); return; }
+  if (exporting || rec) { toast(rec ? 'Finish the recording first.' : 'Wait for the export to finish.', null, 'bad'); return; }
   startSel = null; await openHome('projects');
-  const c = $('#recentGrid .cur') || $('#recentGrid .rcard'); if (c && homeOpen() && startView === 'projects' && !document.activeElement.closest('.hfind, .modal:not(#mStart)')) $('.ropen', c).focus();
+  const c = $('#recentGrid .cur') || $('#recentGrid .rcard'); if (c && homeFront() && startView === 'projects' && !document.activeElement.closest('.hfind, .modal:not(#mStart)')) $('.ropen', c).focus();
 }
 /* the keyboard on a card after the list was made again: that one, else the first that shows, else Find a project */
 function focusRecent(id) {
-  if (!homeOpen() || startView !== 'projects') return;
+  if (!homeFront() || startView !== 'projects') return;
   const l = $$('#recentGrid .rcard').filter(c => !c.hidden && c.getClientRects().length), c = l.find(x => x.dataset.id === String(id)) || l[0]; (c ? $('.ropen', c) : $('#recFind')).focus();
 }
 const findText = s => String(s).normalize('NFC').toLowerCase(); /* (é is one letter or two, depending on where it was typed) */
@@ -18966,7 +18994,7 @@ async function renderRecent() {
       h('div', { class: 'rfoot' }, h('b', { title: rowName(r), dir: 'auto' }, rowName(r)), more), h('small', null, known === false ? CANT_OPEN : about()));
     const items = () => [...(readable() ? [{ id: 'rename', label: 'Rename', fn: () => startRecentRename(card, r) }] : []),
       ...(rowPath(r) ? [{ id: 'unlist', label: 'Remove from this list', fn: () => {
-        const go = async () => { if (await dropRow(r) === 'changed') toast(ROW_CHANGED, 6000, 'bad'); await renderRecent(); focusRecent(r.id); };
+        const go = async () => { const was = await dropRow(r); if (was === 'gone' && r.id === recentId()) { clearTimeout(recentTimer); recentTimer = null; recentDirty = false; } /* (a write still waiting would put it back; the next edit does) */ if (was !== 'gone') toast(was === 'changed' ? ROW_CHANGED : "The project couldn't be taken off this list. Close ShotRef, open it again and try once more.", 6000, 'bad'); await renderRecent(); focusRecent(r.id); };
         if (!cur && r.dirty !== false && typeof r.data === 'string') confirmBox('Remove "' + rowName(r) + '" from this list?', 'It has changes that are not saved to ' + recentFile(r).name + '. They go with it. The file stays.', go, 'Remove'); else go();
       } }] : []),
       '-', { id: 'delete', label: 'Delete…', danger: true, fn: () => askDeleteProject(r) }].filter((x, i) => x !== '-' || i);
@@ -18987,7 +19015,7 @@ const rowName = r => String(r.name || 'Untitled scene');
 const rowPath = r => { const f = recentFile(r); return platform.kind === 'desktop' && f && typeof f.path === 'string' ? f.path : null; };
 /* Rename on a card: its name becomes a field (Enter or a click elsewhere keeps it, Esc doesn't) */
 function startRecentRename(card, r) {
-  const b = $('b', card), f = h('input', { class: 'rname', type: 'text', maxlength: 80, dir: 'auto', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Project name' }); let over = false;
+  const b = $('b', card), f = h('input', { class: 'rname', type: 'text', dir: 'auto', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Project name' }); let over = false;
   f.value = rowName(r); const was = f.value; b.replaceWith(f); f.focus(); f.select();
   const back = async (keep, focus) => {
     if (over) return; over = true; f.disabled = true;
@@ -19000,7 +19028,7 @@ function startRecentRename(card, r) {
 }
 /* one name per project, as in the top bar: a saved file is renamed in its folder; the open project is renamed as the top bar does it */
 async function renameRecent(r, v) {
-  const nm = [...String(v).replace(/\s+/g, ' ').trim()].slice(0, 80).join(''); if (!nm || nm === rowName(r)) return;
+  const nm = cutName(String(v).replace(/\s+/g, ' ')); if (!nm || nm === rowName(r)) return;
   if (r.id === recentId()) { await renameProject(nm); if (!(await saveRecentNow())) await renameRow(r.id, sceneName() || nm); return; }
   const path = rowPath(r); if (!path) { await renameRow(r.id, nm); return; }
   const at = await platform.projectFile(path);
@@ -19032,11 +19060,12 @@ function modelsIn(st, files) {
   for (const id of usedAssetIds(st)) { const a = files[id]; if (a && a.kind === 'model' && a.b64) put({ kind: 'file', key: modelKey(a), name: String((a.source && a.source.title) || String(a.name || '').replace(/\.(glb|gltf)$/i, '') || 'Model'), asset: a, lib: !!keptOf(a) }); }
   return [...out.values()].map(m => ({ ...m, keep: m.lib, thumb: '' }));
 }
-/* takes a row off the list, unless another tab wrote it since this list was read: -> 'gone' | 'changed' | 'failed' */
+/* takes a row off the list, unless another tab wrote it since this list was read (what this page wrote itself is no surprise): -> 'gone' | 'changed' | 'failed' */
 const ROW_CHANGED = 'This project was changed in another window just now, so it was kept. Look at it again, then choose once more.';
-async function dropRow(r, sure = false) {
+const rowMoved = (r, now) => !!now && now.updated !== r.updated && now.updated !== rowOurs.get(r.id);
+async function dropRow(r) {
   let out = 'gone';
-  const ok = await recentTx('readwrite', st => { const g = st.get(r.id); g.onsuccess = () => { if (!sure && g.result && g.result.updated !== r.updated) out = 'changed'; else st.delete(r.id); }; return true; });
+  const ok = await recentTx('readwrite', st => { const g = st.get(r.id); g.onsuccess = () => { if (rowMoved(r, g.result)) out = 'changed'; else st.delete(r.id); }; return true; });
   return ok ? out : 'failed';
 }
 async function askDeleteProject(r) {
@@ -19049,7 +19078,7 @@ async function askDeleteProject(r) {
   const texts = []; let list = [], unread = false;
   if (path) { const at = await platform.projectFile(path, true); j.gone = !!at.gone; j.mtime = at.mtime; if (typeof at.text === 'string') texts.push(at.text); }
   const dirty = cur ? platform.isDirty() : r.dirty !== false && typeof r.data === 'string'; /* changes that are only in the kept copy */
-  if (!cur && typeof r.data === 'string' && (dirty || !texts.length)) texts.push(r.data);
+  if (typeof r.data === 'string' && (cur ? r.updated !== rowSeen.get(r.id) : dirty || !texts.length)) texts.push(r.data); /* (open here, but another tab wrote it since: what only that copy has is listed too) */
   if (delJob !== j) return;
   if (cur) list = modelsIn(state, assets); else unread = !(j.gone && !texts.length);
   for (const x of texts) try { const d = normalizeProject(JSON.parse(x), projectDefaults()), had = new Set(list.map(m => m.key)); list.push(...modelsIn(d.state, d.assets).filter(m => !had.has(m.key))); unread = false; } catch (e) { /* the other one may read */ }
@@ -19109,7 +19138,7 @@ function wireDelProject() {
 }
 /* resolves null when done, else what to say (the project is then still there) */
 async function deleteProjectNow(j) {
-  if (j.r.id !== recentId()) { const q = await recentTx('readonly', st => st.get(j.r.id)), now = q && q.result; if (now && now.updated !== j.r.updated) { renderRecent(); return ROW_CHANGED; } }
+  await recentWrites; { const q = await recentTx('readonly', st => st.get(j.r.id)); if (!q) return "The list of projects can't be read right now, so nothing was deleted. Close ShotRef, open it again and try once more."; if (rowMoved(j.r, q.result)) { await renderRecent(); return ROW_CHANGED; } } /* (before its file goes) */
   for (const m of j.list) if (m.keep) { /* every ticked one, those in My models too: a list held for this visit only (blocked or full storage) is no safe place */
     if (!m.thumb && !m.lib) m.thumb = await modelPic(m);
     const mem = kitLibMem, ok = m.kind !== 'kit' ? await keepModel(m.asset, m.name, m.thumb) : !kitInLibrary(m.kit) ? kitIntoLibrary(m.kit) : !kitLibMem || writeKitLibrary(kitLibMem);
@@ -19120,7 +19149,7 @@ async function deleteProjectNow(j) {
   await recentWrites;
   const open = () => j.r.id === recentId(); /* asked again: File > Open recent works behind the window */
   if (open()) { clearTimeout(recentTimer); recentTimer = null; recentDirty = false; recentDoc.forgot++; } /* a write of it still waiting writes nothing */
-  const went = await dropRow(j.r, open()); if (went === 'changed') { renderRecent(); return ROW_CHANGED; }
+  const went = await dropRow(j.r); if (went === 'changed') { markRecentDirty(); await renderRecent(); return ROW_CHANGED; }
   if (went === 'failed') return (j.path ? 'The file is in the Recycle Bin, but the project' : 'The project') + " couldn't be taken off this list. Close ShotRef, open it again and try once more.";
   if (platform.kind === 'web') keepRowLink(); /* and its file is forgotten (the file itself stays) */
   if (open()) { /* nothing of it stays on the screen, in undo or in the autosave */
@@ -19152,8 +19181,7 @@ async function openRecentRow(r, readable, cur, n = askOpen()) {
   }
   if (!cur) rowSeen.set(r.id, r.updated); /* what opens now: a write by another tab since is not this one's to replace */
   if (!readable) { toast("This project can't be opened here (damaged, or made by a newer ShotRef). It stays in the list until you remove it.", 5000, 'bad'); return; }
-  leaveHome();
-  if (cur) return;
+  if (cur) { leaveHome(); return; } /* (else the window goes when it opens: replaceProject. Cancel comes back to it) */
   /* a saved file's copy opens linked to that file again (Save writes there only while the file is unchanged on disk, else asks where);
      a copy that never had a file counts as unsaved on the desktop, so Save asks where to put it */
   const f = recentFile(r), file = f ? { name: f.name, path: platform.kind === 'desktop' && typeof f.path === 'string' && !unread ? f.path : undefined, mtime: typeof f.mtime === 'number' ? f.mtime : undefined } : undefined;
@@ -19248,7 +19276,7 @@ function wire() {
   pn.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') pn.blur(); else if (e.key === 'Escape') { pn.value = sceneName(); pn.blur(); } });
   /* a long name ends in "…" (CSS) and shows in full on hover; one that fits keeps the "Rename" tip */
   pn.addEventListener('mouseenter', () => { pn.title = document.activeElement !== pn && pn.scrollWidth > pn.clientWidth + 1 ? pn.value : 'Rename'; });
-  pn.addEventListener('change', () => renameProject(pn.value.trim().slice(0, 80)));
+  pn.addEventListener('change', () => renameProject(cutName(pn.value)));
   $$('#lenSet [data-len]').forEach(b => b.onclick = () => askDuration(+b.dataset.len, b));
   $('#cbStart').onclick = () => setShotEnd('start'); $('#cbEnd').onclick = () => setShotEnd('end'); $('#cbRec').onclick = () => rec ? stopRecord() : startRecord();
   $('#bUndo').onclick = undo; $('#bRedo').onclick = redo;
@@ -19777,7 +19805,7 @@ function wire() {
     if (isField(ae) && (e.key === 'Delete' || e.key === 'Backspace')) return;
     const om = openModals();
     if (om.length) {
-      if (e.key === 'Escape') { const q = om[om.length - 1]; if (OVER_MODALS.includes(q.id)) closeModal(q); else om.forEach(m => closeModal(m)); } /* a question over a window: only the question */
+      if (e.key === 'Escape') { const q = om[om.length - 1]; closeModal(q); } /* only the one in front */
       /* Enter = OK in the confirm box, unless a button there has focus (then that button runs) */
       else if (e.key === 'Enter' && om[om.length - 1].id === 'mConfirm' && !(ae && ae.tagName === 'BUTTON' && ae.closest('#mConfirm'))) { e.preventDefault(); $('#cfOk').click(); }
       return;
@@ -19956,7 +19984,7 @@ async function boot() {
     platform.connector.onState(s => { for (const f of [...aiLinkWatch]) try { f(s); } catch (e) { console.error(e); } });
     platform.connector.serve({ tools: linkTools(AI_TOOLS) }, c => { if (!aiLink.busy) aiLinkClient = c.client || aiLinkClient; return aiLink.call(c.name, c.input, { from: c.from, gone: c.gone }); });
   }
-  platform.onOpenFile(f => { if (f && f.asked && f.text === undefined) { if (f.failed) launchWait = false; else { openAsks.set(f.asked, askOpen()); launchWait = true; } return; } /* it is being read (or could not be) */ launchWait = false; if (f && typeof f.text === 'string') { const n = openNo(f); if (n >= openSeq) launchFile = true; loadProjectText(f.text, f, true, false, null, n); } }); /* (the slides and the start window go when it opens: replaceProject; a damaged one leaves them) */
+  platform.onOpenFile(f => { if (f && f.asked && f.text === undefined) { if (f.failed) openAsks.delete(f.asked); else openAsks.set(f.asked, askOpen()); } /* it is being read (or could not be) */ else if (f && typeof f.text === 'string') loadProjectText(f.text, f, true, false, null, openNo(f)); }); /* (the slides and the start window go when it opens: replaceProject; a damaged one leaves them) */
  { let counted = false; try { counted = sessionStorage.getItem('shotref.counted'); sessionStorage.setItem('shotref.counted', '1'); } catch (e) { } if (!counted) setPref('launchCount', Math.min(1e6, (+getPref('launchCount', 0) || 0) + 1)); } /* once per browser session, not per page load */
   applyPrefs(); setView('editor'); setGizmoMode('translate');
   requestAnimationFrame(frame);
@@ -19966,7 +19994,7 @@ async function boot() {
   if (autosaveOff) toast(NO_AUTOSAVE, 6000, 'bad'); /* starter sets still open below on a first visit */
   if (broken) toast("Your last session couldn't be restored, so ShotRef started a fresh scene.", 5000, 'bad');
   else if (embedded) { if (EMBED.message) toast(EMBED.message, 7000); }
-  else if (!restored && !seen) setTimeout(function look() { if (launchWait) { setTimeout(look, 200); return; } if (!openModals().length && !launchFile) { firstRunRev = editRev; if (noted) openSlides(true); else openStarters(true); /* where nothing can be remembered the slides would come at every start */ } }, 400);
+  else if (!restored && !seen) { const rev = editRev; setTimeout(function look() { if (openAsks.size || openModals().length) { setTimeout(look, 200); return; } /* a file is being read, or something is asked: after it */ if (!launchFile && !rec && !exporting && editRev === rev) { firstRunRev = editRev; if (noted) openSlides(true); else openStarters(true); /* where nothing can be remembered the slides would come at every start */ } }, 400); }
   /* photos and models come from IndexedDB (async); legacy autosaves carry them inline */
   if (broken) idb.noPrune = true; /* the broken autosave's files may live only in IndexedDB */
   /* while a broken autosave is kept aside, never prune the files it lists (C4) */
@@ -20030,7 +20058,7 @@ async function boot() {
       return { horizon: pc(d)[1], people: ids.map(id => { const g = aiRig(id); return { eye: pc(g.eye), head: pc(g.top), feet: pc(g.feet) }; }), cam: { p: c.p, f: c.f } }; } finally { T = keep; applyAll(T); } },
     clearKey: () => platform.ai.clearKey(), stepId: () => histId[hi], answerShot: () => (aiAns ? aiShotOf() : null), hasFeature, openSettings: () => openSettings('ai'),
     /* the answer's camera and playhead as its calls see them (aiOnShot), the person steering their camera, and a picture's or take's custom models as drawn */
-    onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: v => { pilotActive = !!v; },
+    onShotCam: () => aiOnShot(() => { applyAll(T); prepRenderCam(T); return { p: renderCam.position.toArray().map(v => Math.round(v * 100) / 100), t: T }; }), setPilot: (v, p, tg) => { pilotActive = !!v; if (p) { shotCam.position.fromArray(p); camControls.target.fromArray(tg); shotCam.lookAt(...tg); } }, flight: () => ({ on: pilotActive, p: shotCam.position.toArray(), q: shotCam.quaternion.toArray(), tg: camControls.target.toArray() }), isDirty: () => platform.isDirty(),
     picKits: id => { const f = pics()[picIndex(id)], ns = f && picState(f); return ns ? (ns.kits || []).map(k => k.id) : null; },
     takeKits: id => { const t = (state.takes || []).find(x => x.id === id); return t && typeof t.snap === 'string' ? (compareScene(t, state).kits || []).map(k => k.id) : null; }, moveShot }, ctxLabels: (id, at) => ctxItems(id ? { id } : null, at ? { x: at[0], z: at[1] } : null).filter(i => i.label).map(i => i.label), startRecord, get recording() { return !!rec; }, setKeySel: l => { keySel = l.map(x => ({ ...x })); paintKeySel(); }, removeSelectedKeys, removeKey, undo, redo, exportBuffer: () => exRenderer ? [exRenderer.domElement.width, exRenderer.domElement.height, dofKit.has(exRenderer)] : null, readAutosave: readStoredAutosave, autosaveWrites, autosaveKept: () => autosaveKept, leaveUnsafe, recentId: () => recentId(), floatOffsets, tremor, weightOffsets, lagOffset, springKernel, camHistory, subjectHistory, rideOffsets, rideMotion: (id, t) => rideMotion(getObj(id), t),
     setFps, headDelta: (id, t) => { const d = headDelta(getObj(id), t); return { p: d.p.toArray(), q: d.q.toArray(), hp: d.hp.toArray() }; }, /* the head itself, before softening */ peekHasSubject, renderCamAt: t => { try { applyAll(t); prepRenderCam(t); return { p: renderCam.position.toArray(), q: renderCam.quaternion.toArray() }; } finally { applyAll(T); prepRenderCam(T); } }, toast, basicStops, practice: { enter: () => enterPractice(), enterEarly: () => enterPractice(true), leave: leavePractice, active: () => !!practicing }, practicing: () => !!practicing, stateForSave, saveProject, clearRecents, parityProblems, openAbout, checkQuietly: () => platform.updates.quietly(), docInfo: () => ({ dirty: platform.isDirty(), name: platform.currentName(), path: platform.currentPath(), doc: platform.getDoc() }), tour: { run: runStops, active: tourActive, peekOff: () => peekOff(), end: r => tourHandle && tourHandle.end(r), current: () => tourHandle, guide: startGuide, showMe, openHelp, tracksOpen, followPerson, exporting: () => exporting, pathMode: () => !!pathMode, setTracks: m => { tracksMode = m; syncTracks(); uiDirty = true; requestRender(); } }, startTour, projectText, flushAutosave, setHandsTour, handsTourOn, openDemo, demoWatching: () => demoWatching, setSimple, promptText, ensureDof, get selection() { return selIds; }, layout: () => layout, gizmoNdc: (x, y) => { const q = gizmo._getPointer({ clientX: x, clientY: y, button: 0 }); return { x: q.x, y: q.y }; }, arrowsVisible: () => [...arrows.values()].some(a => a.visible), videoBitrate, snapValue: snapWith, rotSnapDeg: () => pref('rotSnap'), controlSpeeds: () => ({ orbit: edControls.rotateSpeed, zoom: edControls.zoomSpeed, cam: camControls.rotateSpeed }), flySpeedNow, walkSpeedNow: () => pathSpeedOf({ type: 'person', opts: { pose: 'stand' } }), buildAddPanel: () => buildAddPanel(), saveRecentNow, recentMaxText: n => { RECENT_MAX_TEXT = n; }, keptModels: () => keptModels.map(m => ({ ...m })), recentFlush, recentStats, recentBusy, selectMany: ids => { selIds = ids.slice(); selected = selIds[selIds.length - 1] || null; updateGizmo(); uiDirty = true; propsDirty = true; requestRender(); }, pickAtScreen: (x, y) => { const rc = rayFromEvent({ clientX: x, clientY: y }); const h = rc && pickAt(rc); return h ? h.id : null; }, settleTime: () => { const t0 = performance.now(); solveGround(); return performance.now() - t0; }, groundMigrate: () => groundMigrate.size, liftKnob: () => { if (!liftGrp.visible) return null; const q = liftPick.getWorldPosition(new THREE.Vector3()); return window.__shotref.project(q.x, q.y, q.z); }, attachTo, setMount, writeCam, syncScene, shownObj: (id, t) => shownObj(getObj(id), t),
@@ -20069,7 +20097,9 @@ async function boot() {
     midOf: id => { const v = views.get(id); if (!v) return null; v.group.updateMatrixWorld(true); return midPoint(v).toArray(); },
     tpls: { save: saveMyTemplate, rename: renameMyTemplate, drop: dropMyTemplate, add: addTemplateFile, file: id => tplFileText(myTpl(MY + id)), read: readMyTemplates, list: () => myTpls.map(({ text, ...t }) => ({ ...t, size: text.length })), aside: () => asideAssets.size,
       clip: async (id, n) => { const c = clipFor(MY + id); for (let i = 0; i < 400 && c.frames.length < Math.min(n, c.n) && !c.bad; i++) { clipDraw(c, 20); await sleep(10); } return { frames: c.frames.map(f => f.toDataURL()), n: c.n, bad: !!c.bad }; }, dropClips },
-    clips: () => ({ playing: clipPlay && clipPlay.kind, shown: clipPlay ? clipPlay.shown : -1, kept: [...starterClips].map(([k, c]) => [k, c.frames.length, c.n]), canvas: document.querySelectorAll('#startGrid canvas.clip').length, sceneKids: scene.children.length }),
+    /* the first-start slides: a moment of the one on screen, its last frame, and a set's items with where they stand in it and where they were drawn (null: not shown) */
+    slides: { now: () => slides.now(), seek: s => slides.seek(s), finish: () => slides.finish(), all: () => slides.all(), costs: () => slides.costs(), drawn: k => { const c = slideSet(k); return c.st.objects.map(o => { const v = c.views && c.views.get(o.id); return { type: o.type, at: o.keys.length ? null : o.base.p, drawn: v && v.group.visible ? v.group.position.toArray() : null }; }); } },
+    clips: () => ({ playing: clipPlay && clipPlay.kind, shown: clipPlay ? clipPlay.shown : -1, kept: [...starterClips].map(([k, c]) => [k, c.frames.length, c.n]), canvas: document.querySelectorAll('#startGrid canvas.clip').length, sceneKids: scene.children.filter(x => x.name !== 'weather').length, wetKids: scene.children.filter(x => x.name === 'weather').length }),
     frameEditorView, frameStats, newShot, switchShot, deleteShot, loadStarter, setEditCam: (q, tg) => { edCam.position.fromArray(q); if (tg) edControls.target.fromArray(tg); keepAboveFloor(); edControls.update(); requestRender(); }, editTarget: () => edControls.target.toArray(), topTarget: () => topControls.target.toArray(), topZoom: () => topCam.zoom, starterPics: () => Object.fromEntries(starterPics),
     editCamPos: () => edCam.position.toArray(), editCamTarget: () => edControls.target.toArray(), follow: { step: dt => followStep(dt), tick: (dt, played) => followTick(dt, played), reset: followReset, play: followPlayStart, sight: (e, q) => followSight(new THREE.Vector3().fromArray(e), new THREE.Vector3().fromArray(q)), info: followInfo, group: id => { const v = views.get(id); return v ? v.group : null; } }, detectMove, describeShot, camToWorld, pointsVisible: () => ckPts.some(m => m.visible),
     handles: () => {

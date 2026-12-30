@@ -153,8 +153,8 @@ const SCREENS = [
     await p.locator('#props button', { hasText: /^Lens$/ }).first().click();
   } },
   ...[['build', 'Build the scene'], ['move', 'Move the camera'], ['ask', 'Ask the Assistant, with the key line'], ['export', 'Export for your AI video tool']].map(([id, note], i) => ({ name: '22-slide-' + (i + 1), note: 'first launch, slide ' + (i + 1) + ': ' + note, firstRun: true, run: async p => {
-    await p.waitForSelector('#mSlides:not(.hidden)', { timeout: 8000 }); await p.waitForFunction(() => [...document.querySelectorAll('.slpic')].every(x => x.querySelector('canvas')), null, { timeout: 15000 });
-    for (let n = 0; n < i; n++) await p.click('#slNext'); await p.waitForSelector(`.slpic[data-slide=${id}]:not(.hidden)`);
+    await p.waitForSelector('#mSlides:not(.hidden)', { timeout: 8000 }); await p.evaluate(() => window.__shotref.slides.finish()); await p.waitForFunction(() => window.__shotref.slides.all(), null, { timeout: 15000 });
+    for (let n = 0; n < i; n++) await p.click('#slNext'); await p.waitForSelector(`.slpic[data-slide=${id}]:not(.hidden)`); await p.evaluate(() => window.__shotref.slides.finish()); /* (each plays: its last frame) */
   } })),
   { name: '22-first-run', note: 'first launch: only the start screen, "Make a reference clip for your AI video", with the step by step, example and Open links', firstRun: true, run: async p => {
     await p.click('#slSkip'); await p.waitForSelector('#mStart:not(.hidden)', { timeout: 8000 });
