@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.22.0",
+    "items": [
+      "A new start: every shot, your projects and your templates in one window.",
+      "Focus that follows: keep someone sharp while they move, or pull focus to someone else.",
+      "Two people at once: select both to make them talk, walk or be framed together.",
+      "Export for AI: the video, the prompt and the first and last frame in one zip.",
+      "General performance and stability improvements."
+    ]
+  },
+  {
     "version": "1.21.0",
     "items": [
       "Your work is safer: ShotRef asks before anything replaces changes you haven't saved.",

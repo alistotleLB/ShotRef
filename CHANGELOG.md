@@ -2,7 +2,9 @@
 
 Developer notes on each milestone, newest first. What users see after an update comes from `electron/whats-new.json`, written at release time (the `release` skill), which also raises the version in `package.json`.
 
-## Unreleased: the UX review of 1.21.0
+## 1.22.0 (2026-12-31)
+
+### The UX review of 1.21.0, and a new start window
 
 The 53 findings and 9 ideas Ali accepted on 2026-12-29 (the numbers are the review's).
 

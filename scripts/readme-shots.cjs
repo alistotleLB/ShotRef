@@ -27,18 +27,20 @@ async function launch() {
   const app = await electron.launch({ executablePath: require(path.join(ROOT, 'node_modules', 'electron')), args: [ROOT, '--user-data-dir=' + userData], cwd: ROOT, env: { ...process.env, SHOTREF_TEST_QUIET: '1' } });
   const page = await app.firstWindow();
   await page.waitForFunction(() => window.__shotref && window.__shotref.state, null, { timeout: 30000 });
-  await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 4000 }).catch(() => {});
+  await page.waitForFunction(() => !document.querySelector('#mSlides').classList.contains('hidden'), null, { timeout: 8000 }); await page.click('#slSkip'); /* a first start: the four slides, then the start window */
+  await page.waitForFunction(() => !document.querySelector('#mStart').classList.contains('hidden'), null, { timeout: 8000 });
   await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.unmaximize(); w.setContentSize(1600, 900); });
   await sleep(800);
   console.log('start screen shown:', await page.evaluate(() => !document.querySelector('#mStart').classList.contains('hidden')), 'start cards:', await page.evaluate(() => document.querySelectorAll('#startGrid .card').length));
   if (!ONLY || ONLY.includes('01')) {
-    await page.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 6, null, { timeout: 15000 }).catch(() => console.log('starter pictures did not arrive'));
-    await page.screenshot({ path: path.join(OUT, '01-start-a-shot.png') }); console.log('saved 01');
+    await page.waitForFunction(() => document.querySelectorAll('#startGrid .card img').length >= 15, null, { timeout: 15000 }).catch(() => console.log('starter pictures did not arrive'));
+    await page.mouse.move(5, 5); await sleep(400); await page.screenshot({ path: path.join(OUT, '01-start-a-shot.png') }); console.log('saved 01');
   }
   await page.evaluate(() => { document.querySelector('#mStart').classList.add('hidden'); }); /* hidden by hand: no guide starts */
   return { app, page };
 }
 const snap = async (page, name) => { await sleep(900); await page.screenshot({ path: path.join(OUT, name + '.png') }); console.log('saved', name); };
+const openActions = async page => { if (await page.isVisible('#askAll')) { await page.click('#askAll'); await sleep(300); } }; /* the box rests as one row */
 const want = n => !ONLY || ONLY.split(',').includes(n);
 
 (async () => {
@@ -49,10 +51,12 @@ const want = n => !ONLY || ONLY.split(',').includes(n);
       await S(() => window.__shotref.loadStarter('cafe')); await sleep(4500); /* its message is gone by then */
       if (want('02')) { await S(() => { const o = window.__shotref.state.objects.find(x => x.type === 'person'); window.__shotref.select(o.id, 'single'); }); await snap(page, '02-build-the-scene'); }
       await page.click('#stepSeg button[data-step="frame"]'); await sleep(500);
-      await page.locator('button:visible', { hasText: /^Settings$/ }).first().click(); await sleep(400); /* the right panel opens on Words */
+      await S(() => window.__shotref.select('camera', 'single')); await page.locator('#rightTabs button:visible', { hasText: 'Shot camera' }).click(); await sleep(400); /* the right panel opens on Words */
+      await page.locator('#props button:visible', { hasText: /^Move$/ }).first().click(); await sleep(400);
       const orbit = page.locator('button:visible', { hasText: 'Orbit right' }).first();
-      if (await orbit.count()) { await orbit.click(); await sleep(500); } else console.log('no Orbit right button');
+      if (await orbit.count()) { await orbit.click(); await sleep(1200); const go = page.locator('button:visible', { hasText: /^Do it$/ }).first(); if (await go.count()) { await go.click(); await sleep(600); } else console.log('no Do it for the move'); } else console.log('no Orbit right button');
       await S(() => window.__shotref.setT ? window.__shotref.setT(1.5) : 0);
+      if (want('03')) { await sleep(6000); await page.mouse.move(5, 5); } /* the message about the move is gone by then */
       if (want('03')) await snap(page, '03-frame-the-camera-move');
       await sleep(4500); await page.click('#stepSeg button[data-step="export"]'); await sleep(500);
       if (want('04')) await snap(page, '04-export-and-prompt');
@@ -68,7 +72,7 @@ const want = n => !ONLY || ONLY.split(',').includes(n);
       await page.click('#stepSeg button[data-step="build"]').catch(() => {});
       await S(() => { const S = window.__shotref; S.setView('editor'); const o = S.state.objects.find(x => x.type === 'person'); S.select(o.id, 'single'); });
       await page.locator('button:visible', { hasText: /^Words$/ }).first().click(); await sleep(4000);
-      await page.locator('#askOpts .opt').filter({ hasText: /^Walk/ }).first().click(); await sleep(600);
+      await openActions(page); await page.locator('#askOpts .opt').filter({ hasText: /^Walk/ }).first().click(); await sleep(600);
       await page.locator('#askOpts .opt').filter({ hasText: /^Street lamp 1/ }).first().click(); await sleep(1300);
       await snap(page, '09-say-what-happens');
     }

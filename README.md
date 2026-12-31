@@ -8,7 +8,7 @@
 
 <p align="center">
   A simple 3D tool for blocking scenes and camera moves, then exporting reference clips and frames for AI video models like Kling, Runway, Veo and Higgsfield.<br>
-  No 3D skills needed. Free. Works offline. New: draw the camera's path and set its speed, even bullet time.
+  No 3D skills needed. Free. Works offline. New: one export with everything your AI video tool needs, and focus that follows people.
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.21.0.exe">⬇ Download ShotRef for Windows</a>
+  <a href="https://github.com/alistotleLB/ShotRef/releases/latest/download/ShotRef-Setup-1.22.0.exe">⬇ Download ShotRef for Windows</a>
 </h3>
 
 <p align="center">
@@ -27,15 +27,15 @@
 
 **How to install it**
 
-1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.21.0.exe`.
+1. Click **Download ShotRef for Windows** above. Your browser saves `ShotRef-Setup-1.22.0.exe`.
 2. Open the file. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (see [why](#download)).
 3. Click **Next** through the installer, and leave **Run ShotRef** ticked on the last page.
-4. ShotRef opens on **Start a shot**. Pick a template and you're working.
+4. Four short slides show what ShotRef does. Then pick a shot and you're working.
 
 ShotRef updates itself: when a new version is out, it tells you and offers **Restart to update**.
 
 <p align="center">
-  <img src="docs/img/03-frame-the-camera-move.png" alt="ShotRef: two people at a café table in camera view, with an orbit-right move set up and the "What should it do?" box under the picture">
+  <img src="docs/img/03-frame-the-camera-move.png" alt="ShotRef: two people at a café table in camera view, with an orbit-right move set up and a row of things the camera can do under the picture">
 </p>
 
 ## Example: from ShotRef to Seedance
@@ -69,7 +69,7 @@ ShotRef is for that. Put simple mannequins and props on a floor, set where the c
 
 It was made by a TV producer and videographer, for people who think in shots, not in meshes. The words in the app are the ones on set: dolly, truck, crane, rack focus, mark.
 
-## New: draw the camera's path
+## Draw the camera's path
 
 Press **Draw path**, click a few stops on the floor, and the camera flies along them. Then shape the move the way you would explain it to an operator: "come in fast, creep past them, then speed away".
 
@@ -84,7 +84,7 @@ Press **Draw path**, click a few stops on the floor, and the camera flies along 
 
 ## What do you want to do?
 
-You don't have to look for the right button. The box under the picture asks what should happen, and you answer by clicking: **Man 1**, **Walk**, **to the street lamp**. ShotRef acts it out right away, so you see it before anything changes. Press **Do it** to keep it, or **Cancel**.
+You don't have to look for the right button. Select someone, and the row under the picture shows what they can do. Answer by clicking: **Walk**, **to the street lamp**. ShotRef acts it out right away, so you see it before anything changes. Press **Do it** to keep it, or **Cancel**.
 
 <p align="center">
   <img src="docs/img/09-say-what-happens.png" alt="The box under the picture says Man 1 walks to Street lamp 1. An orange figure acts it out in the scene, a strip shows when it happens, and there are Cancel and Do it buttons">
@@ -92,6 +92,7 @@ You don't have to look for the right button. The box under the picture asks what
 <p align="center"><sub>"Man 1 walks to Street lamp 1", acted out in orange. Nothing changes until you press Do it.</sub></p>
 
 - **People, cars, camera and props.** Walk, sit, talk, wave, get into a car, move the camera, add a tree.
+- **Two people at once.** Select both to make them talk, walk side by side, or share the picture.
 - **You choose when.** Drag the action along the strip, or start it after the last one.
 - **Read your shot in plain words.** The **Words** tab lists what everybody does and when. Click a dotted word to change it.
 - **No AI, no account, no internet.** It works in the Windows app and in the browser.
@@ -121,7 +122,7 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 ## What you can do
 
 - **Let the AI set it up.** Describe the shot or show a photo, and get angle ideas. See [the AI assistant](#the-ai-assistant).
-- **Learn it in minutes.** A quick guided tour of the screen, always in the Help menu, and a 30-second car chase demo made in ShotRef.
+- **Learn it in minutes.** Four slides at the first start, then a guide through your first shot. The Help menu also has a quick tour of the screen and a 30-second car chase made in ShotRef.
 - **Say what should happen.** Click it together in the box under the picture and watch it before you keep it. See [What do you want to do?](#what-do-you-want-to-do)
 - **Start from a template.** 11 finished shots, such as Walk to camera, Orbit, Conversation, Car drive and Product, plus simple sets and an empty stage. Swap the person, the car or the light and export.
 - **Keep your own templates.** Save any project as a template and start from it again.
@@ -130,32 +131,33 @@ Tell ShotRef the shot in your own words, or show it a photo, and the assistant s
 - **Find a model** (Windows app). Search thousands of free 3D models and drag one into your scene, at a real-world size: simple ones from Poly Pizza, detailed ones from Sketchfab (with your own free Sketchfab account).
 - **Block the action.** Draw walk paths, send people to floor marks with an arrival time, sit them on a chair or sofa or behind the wheel, change pose mid-shot, and make them look at the camera. They walk and run with real steps.
 - **Add a cat, a dog or a horse.** They stand, sit, walk and run. Give one a path, and its legs follow.
-- **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Or [draw the path](#new-draw-the-cameras-path) on the floor, bend it, and set its speed from stop to stop. Mount the camera at a person's eyes or on a car's dashboard.
-- **Real lens controls.** Focal length in mm, depth of field with click-to-focus, rack focus, dutch roll, handheld shake, and ease in and out.
+- **Move the camera.** Pick a one-click move (dolly in or out, orbit, truck, crane, pan, tilt, zoom, drone rise, reveal), set a start and an end, or press Record and fly it live. Or [draw the path](#draw-the-cameras-path) on the floor, bend it, and set its speed from stop to stop. Mount the camera at a person's eyes or on a car's dashboard.
+- **Real lens controls.** Focal length in mm, depth of field, dutch roll, handheld shake, and ease in and out.
+- **Focus that follows.** Pick someone and they stay sharp while they or the camera move. Or pull focus from one person to another: choose who, when and how long.
 - **A camera that feels real.** Natural motion gives the float and weight of a real rig, Operator lag lets the aim trail a moving subject, and video exports can have motion blur.
 - **Light it.** Time of day, sun direction and shadows, or a preset: Studio, Day, Overcast, Sunset, Night. Clouds from clear to stormy.
 - **Make it rain or snow.** Drag one strip from blizzard to dry to downpour, and set the wind. Drops stay out of cars and roofed places.
-- **Try versions.** Takes keep alternative versions of a scene. Shots hold several camera setups on the same scene.
+- **Try versions.** Takes keep alternative versions of a scene, and you can compare two side by side. Shots hold several camera setups on the same scene.
 - **Say who they really are.** Fill in **Real look** with a few words and a photo for any person, vehicle or prop. The prompt includes it, and the photos are saved with your clip.
 - **Check your shot.** Before you export, ShotRef lists what looks like a mistake, with a picture of each and what to do about it.
-- **Export what the AI needs.**
+- **Export what the AI needs.** **Export for AI** makes one zip with the video, the prompt and the first and last frame. Or save only one part:
   - MP4 of the shot, from 720p up to 4K, in 16:9, vertical and other aspect ratios
   - PNG of any frame, or a **frame pack** (start, middle and end frames plus the prompt) for image-to-video models
   - A **contact sheet** of every shot
   - Render styles: shaded, clay, **depth** and **normals**
   - A **prompt writer** that describes the shot in plain words from your scene
-- **Never lose work.** Autosave, undo and redo, and Recent projects you can rename and delete. Projects save as small `.shotref` files.
+- **Never lose work.** Autosave, undo and redo, and **My projects**: everything you worked on, by day, with a search. Projects save as small `.shotref` files.
 
 ## Screenshots
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/img/01-start-a-shot.png" alt="Start a shot: pick a template"><br><sub><b>Start a shot.</b> Pick a template or an empty stage.</sub></td>
+    <td width="50%"><img src="docs/img/01-start-a-shot.png" alt="The start window: ready-made shots with one person, two people, cars and products, and empty sets"><br><sub><b>Start.</b> Pick a ready-made shot or an empty stage.</sub></td>
     <td width="50%"><img src="docs/img/02-build-the-scene.png" alt="Build step: two people at a café table, with the camera view in the corner"><br><sub><b>1 · Build.</b> Drag people and props around. The camera view stays in the corner.</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/img/03-frame-the-camera-move.png" alt="Frame step: one-click camera moves and keys on the timeline"><br><sub><b>2 · Frame.</b> Set a start and an end, or pick a one-click move.</sub></td>
-    <td width="50%"><img src="docs/img/04-export-and-prompt.png" alt="Export step with an auto-written prompt"><br><sub><b>3 · Export.</b> MP4, frames, and a prompt written from your scene.</sub></td>
+    <td width="50%"><img src="docs/img/04-export-and-prompt.png" alt="Export step with one button for everything and an auto-written prompt"><br><sub><b>3 · Export.</b> One zip for your AI tool, or only the part you need.</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/img/05-depth-render.png" alt="The same shot rendered as a depth pass"><br><sub><b>Depth pass</b> for depth-guided video models.</sub></td>
@@ -182,17 +184,17 @@ Your scenes, photos and models stay on your computer. ShotRef goes online for th
 
 1. **Start from a template.** Open ShotRef and pick a finished shot, or click an item on the left and then click the floor to place it.
 2. **Block it.** Drag people and props across the floor. Drag the orange ring to turn them. Press `T` for a top-down floor plan.
-3. **Move people.** Select a person and click what they should do in the box under the picture. Or press **Draw walk path** and click points on the floor. Drag them onto a chair to sit them down.
+3. **Move people.** Select a person and click what they should do in the row under the picture. Or press **Draw walk path** and click points on the floor. Drag them onto a chair to sit them down.
 4. **Frame the shot.** Press `C` for camera view. Drag to orbit, scroll to dolly, `W A S D Q E` to fly.
 5. **Make the move.** Press **Set start**, reframe, then **Set end**. Or pick a one-click move such as **Orbit right** or **Dolly in**, or press **Draw path** and click the camera's stops on the floor.
-6. **Export.** Press `3`. Export the video (MP4), grab the frame pack, and copy the prompt.
+6. **Export.** Press `3`. Click **Export for AI**: one zip with the video, the prompt and the first and last frame.
 
 The full walkthrough, shortcuts and tips are in the **[user guide](docs/GUIDE.md)**.
 
 ## Using it with AI video tools
 
-- **Image-to-video** (Kling, Runway, Veo, Higgsfield and similar): export the **frame pack**. Use the start frame as the first frame, and paste the prompt ShotRef wrote.
-- **Video-to-video and motion references:** export the **MP4** and upload it as the reference clip.
+- **Image-to-video** (Kling, Runway, Veo, Higgsfield and similar): click **Export for AI**. Use the first frame, the last one too if your tool takes it, and paste the prompt ShotRef wrote.
+- **Video-to-video and motion references:** upload the **video** from the same zip as the reference clip.
 - **Depth-guided workflows:** switch the render style to **Depth** or **Normals** before exporting.
 - Every tool has its own limits on length, size and features. Check yours, then match the **Aspect** and **Length** in ShotRef's Export step.
 
